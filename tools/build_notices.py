@@ -66,4 +66,7 @@ def main(out: Path) -> None:
 
 
 if __name__ == "__main__":
+    # Windows 콘솔(cp1252 등)에서 한글 출력 때문에 실패하지 않도록
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     main(Path(sys.argv[1] if len(sys.argv) > 1 else "pdf_masker/LICENSES.txt"))
