@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """한글(.hwpx) 마스킹.
 
 hwpx 는 XML 파일들을 묶은 zip 이다. 본문 XML 을 다시 만들지 않고, 개인정보에 해당하는

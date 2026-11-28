@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """엑셀(.xlsx, .xlsm) 마스킹.
 
 셀 안의 개인정보 글자를 '*' 로 바꿔 새 파일로 저장한다.

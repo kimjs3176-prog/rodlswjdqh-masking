@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """개인정보 패턴 탐지.
 
 한 줄의 텍스트에서 개인정보를 찾아 (종류, 전체 범위, 마스킹 범위)를 돌려준다.

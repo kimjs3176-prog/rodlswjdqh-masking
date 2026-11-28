@@ -32,8 +32,11 @@ jobs:
       - name: 테스트
         run: python -m pytest -q
 
+      - name: 라이선스 고지 파일 만들기
+        run: python tools/build_notices.py pdf_masker/LICENSES.txt
+
       - name: exe 만들기
-        run: pyinstaller --onefile --windowed --name PDF-Masker --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --collect-all tkinterdnd2 app.py
+        run: pyinstaller --onefile --windowed --name PDF-Masker --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --add-data "pdf_masker/LICENSES.txt;pdf_masker" --collect-all tkinterdnd2 app.py
 
       - name: exe 동작 확인
         shell: pwsh
@@ -54,7 +57,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: PDF-Masker
-          path: dist/PDF-Masker.exe
+          path: |
+            dist/PDF-Masker.exe
+            pdf_masker/LICENSES.txt
 
       - name: 새 버전이면 릴리스 만들기
         if: github.ref == 'refs/heads/main'
@@ -64,13 +69,20 @@ jobs:
         run: |
           $version = python -c "import pdf_masker; print(pdf_masker.__version__)"
           $tag = "v$version"
+          $notes = @"
+          PDF-Masker.exe 를 내려받아 더블클릭하면 실행됩니다. 파이썬 설치가 필요 없습니다.
+
+          이 프로그램은 GNU AGPL 3.0 이상 버전으로 배포됩니다. 이 exe 에 해당하는 전체 소스 코드는
+          아래 Source code (zip / tar.gz) 와 저장소의 $tag 태그에 있습니다.
+          포함된 제3자 구성 요소의 버전·저작권·라이선스 전문은 LICENSES.txt 를 보십시오.
+          "@
           $assets = gh release view $tag --json assets --jq ".assets[].name" 2>$null
           if ($LASTEXITCODE -ne 0) {
             Write-Host "$tag 릴리스를 새로 만듭니다."
-            gh release create $tag dist/PDF-Masker.exe --target $env:GITHUB_SHA --latest --title "PDF 개인정보 마스킹 $tag" --notes "PDF-Masker.exe 를 내려받아 더블클릭하면 실행됩니다. 파이썬 설치가 필요 없습니다." --generate-notes
+            gh release create $tag dist/PDF-Masker.exe pdf_masker/LICENSES.txt --target $env:GITHUB_SHA --latest --title "PDF 개인정보 마스킹 $tag" --notes $notes --generate-notes
           } elseif ($assets -notcontains "PDF-Masker.exe") {
             Write-Host "$tag 릴리스에 exe 가 없어 올립니다."
-            gh release upload $tag dist/PDF-Masker.exe
+            gh release upload $tag dist/PDF-Masker.exe pdf_masker/LICENSES.txt --clobber
           } else {
             Write-Host "$tag 릴리스가 이미 있습니다. 새 릴리스를 만들려면 __version__ 을 올리세요."
           }

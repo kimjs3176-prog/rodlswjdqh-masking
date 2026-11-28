@@ -102,6 +102,12 @@ python -m pytest
 
 `pdf_masker/__init__.py` 의 `__version__` 숫자를 올려 `main` 에 반영하면, GitHub Actions 가 exe 를 빌드해 `v버전` 릴리스를 자동으로 만듭니다. 버전이 그대로면 릴리스는 바뀌지 않습니다.
 
-OCR 은 PyMuPDF 에 내장된 Tesseract 엔진과 `pdf_masker/tessdata` 의 언어 데이터([tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast), Apache-2.0)를 사용합니다.
+## 라이선스
 
-PDF 처리는 [PyMuPDF](https://pymupdf.readthedocs.io/)(AGPL-3.0)를 사용합니다.
+이 프로그램은 [GNU Affero 일반 공중 사용 허가서 3.0 이상](LICENSE)(AGPL-3.0-or-later)으로 배포됩니다.
+누구나 사용·수정·재배포할 수 있으며, 수정본을 배포하거나 네트워크 서비스로 제공할 때는 그 소스 코드도 같은 조건으로 공개해야 합니다.
+보증은 제공하지 않습니다.
+
+PDF 처리에 쓰는 [PyMuPDF](https://pymupdf.readthedocs.io/)가 AGPL-3.0 이므로 이 프로그램도 같은 라이선스를 따릅니다.
+포함된 제3자 구성 요소(OCR 언어 데이터, openpyxl, tkinterdnd2 등)의 저작권과 라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)와 [`licenses/`](licenses/) 폴더에 있습니다.
+배포용 exe 에는 프로그램의 **정보·라이선스** 버튼과 릴리스의 `LICENSES.txt` 로 같은 내용이 함께 제공됩니다.

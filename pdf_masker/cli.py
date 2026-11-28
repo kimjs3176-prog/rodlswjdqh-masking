@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """명령줄 실행: python -m pdf_masker 파일.pdf [...]"""
 
 from __future__ import annotations
