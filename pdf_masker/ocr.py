@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """스캔(이미지) 쪽의 글자 인식(OCR).
 
 PyMuPDF 에 내장된 Tesseract 엔진을 쓰므로 별도 프로그램 설치가 필요 없다.

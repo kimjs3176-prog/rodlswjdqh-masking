@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """창(GUI) 프로그램. 파이썬 기본 tkinter 만 사용한다."""
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ class App(ttk.Frame):
         ttk.Button(btns, text="폴더 추가", command=self.add_folder).pack(fill="x", pady=4)
         ttk.Button(btns, text="선택 삭제", command=self.remove_selected).pack(fill="x")
         ttk.Button(btns, text="모두 삭제", command=self.clear_files).pack(fill="x", pady=4)
+        ttk.Button(btns, text="정보·라이선스", command=self.show_about).pack(side="bottom", fill="x")
 
         # 2. 항목
         box = ttk.LabelFrame(self, text="2. 가릴 항목", padding=8)
@@ -179,6 +181,34 @@ class App(ttk.Frame):
         folder = filedialog.askdirectory(title="저장 폴더 선택")
         if folder:
             self.out_dir.set(folder)
+
+    def show_about(self) -> None:
+        """프로그램 정보와 라이선스 고지 (AGPL 이 요구하는 '적절한 법적 고지')."""
+        from .about import NOTICE, license_text
+
+        win = tk.Toplevel(self.master)
+        win.title("정보·라이선스")
+        win.geometry("640x520")
+        frame = ttk.Frame(win, padding=10)
+        frame.pack(fill="both", expand=True)
+        text = tk.Text(frame, wrap="word")
+        scroll = ttk.Scrollbar(frame, command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        buttons = ttk.Frame(frame)
+        buttons.pack(side="bottom", fill="x", pady=(8, 0))
+        text.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="left", fill="y")
+
+        def show(content: str) -> None:
+            text.configure(state="normal")
+            text.delete("1.0", "end")
+            text.insert("1.0", content)
+            text.configure(state="disabled")
+
+        ttk.Button(buttons, text="라이선스 전문 보기", command=lambda: show(license_text())).pack(side="left")
+        ttk.Button(buttons, text="닫기", command=win.destroy).pack(side="right")
+        show(NOTICE)
+        self.about_window = win
 
     def open_out_dir(self) -> None:
         if not self.last_out_dir:

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """exe 로 묶을 때의 시작점. 더블클릭하면 창이 열린다."""
 
 import sys
@@ -58,6 +59,14 @@ def selftest() -> int:
         body = zipfile.ZipFile(tmp / "doc_out.hwpx").read("Contents/section0.xml").decode("utf-8")
         if r4.remaining or len(r4.findings) != 1 or "1234567" in body or "<hp:t>*******</hp:t>" not in body:
             return 5
+
+    # 라이선스 고지가 exe 에 들어갔는지 확인 (빌드 때 만든 LICENSES.txt)
+    from pdf_masker.about import license_text
+
+    if getattr(sys, "frozen", False):
+        text = license_text()
+        if "GNU AFFERO GENERAL PUBLIC LICENSE" not in text or "openpyxl" not in text or "Apache License" not in text:
+            return 6
 
     # 끌어다 놓기 구성 요소가 exe 에 제대로 들어갔는지 확인
     from pdf_masker.gui import App, make_root

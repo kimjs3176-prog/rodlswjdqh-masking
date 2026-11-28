@@ -5,5 +5,7 @@ __pycache__/
 build/
 dist/
 *.spec
+# 빌드 때 만들어지는 라이선스 모음
+pdf_masker/LICENSES.txt
 # 개인정보가 담긴 문서가 실수로 올라가지 않도록
 *.pdf

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """PDF 마스킹 엔진.
 
 검은 상자를 덧씌우는 것이 아니라 PDF 의 "교정(redaction)" 기능으로 해당 글자를
