@@ -15,7 +15,7 @@ def test_license_files_exist():
     assert (ROOT / "LICENSE").read_text(encoding="utf-8").lstrip().startswith("GNU AFFERO GENERAL PUBLIC LICENSE")
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     for link in __import__("re").findall(r"\]\((licenses/[^)]+)\)", notices):
-        assert (ROOT / link).is_file(), link
+        assert (ROOT / link).exists(), link
 
 
 def test_license_text_falls_back_to_repo_files():
@@ -33,6 +33,8 @@ def test_build_notices(tmp_path):
     assert "PyMuPDF" in text and "pypi.org/project/PyMuPDF/" in text
     assert text.count("GNU AFFERO GENERAL PUBLIC LICENSE") == 1
     assert "Apache License" in text and "MIT" in text
+    for needle in ("OpenSSL", "FreeType", "Leptonica", "XZ Utils", "bzip2"):
+        assert needle in text, needle
 
 
 def test_sources_have_spdx_header():

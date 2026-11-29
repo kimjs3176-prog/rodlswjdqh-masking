@@ -14,14 +14,37 @@ exe 에 실제로 들어간 정확한 버전은 프로그램의 **정보·라이
 | tkinterdnd2 | 끌어다 놓기 | Philippe Gagné 외 | MIT | [licenses/tkinterdnd2.txt](licenses/tkinterdnd2.txt) | https://github.com/Eliav2/tkinterdnd2 |
 | tkdnd | 끌어다 놓기 (tkinterdnd2 에 포함) | Georgios Petasis 외 | BSD 계열 (Tcl 라이선스) | [licenses/tkdnd.txt](licenses/tkdnd.txt) | https://github.com/petasis/tkdnd |
 | Python | 실행 환경 (exe 에 포함) | Python Software Foundation | PSF License | [licenses/Python.txt](licenses/Python.txt) | https://www.python.org |
+| OpenSSL, expat, libffi, zlib, libmpdec 등 | Python 에 포함된 구성 요소 | 각 저작권자 | Apache-2.0, MIT, zlib 등 | [licenses/Python-incorporated.txt](licenses/Python-incorporated.txt) | https://www.python.org/downloads/source/ |
+| bzip2 | Python 에 포함된 압축 구성 요소 | Julian Seward | bzip2 License (BSD 계열) | [licenses/bzip2.txt](licenses/bzip2.txt) | https://sourceware.org/bzip2/ |
+| XZ Utils (liblzma) | Python 에 포함된 압축 구성 요소 | Lasse Collin 외 | 0BSD / 퍼블릭 도메인 | [licenses/xz.txt](licenses/xz.txt) | https://tukaani.org/xz/ |
+| Microsoft Visual C++ 런타임 | Python·MuPDF 실행에 필요한 시스템 라이브러리 | Microsoft Corporation | Microsoft 재배포 허용 조건 | — | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
 | Tcl/Tk | 화면 구성 (exe 에 포함) | Regents of the University of California 외 | BSD 계열 (Tcl 라이선스) | [licenses/Tcl-Tk.txt](licenses/Tcl-Tk.txt) | https://www.tcl-lang.org |
-| PyInstaller 부트로더 | exe 실행기 | PyInstaller 개발팀 | GPL-2.0 + 부트로더 예외 (결과물 라이선스 제약 없음) | [licenses/PyInstaller.txt](licenses/PyInstaller.txt) | https://github.com/pyinstaller/pyinstaller |
+| PyInstaller 부트로더·실행기 | exe 실행기 (PyInstaller 본체는 포함되지 않음) | PyInstaller 개발팀 | GPL-2.0 + 부트로더 예외 (결과물 라이선스 제약 없음) | [licenses/PyInstaller.txt](licenses/PyInstaller.txt) | https://github.com/pyinstaller/pyinstaller |
 
 ## MuPDF 내부 구성 요소
 
-PyMuPDF 에 들어 있는 MuPDF 는 다음 라이브러리를 포함합니다. 각 라이브러리의 저작권 고지와 라이선스 전문은
-MuPDF 소스의 [`thirdparty`](https://github.com/ArtifexSoftware/mupdf/tree/master/thirdparty) 폴더와
-PyMuPDF 소스 배포본(https://pypi.org/project/PyMuPDF/#files)에 있습니다.
+PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브러리를 포함합니다.
+라이선스 전문은 MuPDF 소스의 `thirdparty` 폴더에서 가져와 [`licenses/mupdf/`](licenses/mupdf/)에 넣었습니다.
 
-FreeType (FreeType License), HarfBuzz (MIT), jbig2dec (AGPL-3.0), Little CMS (MIT), libjpeg (IJG),
-OpenJPEG (BSD-2-Clause), zlib (zlib), Gumbo (Apache-2.0), Tesseract (Apache-2.0), Leptonica (BSD-2-Clause), extract (AGPL-3.0)
+| 라이브러리 | 라이선스 | 전문 |
+|---|---|---|
+| FreeType | FreeType License | [licenses/mupdf/freetype.txt](licenses/mupdf/freetype.txt) |
+| HarfBuzz | MIT ("Old MIT") | [licenses/mupdf/harfbuzz.txt](licenses/mupdf/harfbuzz.txt) |
+| Little CMS (lcms2) | MIT | [licenses/mupdf/lcms2.txt](licenses/mupdf/lcms2.txt) |
+| libjpeg | IJG License | [licenses/mupdf/libjpeg.txt](licenses/mupdf/libjpeg.txt) |
+| OpenJPEG | BSD-2-Clause | [licenses/mupdf/openjpeg.txt](licenses/mupdf/openjpeg.txt) |
+| zlib | zlib License | [licenses/mupdf/zlib.txt](licenses/mupdf/zlib.txt) |
+| Brotli | MIT | [licenses/mupdf/brotli.txt](licenses/mupdf/brotli.txt) |
+| Gumbo | Apache-2.0 | [licenses/mupdf/gumbo-parser.txt](licenses/mupdf/gumbo-parser.txt) |
+| Tesseract | Apache-2.0 | [licenses/mupdf/tesseract.txt](licenses/mupdf/tesseract.txt) |
+| Leptonica | BSD-2-Clause | [licenses/mupdf/leptonica.txt](licenses/mupdf/leptonica.txt) |
+| MuJS | ISC | [licenses/mupdf/mujs.txt](licenses/mupdf/mujs.txt) |
+| cmark-gfm | BSD-2-Clause 외 | [licenses/mupdf/cmark-gfm.txt](licenses/mupdf/cmark-gfm.txt) |
+| Zint | BSD-3-Clause | [licenses/mupdf/zint.txt](licenses/mupdf/zint.txt) |
+| ZXing-C++ | Apache-2.0 | [licenses/mupdf/zxing-cpp.txt](licenses/mupdf/zxing-cpp.txt) |
+| jbig2dec, extract | AGPL-3.0 (Artifex) | [LICENSE](LICENSE) |
+
+## 확인 방법
+
+배포용 exe 를 만들 때마다 `tools/check_bundle.py` 가 exe 안의 모든 파이썬 패키지와 실행 파일을 꺼내 보고,
+이 문서에 고지되지 않은 구성 요소가 들어 있으면 빌드를 실패시킵니다.
