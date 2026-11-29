@@ -5,4 +5,4 @@ from .patterns import KINDS, Match, find_pii
 from .masker import MaskOptions, MaskResult, mask_file, mask_pdf, scan_file
 
 __all__ = ["KINDS", "Match", "find_pii", "MaskOptions", "MaskResult", "mask_file", "mask_pdf", "scan_file"]
-__version__ = "1.4.1"
+__version__ = "1.5.0"
