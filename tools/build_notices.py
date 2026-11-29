@@ -28,6 +28,9 @@ EXTRA = [
     ("tessdata_fast (kor, eng)", "https://github.com/tesseract-ocr/tessdata_fast", "Apache-2.0_tessdata.txt"),
     ("tkdnd", "https://github.com/petasis/tkdnd", "tkdnd.txt"),
     (f"Python {sys.version.split()[0]}", "https://www.python.org/downloads/source/", "Python.txt"),
+    ("Python 에 포함된 구성 요소 (OpenSSL, expat, libffi, zlib, libmpdec 등)", "https://www.python.org/downloads/source/", "Python-incorporated.txt"),
+    ("bzip2 (Python 에 포함)", "https://sourceware.org/bzip2/", "bzip2.txt"),
+    ("XZ Utils / liblzma (Python 에 포함)", "https://tukaani.org/xz/", "xz.txt"),
     ("Tcl/Tk", "https://www.tcl-lang.org/software/tcltk/download.html", "Tcl-Tk.txt"),
 ]
 RULE = "=" * 78
@@ -47,6 +50,10 @@ def main(out: Path) -> None:
     for name, url, lic in EXTRA:
         lines.append(f"- {name}  소스: {url}")
         texts.append((name, lic))
+
+    for lic in sorted((ROOT / "licenses" / "mupdf").glob("*.txt")):
+        lines.append(f"- {lic.stem} (MuPDF 에 포함)  소스: https://mupdf.com/downloads/archive/")
+        texts.append((f"{lic.stem} (MuPDF 에 포함)", f"mupdf/{lic.name}"))
 
     lines += ["", (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")]
 
