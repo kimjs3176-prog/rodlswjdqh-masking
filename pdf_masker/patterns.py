@@ -25,7 +25,14 @@ KINDS: dict[str, str] = {
     "account": "계좌번호",
     "name": "이름 (성명·대표자 등 뒤)",
     "address": "주소",
+    "birth": "생년월일",
+    "car": "차량번호",
+    "ip": "IP 주소",
+    "biz": "사업자등록번호",
+    "corp": "법인등록번호",
 }
+# 기본으로 꺼 두는 항목 (회사 정보라 대개 개인정보가 아님. 개인사업자 문서 등에서 켠다)
+DEFAULT_OFF = {"biz", "corp"}
 CUSTOM_KIND = "custom"
 CUSTOM_LABEL = "사용자 지정"
 MANUAL_KIND = "manual"
@@ -93,6 +100,41 @@ _ADDRESS = re.compile(
     r")"
 )
 
+# ---- 생년월일: '생년월일', '생일', '출생' 뒤의 날짜 ----
+_BIRTH = re.compile(
+    r"(?:생년월일|생\s?일|출생(?:일)?|Date of Birth|DOB)\s*[:：]?\s*"
+    r"(?P<all>(?P<y>(?:19|20)\d{2}|\d{2})\s?(?:[.\-/년]\s?)(?P<m>\d{1,2}\s?(?:[.\-/월]\s?)\d{1,2}\s?일?\.?)"
+    r"|(?P<y6>\d{2})(?P<m6>\d{4})(?!\d))",
+    re.IGNORECASE,
+)
+
+# ---- 차량번호: 12가3456, 123가4567, 서울12가3456 ----
+_CAR_HANGUL = "가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주아바사자배하허호"
+_CAR = re.compile(
+    rf"(?<![가-힣0-9])(?:(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)\s?)?"
+    rf"\d{{2,3}}\s?[{_CAR_HANGUL}]\s?(?P<m>\d{{4}})(?!\d)"
+)
+
+# ---- IP 주소 (IPv4) ----
+_IP4 = re.compile(r"(?<![\d.])(?P<a>(?:\d{1,3}\.){2})(?P<m>\d{1,3}\.\d{1,3})(?![\d.]|\.\d)")
+
+# ---- 사업자등록번호 (검증 숫자로 확인) ----
+_BIZ = re.compile(rf"(?<![\d\-])(?P<a>\d{{3}}){HY}(?P<b>\d{{2}}){HY}(?P<m>\d{{5}})(?![\d\-])")
+
+# ---- 법인등록번호: '법인등록번호' 이름표 뒤의 6-7자리 ----
+_CORP = re.compile(rf"법인\s?(?:등록)?\s?번호\s*[:：]?\s*(?P<all>\d{{6}}\s?{HY}\s?(?P<m>\d{{7}}))")
+
+
+def _valid_biz(digits: str) -> bool:
+    """사업자등록번호 끝자리 검증 (국세청 방식)."""
+    if len(digits) != 10:
+        return False
+    d = [int(c) for c in digits]
+    weights = [1, 3, 7, 1, 3, 7, 1, 3, 5]
+    total = sum(x * w for x, w in zip(d, weights)) + (d[8] * 5) // 10
+    return (10 - total % 10) % 10 == d[9]
+
+
 # ---- 개인정보가 아닌 번호 (가리지 않음) ----
 # 산업재산권 번호: 권리 구분 2자리(10 특허, 20 실용신안, 30 디자인, 40~ 상표)로 시작
 _IP = r"(?:10|20|30|4\d|50)"
@@ -104,7 +146,7 @@ _NOT_PII = [
     # "출원번호 ..." 처럼 이름표가 붙은 번호는 형식과 관계없이 제외
     re.compile(
         r"(?:출원\s?번호|공개\s?번호|공고\s?번호|특허\s?번호|특허\s?등록\s?번호|등록\s?특허"
-        r"|실용신안\s?등록|디자인\s?등록|상표\s?등록|국제\s?출원|우선권\s?주장"
+        r"|실용신안\s?등록|디자인\s?등록|상표\s?등록|국제\s?출원|우선권\s?주장|법인\s?(?:등록)?\s?번호"
         r"|(?:Application|Patent|Publication|Registration)\s?(?:No|Number))"
         rf"[\s.:：()\[\]제第호번]{{0,6}}(?:PCT/)?[A-Z]{{0,3}}\d+(?:\s?(?:{HY}|/)\s?\d+)*",
         re.IGNORECASE,
@@ -165,7 +207,7 @@ def find_pii(
     prev: str | None = None,
 ) -> list[Match]:
     """text 에서 개인정보를 찾는다. 겹치는 결과는 우선순위가 높은 것만 남긴다."""
-    enabled = list(KINDS) if kinds is None else [k for k in KINDS if k in set(kinds)]
+    enabled = [k for k in KINDS if k not in DEFAULT_OFF] if kinds is None else [k for k in KINDS if k in set(kinds)]
     found: list[Match] = []
 
     def overlaps(s: int, e: int) -> bool:
@@ -205,6 +247,33 @@ def find_pii(
         if kind == "address":
             for m in _ADDRESS.finditer(text):
                 add(kind, m.start(), m.end(), m.start("m"), m.end())
+            continue
+        if kind == "birth":
+            for m in _BIRTH.finditer(text):
+                part = "m" if m.group("m") else "m6"
+                add(kind, m.start("all"), m.end("all"), m.start(part), m.end(part))
+            continue
+        if kind == "car":
+            for m in _CAR.finditer(text):
+                add(kind, m.start(), m.end(), m.start("m"), m.end("m"))
+            continue
+        if kind == "ip":
+            for m in _IP4.finditer(text):
+                octets = (m.group("a") + m.group("m")).split(".")
+                before = text[max(0, m.start() - 12):m.start()]
+                if re.search(r"(?:버전|version|ver\.?|v\.?)\s*$", before, re.I):
+                    continue  # 1.2.3.4 같은 버전 번호
+                if all(o and int(o) <= 255 for o in octets):
+                    add(kind, m.start(), m.end(), m.start("m"), m.end("m"))
+            continue
+        if kind == "biz":
+            for m in _BIZ.finditer(text):
+                if _valid_biz(m.group("a") + m.group("b") + m.group("m")):
+                    add(kind, m.start(), m.end(), m.start("m"), m.end("m"))
+            continue
+        if kind == "corp":
+            for m in _CORP.finditer(text):
+                add(kind, m.start("all"), m.end("all"), m.start("m"), m.end("m"))
             continue
         validator = _VALIDATORS.get(kind)
         for m in _PATTERNS[kind].finditer(text):
