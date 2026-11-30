@@ -75,6 +75,18 @@ def selftest() -> int:
         if not any("media/" in n for n in zipfile.ZipFile(tmp / "pic_out.xlsx").namelist()):
             return 7
 
+        # 여러 프로세스 처리 (exe 안에서 하위 프로세스가 제대로 뜨는지)
+        from pdf_masker import workers
+        from pdf_masker.masker import scan_file
+
+        pool = workers.get_pool()
+        if pool is None:
+            return 8
+        results = list(pool.map(scan_file, [tmp / "text.pdf", tmp / "book.xlsx"]))
+        workers.shutdown()
+        if [len(r.findings) for r in results] != [2, 2]:
+            return 8
+
     # 라이선스 고지가 exe 에 들어갔는지 확인 (빌드 때 만든 LICENSES.txt)
     from pdf_masker.about import license_text
 
@@ -96,6 +108,10 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    # exe 에서 여러 프로세스로 처리할 때 필요 (하위 프로세스면 여기서 일을 하고 끝난다)
+    multiprocessing.freeze_support()
     if "--selftest" in sys.argv:
         sys.exit(selftest())
     from pdf_masker.gui import run
