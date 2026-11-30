@@ -14,7 +14,7 @@ from tkinter import font as tkfont
 
 from . import __version__
 from .masker import MaskOptions, MaskResult, default_output_path, is_supported, mask_file, scan_file
-from .patterns import CUSTOM_KIND, KINDS, find_pii, mask_text
+from .patterns import CUSTOM_KIND, KINDS, MANUAL_KIND, find_pii, kind_label, mask_text
 from .settings import append_ledger, export_ledger, load_settings, read_ledger, save_settings
 
 # ---------------------------------------------------------------- 디자인 값
@@ -52,6 +52,7 @@ CHIP_LABELS = {
 ICON_LABELS = {
     "rrn": "주", "mobile": "휴", "phone": "전", "email": "@", "card": "카",
     "driver": "면", "passport": "여", "account": "계", "name": "이", "address": "소", CUSTOM_KIND: "지",
+    MANUAL_KIND: "직",
 }
 SAMPLES = {
     "rrn": "900101-1234567", "mobile": "010-1234-5678", "phone": "02-123-4567",
@@ -322,6 +323,16 @@ class Scroll(tk.Frame):
         for child in self.inner.winfo_children():
             child.destroy()
         self.canvas.yview_moveto(0)
+
+
+def _same_rect(a, b, tol: float = 0.6) -> bool:
+    """두 사각형이 거의 같은 자리인지 (다시 검사해도 미세하게 달라질 수 있어서)."""
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    ix = max(0.0, min(ax1, bx1) - max(ax0, bx0))
+    iy = max(0.0, min(ay1, by1) - max(ay0, by0))
+    area = max((ax1 - ax0) * (ay1 - ay0), 1e-6)
+    return ix * iy / area >= tol
 
 
 def file_type(path: Path) -> tuple[str, str, str]:
@@ -756,6 +767,11 @@ class App(tk.Frame):
             caption = f"{where}{'쪽' if short == '쪽' else '개 ' + short}에서 찾았어요" if items else "없어요"
             label(card.body, caption, "small_bold", PRIMARY_TEXT if items else MUTED).pack(fill="x")
 
+        if path.suffix.lower() == ".pdf" and res.pages:
+            card = Card(box, pad=(24, 20))
+            card.pack(fill="x", pady=(0, px(12)), **pad)
+            self._fill_page_card(card.body, path, res)
+
         if n:
             card = Card(box, pad=(24, 20))
             card.pack(fill="x", pady=(0, px(12)), **pad)
@@ -772,9 +788,11 @@ class App(tk.Frame):
                 texts = tk.Frame(row, bg=WHITE)
                 texts.pack(side="left", fill="x", expand=True, padx=(px(14), 0))
                 where = f.where or f"{f.page}쪽"
-                label(texts, KINDS.get(f.kind, "사용자 지정 단어"), "bold").pack(fill="x")
+                label(texts, kind_label(f.kind), "bold").pack(fill="x")
                 label(texts, f.preview, "small", MUTED).pack(fill="x", pady=(px(2), 0))
                 label(row, where, "small", MUTED).pack(side="right")
+                if f.rects and self._is_excluded(path, f):
+                    label(row, "빼기로 함", "small_bold", ORANGE).pack(side="right", padx=(0, px(12)))
             if n > 60:
                 label(card.body, f"외 {n - 60}건", "small", MUTED).pack(fill="x", pady=(px(8), 0))
 
@@ -791,6 +809,130 @@ class App(tk.Frame):
             label(card.body, "직접 확인해 주세요", "bold", "#B26A00").pack(fill="x", pady=(0, px(6)))
             for note in notes:
                 label(card.body, "· " + note, "body", SUB, wrap=True).pack(fill="x", pady=(px(2), 0))
+
+    # ---------------------------------------------------------------- PDF 쪽 미리보기 (직접 고르기)
+
+    def _overrides(self, path: Path) -> dict:
+        return self.info.setdefault(path, {}).setdefault("overrides", {})
+
+    def _is_excluded(self, path: Path, f) -> bool:
+        excl = self._overrides(path).get(f.page - 1, {}).get("exclude", [])
+        return any(_same_rect(r, e) for r in f.rects for e in excl)
+
+    def _fill_page_card(self, body: tk.Frame, path: Path, res: MaskResult) -> None:
+        for child in body.winfo_children():
+            child.destroy()
+        info = self.info[path]
+        page_no = min(info.get("view_page", 0), res.pages - 1)
+        overrides = self._overrides(path)
+
+        head = tk.Frame(body, bg=WHITE)
+        head.pack(fill="x")
+        label(head, "쪽 미리보기", "h2").pack(side="left")
+        nav = tk.Frame(head, bg=WHITE)
+        nav.pack(side="right")
+
+        def go(delta: int) -> None:
+            info["view_page"] = max(0, min(res.pages - 1, page_no + delta))
+            self._fill_page_card(body, path, res)
+
+        Button(nav, "‹", lambda: go(-1), "gray", height=32, width=36, radius=10).pack(side="left")
+        label(nav, f"{page_no + 1} / {res.pages}쪽", "small_bold", SUB).pack(side="left", padx=px(10))
+        Button(nav, "›", lambda: go(1), "gray", height=32, width=36, radius=10).pack(side="left")
+        label(body, "빨간 상자를 누르면 가리지 않고 빼요 (다시 누르면 되돌려요). 빈 곳을 끌면 가릴 영역을 직접 추가하고, "
+              "파란 상자를 누르면 지워요.", "small", MUTED, wrap=True).pack(fill="x", pady=(px(6), px(12)))
+
+        try:
+            import base64
+
+            import pymupdf as fitz
+
+            with fitz.open(path) as doc:
+                page = doc[page_no]
+                zoom = min(px(620) / page.rect.width, px(680) / page.rect.height)
+                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+                image = tk.PhotoImage(data=base64.b64encode(pix.tobytes("png")))
+        except Exception as exc:
+            label(body, f"미리보기를 만들 수 없어요: {exc}", "small", RED).pack(fill="x")
+            return
+
+        holder = tk.Frame(body, bg=WHITE)
+        holder.pack(fill="x")
+        canvas = tk.Canvas(holder, width=image.width(), height=image.height(), bg=FIELD, highlightthickness=1,
+                           highlightbackground=LINE, cursor="crosshair")
+        canvas.pack()
+        canvas.create_image(0, 0, image=image, anchor="nw")
+        canvas.image = image  # 그림이 사라지지 않도록 붙잡아 둔다
+        summary = label(body, "", "small_bold", SUB)
+        summary.pack(fill="x", pady=(px(10), 0))
+        page_override = overrides.setdefault(page_no, {"exclude": [], "add": []})
+        findings = [f for f in res.findings if f.page == page_no + 1 and f.rects]
+
+        def to_canvas(r):
+            return [r[0] * zoom, r[1] * zoom, r[2] * zoom, r[3] * zoom]
+
+        def draw() -> None:
+            canvas.delete("box")
+            for i, f in enumerate(findings):
+                off = self._is_excluded(path, f)
+                for r in f.rects:
+                    # 안쪽을 채우면 작은 글자가 안 보이므로 테두리만 그린다 (빈 안쪽도 누를 수 있게 투명 채움)
+                    x0, y0, x1, y1 = to_canvas(r)
+                    canvas.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline="#B0B8C1" if off else RED,
+                                            width=2, dash=(4, 3) if off else None, tags=("box", f"hit{i}"))
+            for j, r in enumerate(page_override["add"]):
+                canvas.create_rectangle(*to_canvas(r), outline=PRIMARY, width=2, fill=PRIMARY, stipple="gray25",
+                                        tags=("box", f"add{j}"))
+            n_off = sum(self._is_excluded(path, f) for f in findings)
+            summary.configure(text=f"이 쪽: 찾은 {len(findings)}곳 · 뺀 곳 {n_off} · 직접 추가 {len(page_override['add'])}곳")
+
+        state = {"start": None, "item": None, "handled": False}
+
+        def toggle(i: int) -> None:
+            f = findings[i]
+            excl = page_override["exclude"]
+            if self._is_excluded(path, f):
+                excl[:] = [e for e in excl if not any(_same_rect(r, e) for r in f.rects)]
+            else:
+                excl.extend(list(r) for r in f.rects)
+            draw()
+
+        def press(e) -> None:
+            def inside(r) -> bool:
+                x0, y0, x1, y1 = to_canvas(r)
+                return x0 - 3 <= e.x <= x1 + 3 and y0 - 3 <= e.y <= y1 + 3
+
+            for j, r in enumerate(page_override["add"]):
+                if inside(r):
+                    del page_override["add"][j]
+                    draw()
+                    return
+            for i, f in enumerate(findings):
+                if any(inside(r) for r in f.rects):
+                    toggle(i)
+                    return
+            state["start"] = (e.x, e.y)
+            state["item"] = canvas.create_rectangle(e.x, e.y, e.x, e.y, outline=PRIMARY, width=2, dash=(4, 2))
+
+        def motion(e) -> None:
+            if state["start"]:
+                canvas.coords(state["item"], *state["start"], e.x, e.y)
+
+        def release(e) -> None:
+            if not state["start"]:
+                return
+            x0, y0 = state["start"]
+            canvas.delete(state["item"])
+            state["start"] = None
+            if abs(e.x - x0) > 4 and abs(e.y - y0) > 4:
+                r = [min(x0, e.x) / zoom, min(y0, e.y) / zoom, max(x0, e.x) / zoom, max(y0, e.y) / zoom]
+                page_override["add"].append(r)
+                draw()
+
+        canvas.bind("<ButtonPress-1>", press)
+        canvas.bind("<B1-Motion>", motion)
+        canvas.bind("<ButtonRelease-1>", release)
+        draw()
 
     def _feature_cards(self, box) -> None:
         row = tk.Frame(box, bg=BG)
@@ -1189,7 +1331,8 @@ class App(tk.Frame):
         for src in files:
             self.msgs.put(("mask_start", src, None))
             try:
-                result = mask_file(src, default_output_path(src, out_dir), opts)
+                overrides = self.info.get(src, {}).get("overrides")
+                result = mask_file(src, default_output_path(src, out_dir), opts, overrides=overrides)
                 total += len(result.findings)
                 self.msgs.put(("masked", src, result))
             except Exception as exc:

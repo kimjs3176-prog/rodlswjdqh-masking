@@ -15,7 +15,7 @@ from typing import Iterable
 import pymupdf as fitz
 
 from . import ocr
-from .patterns import KINDS, CUSTOM_KIND, CUSTOM_LABEL, find_pii, mask_text
+from .patterns import MANUAL_KIND, find_pii, kind_label, mask_text
 
 MAX_OCR_PASSES = 3
 SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx")
@@ -39,6 +39,7 @@ class Finding:
     kind: str
     preview: str     # 로그용 (일부 가린 값)
     where: str = ""  # 엑셀: 시트!셀
+    rects: tuple = ()  # PDF 본문: 가릴 사각형 (x0, y0, x1, y1) 목록 (미리보기에 표시)
 
 
 @dataclass
@@ -61,7 +62,7 @@ class MaskResult:
     def summary(self) -> str:
         lines = [f"{self.source.name}: {self.pages}{self.unit}, 총 {len(self.findings)}건 마스킹"]
         for kind, n in self.counts.items():
-            label = KINDS.get(kind, CUSTOM_LABEL if kind == CUSTOM_KIND else kind)
+            label = kind_label(kind)
             lines.append(f"  - {label}: {n}건")
         if self.ocr_pages:
             pages = ", ".join(map(str, self.ocr_pages))
@@ -276,8 +277,9 @@ def scan_pdf(
         result.pages = doc.page_count
         _doc_extras(doc, opts, result, apply=False)
         for page in doc:
-            for m, _ in _scan_page(page, opts, result):
-                result.findings.append(Finding(page.number + 1, m.kind, _preview(m.text)))
+            for m, rects in _scan_page(page, opts, result):
+                result.findings.append(Finding(page.number + 1, m.kind, _preview(m.text),
+                                               rects=tuple(tuple(r) for r in rects)))
     return result
 
 
@@ -286,8 +288,13 @@ def mask_pdf(
     dst: str | Path,
     opts: MaskOptions | None = None,
     password: str | None = None,
+    overrides: dict | None = None,
 ) -> MaskResult:
-    """src 의 개인정보를 가려 dst 로 저장한다. 원본은 바꾸지 않는다."""
+    """src 의 개인정보를 가려 dst 로 저장한다. 원본은 바꾸지 않는다.
+
+    overrides: 미리보기에서 사람이 고친 내용. {쪽 번호(0부터): {"exclude": [사각형], "add": [사각형]}}
+    exclude 와 겹치는 탐지는 가리지 않고, add 영역은 무조건 가린다.
+    """
     opts = opts or MaskOptions()
     src, dst = Path(src), Path(dst)
     if src.resolve() == dst.resolve():
@@ -303,8 +310,18 @@ def mask_pdf(
         # 본문을 가리기 전에 메모·입력 칸·링크·책갈피·첨부 파일부터 처리한다
         _doc_extras(doc, opts, result, apply=True)
 
+        overrides = overrides or {}
         for page in doc:
-            done[page.number] = rects = []
+            override = overrides.get(page.number) or {}
+            # 사람이 뺀 곳은 이미 처리된 자리로 본다 (가리지 않고 재검사에서도 세지 않음)
+            done[page.number] = rects = [fitz.Rect(r) for r in override.get("exclude", [])]
+            manual = [fitz.Rect(r) for r in override.get("add", [])]
+            for rect in manual:
+                page.add_redact_annot(rect, fill=opts.color)
+                result.findings.append(Finding(page.number + 1, MANUAL_KIND, "직접 지정", f"{page.number + 1}쪽"))
+            if manual:
+                page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+                rects.extend(manual)
             is_ocr = clean = False
             # 스캔 쪽은 가린 뒤 다시 인식해서, 처음에 놓친 것이 보이면 또 가린다
             for attempt in range(MAX_OCR_PASSES):
@@ -370,11 +387,12 @@ def is_supported(path: str | Path) -> bool:
     return Path(path).suffix.lower() in SUPPORTED
 
 
-def mask_file(src, dst, opts: MaskOptions | None = None, password: str | None = None) -> MaskResult:
-    """파일 종류(PDF·엑셀·한글)에 맞는 방법으로 마스킹한다."""
+def mask_file(src, dst, opts: MaskOptions | None = None, password: str | None = None,
+              overrides: dict | None = None) -> MaskResult:
+    """파일 종류(PDF·엑셀·한글)에 맞는 방법으로 마스킹한다. overrides 는 PDF 에만 쓴다."""
     suffix = Path(src).suffix.lower()
     if suffix == ".pdf":
-        return mask_pdf(src, dst, opts, password)
+        return mask_pdf(src, dst, opts, password, overrides)
     if suffix == ".hwpx":
         from .hwpx import mask_hwpx
 
