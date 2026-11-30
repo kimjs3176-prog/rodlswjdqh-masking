@@ -15,6 +15,10 @@ from tkinter import font as tkfont
 from . import __version__
 from .masker import MaskOptions, MaskResult, default_output_path, is_supported, mask_file, scan_file
 from .patterns import CUSTOM_KIND, DEFAULT_OFF, KINDS, MANUAL_KIND, find_pii, kind_label, mask_text
+from concurrent.futures import as_completed
+from concurrent.futures.process import BrokenProcessPool
+
+from . import workers
 from .settings import append_ledger, export_ledger, load_settings, read_ledger, save_settings
 
 # ---------------------------------------------------------------- 디자인 값
@@ -843,11 +847,22 @@ class App(tk.Frame):
         return "", MUTED
 
     def _render_sidebar(self) -> None:
+        """파일 목록. 파일이 그대로면 줄을 다시 만들지 않고 상태 글자·선택 표시만 고친다.
+
+        (파일이 수백 개일 때 검사 결과가 들어올 때마다 줄을 모두 다시 만들면 창이 몇 초씩 멈춘다.)
+        """
         self.count_label.configure(text=f"파일 {len(self.files)}개" if self.files else "파일")
+        if self.files and getattr(self, "_row_order", None) == self.files:
+            for path in self.files:
+                self._update_row(path)
+            return
+        self._row_order = list(self.files)
+        self._row_parts: dict[Path, dict] = {}
         self.file_list.clear(keep_position=True)   # 다시 그려도 보던 위치 유지
         self._rows: list[tuple[Path, tk.Widget]] = []
         box = self.file_list.inner
         if not self.files:
+            self._row_order = None
             card = Card(box, fill=SIDEBAR, outline="#4C6B6E", width=max(1, px(1.5)), dash=(4, 3), pad=(12, 22))
             card.pack(fill="x", pady=(px(4), 0), padx=(0, px(8)))
             title = label(card.body, "여기에 파일을 끌어다 놓으세요" if self.dnd else "파일을 추가해 주세요", "bold",
@@ -860,37 +875,52 @@ class App(tk.Frame):
             return
         name_width = px(SIDEBAR_W - 12 - 4 - 8 - 16 - 4 - 10 - 26)
         for path in self.files:
-            selected = path == self.selected
-            card = Card(box, fill=SIDE_SELECTED if selected else SIDEBAR, radius=6, pad=(8, 9), outline="")
+            card = Card(box, fill=SIDEBAR, radius=6, pad=(8, 9), outline="")
             card.pack(fill="x", pady=(0, px(2)), padx=(0, px(8)))
             tag, color, _ = file_type(path)
             # 파일 종류는 큰 사각형 대신 왼쪽의 가는 색 띠와 글자로
             tk.Frame(card.body, bg=color, width=px(4), height=px(36)).pack(side="left", fill="y")
+            x = label(card.body, "×", "h2", SIDE_MUTED, cursor="hand2")   # 고른 줄에만 보인다
             texts = tk.Frame(card.body, bg=card.fill)
             texts.pack(side="left", fill="x", expand=True, padx=(px(10), 0))
             label(texts, ellipsize(path.name, F["bold"], name_width), "bold", SIDE_TEXT).pack(fill="x")
             line = tk.Frame(texts, bg=card.fill)
             line.pack(fill="x", pady=(px(2), 0))
             label(line, tag, "small", SIDE_MUTED).pack(side="left")
-            status, fg = self._status(path)
-            label(line, status, "small", SIDE_STATE.get(fg, SIDE_MUTED)).pack(side="left", padx=(px(8), 0))
-            if selected:
-                x = label(card.body, "×", "h2", SIDE_MUTED, cursor="hand2")
-                x.pack(side="right", padx=(0, px(4)))
+            status = label(line, "", "small", SIDE_MUTED)
+            status.pack(side="left", padx=(px(8), 0))
             card.configure(cursor="hand2")
             self._rows.append((path, card))
             bind_tree(card, "<ButtonPress-1>", lambda e, p=path: self._drag_start(e, p))
             bind_tree(card, "<B1-Motion>", self._drag_move)
             bind_tree(card, "<ButtonRelease-1>", self._drag_end)
-            if not selected:
-                self._hoverable(card, SIDEBAR, SIDE_HOVER)
-            if selected:
-                for seq in ("<ButtonPress-1>", "<B1-Motion>", "<ButtonRelease-1>"):
-                    x.unbind(seq)
-                x.bind("<Button-1>", lambda e, p=path: self.remove_file(p))
+            for seq in ("<ButtonPress-1>", "<B1-Motion>", "<ButtonRelease-1>"):
+                x.unbind(seq)
+            x.bind("<Button-1>", lambda e, p=path: self.remove_file(p))
+            self._hoverable(card, lambda p=path: SIDE_SELECTED if p == self.selected else SIDEBAR, SIDE_HOVER)
+            self._row_parts[path] = {"card": card, "x": x, "status": status, "selected": None, "text": None}
+            self._update_row(path)
         if len(self.files) > 1:
             hint = label(box, "끌어서 순서를 바꿀 수 있어요", "small", SIDE_MUTED)
             hint.pack(fill="x", padx=(px(4), 0), pady=(px(8), 0))
+
+    def _update_row(self, path: Path) -> None:
+        """한 줄의 선택 표시와 상태 글자만 바꾼다 (바뀐 것이 있을 때만)."""
+        parts = self._row_parts.get(path)
+        if not parts:
+            return
+        selected = path == self.selected
+        if parts["selected"] != selected:
+            parts["selected"] = selected
+            parts["card"].restyle(fill=SIDE_SELECTED if selected else SIDEBAR)
+            if selected:
+                parts["x"].pack(side="right", padx=(0, px(4)))
+            else:
+                parts["x"].pack_forget()
+        status, fg = self._status(path)
+        if parts["text"] != (status, fg):
+            parts["text"] = (status, fg)
+            parts["status"].configure(text=status, fg=SIDE_STATE.get(fg, SIDE_MUTED))
 
     # ---------------------------------------------------------------- 목록 순서 바꾸기 (끌어 놓기)
 
@@ -958,8 +988,12 @@ class App(tk.Frame):
         self._render_sidebar()
         self.show_toast(f"{index + 1}번째로 옮겼어요")
 
-    def _hoverable(self, card: "Card", normal: str, hover: str) -> None:
-        """목록 줄에 마우스를 올리면 바탕색을 바꾼다 (안쪽 글자 위로 옮겨 가도 유지)."""
+    def _hoverable(self, card: "Card", normal, hover: str) -> None:
+        """목록 줄에 마우스를 올리면 바탕색을 바꾼다 (안쪽 글자 위로 옮겨 가도 유지).
+
+        normal 은 색 또는 지금의 기본색을 돌려주는 함수. 고른 줄(기본색이 다른 줄)은 바꾸지 않는다.
+        """
+        base = normal if callable(normal) else (lambda: normal)
 
         def inside() -> bool:
             w = card.winfo_containing(*card.winfo_pointerxy())
@@ -970,12 +1004,12 @@ class App(tk.Frame):
             return False
 
         def enter(_=None):
-            if card.fill != hover:
+            if base() == SIDEBAR and card.fill != hover:
                 card.restyle(fill=hover)
 
         def leave(_=None):
-            card.after(20, lambda: card.winfo_exists() and not inside() and card.fill != normal
-                       and card.restyle(fill=normal))
+            card.after(20, lambda: card.winfo_exists() and not inside() and card.fill != base()
+                       and card.restyle(fill=base()))
 
         bind_tree(card, "<Enter>", enter)
         bind_tree(card, "<Leave>", leave)
@@ -1591,6 +1625,7 @@ class App(tk.Frame):
 
     def _on_close(self) -> None:
         save_settings(self._settings())
+        workers.shutdown()
         self.master.destroy()
 
     def _update_ledger_label(self) -> None:
@@ -1624,11 +1659,39 @@ class App(tk.Frame):
     def _queue_scan(self, path: Path, opts: MaskOptions) -> None:
         info = self.info.setdefault(path, {})
         info.pop("scan", None)
+        old = info.pop("future", None)
+        if old is not None:
+            old.cancel()                      # 옵션이 바뀌어 필요 없어진 검사는 취소
         if not list(opts.kinds) and not opts.keywords:
             info["state"] = "idle"
             return
         info["state"] = "queued"
-        self.scan_jobs.put((self.scan_gen, path, opts))
+        pool = workers.get_pool()
+        if pool is None:
+            self.scan_jobs.put((self.scan_gen, path, opts))
+            return
+        gen = self.scan_gen
+        try:
+            future = pool.submit(scan_file, path, opts)
+        except Exception:
+            workers.reset_pool()
+            self.scan_jobs.put((gen, path, opts))
+            return
+        info["future"] = future
+        info["state"] = "scanning"
+
+        def done(f, gen=gen, path=path):
+            if f.cancelled():
+                return
+            try:
+                self.msgs.put(("scan", gen, path, f.result(), None))
+            except BrokenProcessPool:
+                workers.reset_pool()
+                self.scan_jobs.put((gen, path, opts))     # 한 스레드 처리로 다시
+            except Exception as exc:
+                self.msgs.put(("scan", gen, path, None, str(exc) or type(exc).__name__))
+
+        future.add_done_callback(done)
 
     def _schedule_rescan(self) -> None:
         if self._rescan_after:
@@ -1681,6 +1744,14 @@ class App(tk.Frame):
         threading.Thread(target=self._mask_worker, args=(list(self.files), opts, out_dir), daemon=True).start()
 
     def _mask_worker(self, files, opts, out_dir) -> None:
+        pool = workers.get_pool()
+        if pool is not None:
+            try:
+                self._mask_parallel(pool, files, opts, out_dir)
+                return
+            except BrokenProcessPool:
+                workers.reset_pool()
+                files = [f for f in files if self.info.get(f, {}).get("state") not in ("masked", "mask_error")]
         total = 0
         for src in files:
             self.msgs.put(("mask_start", src, None))
@@ -1689,6 +1760,26 @@ class App(tk.Frame):
                 result = mask_file(src, default_output_path(src, out_dir), opts, overrides=overrides)
                 total += len(result.findings)
                 self.msgs.put(("masked", src, result))
+            except Exception as exc:
+                self.msgs.put(("mask_error", src, str(exc) or type(exc).__name__))
+        self.msgs.put(("done", total, len(files)))
+
+    def _mask_parallel(self, pool, files, opts, out_dir) -> None:
+        """여러 파일을 여러 프로세스에서 동시에 가린다. 끝나는 대로 결과를 알린다."""
+        futures = {}
+        for src in files:
+            overrides = self.info.get(src, {}).get("overrides")
+            futures[pool.submit(mask_file, src, default_output_path(src, out_dir), opts, None, overrides)] = src
+            self.msgs.put(("mask_start", src, None))
+        total = 0
+        for future in as_completed(futures):
+            src = futures[future]
+            try:
+                result = future.result()
+                total += len(result.findings)
+                self.msgs.put(("masked", src, result))
+            except BrokenProcessPool:
+                raise
             except Exception as exc:
                 self.msgs.put(("mask_error", src, str(exc) or type(exc).__name__))
         self.msgs.put(("done", total, len(files)))
@@ -1785,6 +1876,7 @@ def run() -> None:
     root = make_root()
     App(root)
     root.mainloop()
+    workers.shutdown()
 
 
 if __name__ == "__main__":
