@@ -15,6 +15,7 @@ from tkinter import font as tkfont
 from . import __version__
 from .masker import MaskOptions, MaskResult, default_output_path, is_supported, mask_file, scan_file
 from .patterns import CUSTOM_KIND, KINDS, find_pii, mask_text
+from .settings import append_ledger, export_ledger, load_settings, read_ledger, save_settings
 
 # ---------------------------------------------------------------- 디자인 값
 
@@ -46,21 +47,23 @@ FILE_TYPES = {
 CHIP_LABELS = {
     "rrn": "주민·외국인등록번호", "mobile": "휴대전화", "phone": "일반전화", "email": "이메일",
     "card": "신용카드", "driver": "운전면허", "passport": "여권", "account": "계좌",
+    "name": "이름", "address": "주소",
 }
 ICON_LABELS = {
     "rrn": "주", "mobile": "휴", "phone": "전", "email": "@", "card": "카",
-    "driver": "면", "passport": "여", "account": "계", CUSTOM_KIND: "지",
+    "driver": "면", "passport": "여", "account": "계", "name": "이", "address": "소", CUSTOM_KIND: "지",
 }
 SAMPLES = {
     "rrn": "900101-1234567", "mobile": "010-1234-5678", "phone": "02-123-4567",
     "email": "hong@example.com", "card": "1234-5678-9012-3456", "driver": "11-23-123456-78",
     "passport": "M12345678", "account": "110-123-456789",
+    "name": "성명: 홍길동", "address": "서울특별시 종로구 세종대로 209",
 }
 STAT_GROUPS = [
     ("주민등록번호", ["rrn"]),
     ("전화번호", ["mobile", "phone"]),
-    ("이메일", ["email"]),
-    ("계좌·카드 등", ["account", "card", "driver", "passport", CUSTOM_KIND]),
+    ("이름·주소", ["name", "address", CUSTOM_KIND]),
+    ("이메일·계좌 등", ["email", "account", "card", "driver", "passport"]),
 ]
 FONT_FAMILIES = ("Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", "Noto Sans CJK KR", "NanumGothic", "Noto Sans KR")
 
@@ -360,6 +363,8 @@ class App(tk.Frame):
         self.clear_meta = tk.BooleanVar(value=True)
         self.ocr = tk.BooleanVar(value=True)
         self.out_dir = tk.StringVar()
+        self.exceptions = tk.StringVar()
+        self._load_settings()
 
         self.dnd = self._enable_drop()
         self._build()
@@ -368,6 +373,12 @@ class App(tk.Frame):
         for var in [*self.kind_vars.values(), self.keywords, self.partial]:
             var.trace_add("write", lambda *_: self._render_preview())
         self.partial.trace_add("write", lambda *_: self._render_mode())
+        self.exceptions.trace_add("write", lambda *_: self._schedule_rescan())
+        self._save_after = None
+        for var in [*self.kind_vars.values(), self.keywords, self.partial, self.clear_meta, self.ocr,
+                    self.out_dir, self.exceptions]:
+            var.trace_add("write", lambda *_: self._schedule_save())
+        master.protocol("WM_DELETE_WINDOW", self._on_close)
 
         threading.Thread(target=self._scan_worker, daemon=True).start()
         master.bind("<Delete>", lambda e: self.remove_file(self.selected) if self.selected and not isinstance(e.widget, tk.Entry) else None)
@@ -496,7 +507,11 @@ class App(tk.Frame):
 
         label(b, "추가로 가릴 단어", "small_bold", SUB).pack(fill="x", pady=(px(14), px(8)))
         self._field(b, self.keywords, placeholder="예: 홍길동, 익산시 평동로").pack(fill="x")
-        label(b, "쉼표로 구분해요 · 이름, 주소처럼 형식이 없는 정보", "small", MUTED).pack(fill="x", pady=(px(6), 0))
+        label(b, "쉼표로 구분해요 · 이름표 없는 이름, 회사명처럼 형식이 없는 정보", "small", MUTED).pack(fill="x", pady=(px(6), 0))
+
+        label(b, "가리지 않을 값 (예외)", "small_bold", SUB).pack(fill="x", pady=(px(14), px(8)))
+        self._field(b, self.exceptions, placeholder="예: 063-919-1234, 기관 주소, 공용 메일").pack(fill="x")
+        label(b, "쉼표로 구분해요 · 기관 대표번호처럼 가리면 안 되는 값", "small", MUTED).pack(fill="x", pady=(px(6), 0))
 
         label(b, "저장 위치", "small_bold", SUB).pack(fill="x", pady=(px(16), px(8)))
         row = tk.Frame(b, bg=WHITE)
@@ -529,9 +544,13 @@ class App(tk.Frame):
         head = tk.Frame(card.body, bg=WHITE)
         head.pack(fill="x", pady=(0, px(10)))
         label(head, "처리 기록", "h2").pack(side="left")
-        clear = label(head, "지우기", "small", SUB, cursor="hand2")
-        clear.pack(side="right")
+        Button(head, "처리 대장 엑셀로 저장", self.export_ledger, "soft", height=34, radius=10).pack(side="right")
+        clear = label(head, "화면 지우기", "small", SUB, cursor="hand2")
+        clear.pack(side="right", padx=(0, px(14)))
         clear.bind("<Button-1>", lambda e: self._clear_log())
+        self.ledger_label = label(card.body, "", "small", MUTED)
+        self.ledger_label.pack(fill="x", pady=(0, px(10)))
+        self._update_ledger_label()
         self.log = tk.Text(card.body, wrap="word", state="disabled", bd=0, relief="flat", bg=WHITE, fg=SUB,
                            font=F["body"], highlightthickness=0, padx=0, spacing1=px(2), spacing3=px(2))
         bar = ttk.Scrollbar(card.body, command=self.log.yview, style="Thin.Vertical.TScrollbar")
@@ -826,6 +845,8 @@ class App(tk.Frame):
             if self.kind_vars[kind].get():
                 after = mask_text(sample, find_pii(sample, kinds=[kind]), partial)
                 rows.append((CHIP_LABELS[kind], sample, after))
+        for value in self._split(self.exceptions.get())[:3]:
+            rows.append(("예외", value, value + "  (그대로)"))
         for word in [w.strip() for w in self.keywords.get().split(",") if w.strip()][:5]:
             rows.append(("추가 단어", word, mask_text(word, find_pii(word, kinds=[], keywords=[word]))))
         if not rows:
@@ -1040,10 +1061,65 @@ class App(tk.Frame):
 
     # ---------------------------------------------------------------- 검사
 
+    @staticmethod
+    def _split(text: str) -> list[str]:
+        return [w.strip() for w in text.replace("\n", ",").split(",") if w.strip()]
+
+    # ---------------------------------------------------------------- 설정·처리 대장
+
+    def _load_settings(self) -> None:
+        data = load_settings()
+        kinds = data.get("kinds")
+        if isinstance(kinds, dict):
+            for kind, var in self.kind_vars.items():
+                if kind in kinds:
+                    var.set(bool(kinds[kind]))
+        for name in ("keywords", "exceptions", "out_dir"):
+            if isinstance(data.get(name), str):
+                getattr(self, name).set(data[name])
+        for name in ("partial", "clear_meta", "ocr"):
+            if isinstance(data.get(name), bool):
+                getattr(self, name).set(data[name])
+
+    def _settings(self) -> dict:
+        return {
+            "kinds": {k: v.get() for k, v in self.kind_vars.items()},
+            "keywords": self.keywords.get(), "exceptions": self.exceptions.get(), "out_dir": self.out_dir.get(),
+            "partial": self.partial.get(), "clear_meta": self.clear_meta.get(), "ocr": self.ocr.get(),
+        }
+
+    def _schedule_save(self) -> None:
+        if self._save_after:
+            self.after_cancel(self._save_after)
+        self._save_after = self.after(800, lambda: save_settings(self._settings()))
+
+    def _on_close(self) -> None:
+        save_settings(self._settings())
+        self.master.destroy()
+
+    def _update_ledger_label(self) -> None:
+        n = len(read_ledger())
+        self.ledger_label.configure(text=f"처리 대장에 {n}건이 기록돼 있어요 · 파일 이름과 건수만 남기고 개인정보 원문은 남기지 않아요"
+                                    if n else "마스킹하면 처리 대장에 파일 이름과 건수가 자동으로 기록돼요")
+
+    def export_ledger(self) -> None:
+        if not read_ledger():
+            self.show_toast("아직 기록이 없어요")
+            return
+        from datetime import date
+
+        path = filedialog.asksaveasfilename(
+            title="처리 대장 저장", defaultextension=".xlsx", filetypes=[("엑셀", "*.xlsx")],
+            initialfile=f"개인정보_마스킹_처리대장_{date.today():%Y%m%d}.xlsx")
+        if path:
+            n = export_ledger(path)
+            self.show_toast(f"처리 대장 {n}건을 저장했어요")
+
     def options(self) -> MaskOptions:
         return MaskOptions(
             kinds=[k for k, v in self.kind_vars.items() if v.get()],
-            keywords=[w.strip() for w in self.keywords.get().split(",") if w.strip()],
+            keywords=self._split(self.keywords.get()),
+            exceptions=self._split(self.exceptions.get()),
             partial=self.partial.get(),
             clear_metadata=self.clear_meta.get(),
             ocr=self.ocr.get(),
@@ -1148,6 +1224,8 @@ class App(tk.Frame):
                     self.last_outputs.append(result.output)
                     self.last_out_dir = result.output.parent
                     self._write(result.summary() + f"\n  → {result.output}")
+                    append_ledger(result)
+                    self._update_ledger_label()
                     self._progress_step()
                     changed = True
                 elif kind == "mask_error":

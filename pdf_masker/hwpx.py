@@ -15,8 +15,8 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from .masker import Finding, MaskOptions, MaskResult, _preview
-from .patterns import _KEEP, find_pii, mask_text
+from .masker import Finding, MaskOptions, MaskResult, _preview, detect
+from .patterns import _KEEP, mask_text
 
 SUFFIX = ".hwpx"
 
@@ -50,15 +50,18 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
     문단 단위로 이어 붙여 찾은 뒤 각 글자의 원래 위치에서 바꾼다.
     """
     edits: list[tuple[int, int]] = []
+    prev: list[str | None] = [None]   # 바로 앞 문단 (표의 '성명' 칸 다음 칸 이름 찾기용)
 
     def flush(chars: list[tuple[str, int | None, int | None]]) -> None:
         text = "".join(c for c, _, _ in chars)
-        for m in find_pii(text, opts.kinds, opts.keywords, opts.regexes):
+        for m in detect(text, opts, prev[0]):
             result.findings.append(Finding(section, m.kind, _preview(m.text), where))
             s, e = (m.mask_start, m.mask_end) if opts.partial else (m.start, m.end)
             for ch, start, end in chars[s:e]:
                 if start is not None and ch not in _KEEP:
                     edits.append((start, end))
+        if text.strip() and "\n" not in text:
+            prev[0] = text
 
     def chars_of(raw: str, offset: int):
         for c in _CHAR.finditer(raw):
@@ -142,7 +145,7 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
                         continue
                     lines = text.split("\n")
                     for i, line in enumerate(lines):
-                        matches = find_pii(line, opts.kinds, opts.keywords, opts.regexes)
+                        matches = detect(line, opts)
                         lines[i] = mask_text(line, matches, opts.partial)
                     data = "\n".join(lines).encode(encoding)
                     break

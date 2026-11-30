@@ -30,6 +30,7 @@ class MaskOptions:
     color: tuple[float, float, float] = (0, 0, 0)
     clear_metadata: bool = True              # 작성자 등 문서 속성 삭제
     ocr: bool = True                         # 스캔(이미지) 쪽을 글자 인식으로 처리
+    exceptions: list[str] = field(default_factory=list)  # 가리지 않을 값 (기관 대표번호 등)
 
 
 @dataclass
@@ -81,6 +82,11 @@ class MaskResult:
         return "\n".join(lines)
 
 
+def detect(text: str, opts: "MaskOptions", prev: str | None = None):
+    """옵션에 맞춰 개인정보를 찾는다. prev 는 바로 앞 칸·문단의 글 (표의 '성명' 칸 다음 이름 찾기용)."""
+    return find_pii(text, opts.kinds, opts.keywords, opts.regexes, opts.exceptions, prev)
+
+
 def _preview(text: str) -> str:
     """로그에 원문이 그대로 남지 않도록 앞 2글자만 보여 준다."""
     return text[:2] + "*" * max(len(text) - 2, 0)
@@ -117,7 +123,7 @@ def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = N
     """(Match, 가릴 사각형 목록) 목록. 여러 줄에 걸친 항목은 줄마다 사각형을 만든다."""
     hits = []
     for text, boxes, lines in _page_lines(page, textpage):
-        for m in find_pii(text, opts.kinds, opts.keywords, opts.regexes):
+        for m in detect(text, opts):
             s, e = (m.mask_start, m.mask_end) if opts.partial else (m.start, m.end)
             by_line: dict[int, fitz.Rect] = {}
             for box, line in zip(boxes[s:e], lines[s:e]):
@@ -168,7 +174,7 @@ def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
 
 
 def _mask_value(text: str, opts: MaskOptions):
-    matches = find_pii(text, opts.kinds, opts.keywords, opts.regexes)
+    matches = detect(text, opts)
     return matches, (mask_text(text, matches, opts.partial) if matches else text)
 
 
