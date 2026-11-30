@@ -1,3 +1,6 @@
 # exe 를 만들고 검사하는 데만 쓰는 도구 (exe 에는 들어가지 않음)
 pyinstaller==6.22.3
 pytest==9.2.0
+# 시험용 워드·파워포인트 파일을 만드는 데만 씀
+python-docx==1.2.0
+python-pptx==1.0.2

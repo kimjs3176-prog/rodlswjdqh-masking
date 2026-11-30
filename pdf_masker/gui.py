@@ -43,6 +43,10 @@ FILE_TYPES = {
     ".xlsx": ("XLS", GREEN, "엑셀 통합 문서"),
     ".xlsm": ("XLS", GREEN, "엑셀 매크로 통합 문서"),
     ".hwpx": ("HWP", PRIMARY, "한글 문서"),
+    ".docx": ("DOC", "#2B5BB5", "워드 문서"),
+    ".docm": ("DOC", "#2B5BB5", "워드 매크로 문서"),
+    ".pptx": ("PPT", "#E8590C", "파워포인트 프레젠테이션"),
+    ".pptm": ("PPT", "#E8590C", "파워포인트 매크로 프레젠테이션"),
 }
 CHIP_LABELS = {
     "rrn": "주민·외국인등록번호", "mobile": "휴대전화", "phone": "일반전화", "email": "이메일",
@@ -649,7 +653,7 @@ class App(tk.Frame):
             title = label(card.body, "여기에 파일을 끌어다 놓으세요" if self.dnd else "파일을 추가해 주세요", "bold", SUB)
             title.configure(anchor="center", justify="center")
             title.pack(fill="x")
-            sub = label(card.body, "PDF · 엑셀(.xlsx) · 한글(.hwpx)", "small", MUTED)
+            sub = label(card.body, "PDF · 엑셀 · 한글(hwpx) · 워드 · 파워포인트", "small", MUTED)
             sub.configure(anchor="center", justify="center")
             sub.pack(fill="x", pady=(px(4), 0))
             return
@@ -681,7 +685,7 @@ class App(tk.Frame):
         path = self.selected
         if path is None:
             badge(self.header, "개", PRIMARY, 64, 18, "badge_big").pack(side="left")
-            title, sub = "개인정보 마스킹", "PDF·엑셀·한글 파일의 개인정보를 찾아 가려요 · 모든 처리는 이 컴퓨터 안에서만 해요"
+            title, sub = "개인정보 마스킹", "PDF·엑셀·한글·워드·파워포인트의 개인정보를 찾아 가려요 · 모든 처리는 이 컴퓨터 안에서만 해요"
         else:
             tag, color, kind = file_type(path)
             badge(self.header, tag, color, 64, 18, "badge").pack(side="left")
@@ -708,7 +712,7 @@ class App(tk.Frame):
             card.pack(fill="x", **pad)
             label(card.body, "시작하기", "small", MUTED).pack(fill="x")
             label(card.body, "파일을 넣으면 바로 개인정보를 찾아 보여 드려요", "h2").pack(fill="x", pady=(px(6), px(8)))
-            label(card.body, "PDF·엑셀·한글(hwpx) 파일이나 폴더를 이 창에 끌어다 놓거나, 왼쪽 아래 '파일 추가'를 누르세요. "
+            label(card.body, "PDF·엑셀·한글(hwpx)·워드·파워포인트 파일이나 폴더를 이 창에 끌어다 놓거나, 왼쪽 아래 '파일 추가'를 누르세요. "
                   "주민등록번호, 전화번호, 이메일, 계좌번호 등을 찾고, '마스킹하기'에서 한 번에 가려요.",
                   "body", SUB, wrap=True).pack(fill="x")
             row = tk.Frame(card.body, bg=WHITE)
@@ -982,7 +986,7 @@ class App(tk.Frame):
         for child in body.winfo_children():
             child.destroy()
         label(body, "미리보기", "h2").pack(fill="x")
-        label(body, "이렇게 바뀌어요. PDF는 글자를 지우고 검은 상자로 덮고, 엑셀·한글은 * 로 바꿔요.", "small", MUTED,
+        label(body, "이렇게 바뀌어요. PDF는 글자를 지우고 검은 상자로 덮고, 엑셀·한글·워드·파워포인트는 * 로 바꿔요.", "small", MUTED,
               wrap=True).pack(fill="x", pady=(px(4), px(18)))
         partial = self.partial.get()
         rows = []
@@ -1090,7 +1094,7 @@ class App(tk.Frame):
                 skipped += 1
         added = len(self.files) - before
         if skipped:
-            self._write(f"{added}개 추가, 지원하지 않는 형식 {skipped}개는 제외했습니다 (PDF, .xlsx, .xlsm, .hwpx 만 가능. 옛 한글 .hwp 는 hwpx 로 다시 저장하세요).")
+            self._write(f"{added}개 추가, 지원하지 않는 형식 {skipped}개는 제외했습니다 (PDF·엑셀·한글 hwpx·워드·파워포인트만 가능. 옛 형식 .hwp/.doc/.ppt 는 새 형식으로 다시 저장하세요).")
             self.show_toast(f"지원하지 않는 파일 {skipped}개는 뺐어요")
 
     def _add(self, paths) -> None:
@@ -1112,10 +1116,12 @@ class App(tk.Frame):
         self._add(filedialog.askopenfilenames(
             title="파일 선택",
             filetypes=[
-                ("PDF·엑셀·한글", "*.pdf *.xlsx *.xlsm *.hwpx"),
+                ("지원하는 모든 파일", "*.pdf *.xlsx *.xlsm *.hwpx *.docx *.docm *.pptx *.pptm"),
                 ("PDF", "*.pdf"),
                 ("엑셀", "*.xlsx *.xlsm"),
                 ("한글", "*.hwpx"),
+                ("워드", "*.docx *.docm"),
+                ("파워포인트", "*.pptx *.pptm"),
             ],
         ))
 

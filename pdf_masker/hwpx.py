@@ -43,7 +43,11 @@ def _blank_png() -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixel) + chunk(b"IEND", b"")
 
 
-def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, where: str) -> str:
+_SPACE_TAGS = {"tab", "br", "cr", "lineBreak", "noBreakHyphen"}
+
+
+def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, where: str,
+              text_tags: tuple[str, ...] = ("t",)) -> str:
     """XML 글에서 개인정보를 찾아 기록하고, 가린 XML 을 돌려준다.
 
     한 문단의 글자는 서식이 바뀔 때마다 여러 조각(<hp:t>)으로 나뉘므로,
@@ -91,11 +95,11 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
                 if paragraphs:
                     paragraphs[-1].append(("\n", None, None))  # 바깥 문단과 이어지지 않게
                 paragraphs.append([])
-        elif name == "t" and not empty:
+        elif name in text_tags and not empty:
             in_text = max(in_text + (-1 if closing else 1), 0)
-        elif in_text and paragraphs and not closing:
-            # 글 사이의 탭·줄바꿈 등은 공백으로 본다
-            paragraphs[-1].append(("\n" if name == "lineBreak" else " ", None, None))
+        elif paragraphs and not closing and (in_text or name in _SPACE_TAGS):
+            # 글 사이의 탭·줄바꿈 등은 공백으로 본다 (워드는 탭이 글 조각 밖에 있음)
+            paragraphs[-1].append(("\n" if name in ("lineBreak", "br", "cr") else " ", None, None))
     while paragraphs:
         flush(paragraphs.pop())
 

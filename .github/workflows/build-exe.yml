@@ -36,7 +36,7 @@ jobs:
         run: python tools/build_notices.py pdf_masker/LICENSES.txt
 
       - name: exe 만들기
-        run: pyinstaller --onefile --windowed --name PDF-Masker --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --add-data "pdf_masker/LICENSES.txt;pdf_masker" --collect-all tkinterdnd2 --exclude-module tkinterdnd2.__pyinstaller --exclude-module PyInstaller --exclude-module altgraph --exclude-module pefile --exclude-module ordlookup --exclude-module win32ctypes --exclude-module setuptools --exclude-module pkg_resources --exclude-module _distutils_hack --exclude-module packaging --exclude-module numpy --exclude-module psutil --exclude-module yaml --exclude-module pytest --exclude-module _pytest app.py
+        run: pyinstaller --onefile --windowed --name PDF-Masker --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --add-data "pdf_masker/LICENSES.txt;pdf_masker" --collect-all tkinterdnd2 --exclude-module tkinterdnd2.__pyinstaller --exclude-module PyInstaller --exclude-module altgraph --exclude-module pefile --exclude-module ordlookup --exclude-module win32ctypes --exclude-module setuptools --exclude-module pkg_resources --exclude-module _distutils_hack --exclude-module packaging --exclude-module numpy --exclude-module psutil --exclude-module yaml --exclude-module pytest --exclude-module _pytest --exclude-module PIL --exclude-module docx --exclude-module pptx --exclude-module xlsxwriter --exclude-module lxml app.py
 
       - name: 고지되지 않은 구성 요소가 없는지 확인
         run: python tools/check_bundle.py dist/PDF-Masker.exe
