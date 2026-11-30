@@ -14,7 +14,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from .patterns import CUSTOM_KIND, CUSTOM_LABEL, KINDS
+from .patterns import kind_label
 
 LEDGER_COLUMNS = ["처리 일시", "처리자", "원본 파일", "결과 파일", "분량", "가린 건수", "항목별 건수", "남은 건수", "알림"]
 
@@ -64,10 +64,7 @@ def _user() -> str:
 
 def append_ledger(result) -> None:
     """마스킹 결과 한 건을 처리 대장에 덧붙인다."""
-    counts = {
-        KINDS.get(kind, CUSTOM_LABEL if kind == CUSTOM_KIND else kind): n
-        for kind, n in result.counts.items()
-    }
+    counts = {kind_label(kind): n for kind, n in result.counts.items()}
     row = {
         "처리 일시": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "처리자": _user(),

@@ -28,6 +28,12 @@ KINDS: dict[str, str] = {
 }
 CUSTOM_KIND = "custom"
 CUSTOM_LABEL = "사용자 지정"
+MANUAL_KIND = "manual"
+MANUAL_LABEL = "직접 지정한 영역"
+
+
+def kind_label(kind: str) -> str:
+    return KINDS.get(kind) or {CUSTOM_KIND: CUSTOM_LABEL, MANUAL_KIND: MANUAL_LABEL}.get(kind, kind)
 
 _PATTERNS: dict[str, re.Pattern[str]] = {
     "rrn": re.compile(
