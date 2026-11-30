@@ -60,6 +60,21 @@ def selftest() -> int:
         if r4.remaining or len(r4.findings) != 1 or "1234567" in body or "<hp:t>*******</hp:t>" not in body:
             return 5
 
+        # 엑셀 속 그림이 저장 뒤에도 남는지 (Pillow 가 빠지면 사라짐)
+        import io
+
+        import zipfile
+        from openpyxl.drawing.image import Image
+
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 120), False)
+        pix.set_rect(pix.irect, (230, 230, 230))
+        wb = openpyxl.Workbook()
+        wb.active.add_image(Image(io.BytesIO(pix.tobytes("png"))), "B2")
+        wb.save(tmp / "pic.xlsx")
+        mask_file(tmp / "pic.xlsx", tmp / "pic_out.xlsx")
+        if not any("media/" in n for n in zipfile.ZipFile(tmp / "pic_out.xlsx").namelist()):
+            return 7
+
     # 라이선스 고지가 exe 에 들어갔는지 확인 (빌드 때 만든 LICENSES.txt)
     from pdf_masker.about import license_text
 

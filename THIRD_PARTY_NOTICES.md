@@ -11,6 +11,7 @@ exe 에 실제로 들어간 정확한 버전은 프로그램의 **정보·라이
 | tessdata_fast (kor, eng) | OCR 언어 데이터 (`pdf_masker/tessdata`) | Google LLC 및 Tesseract 기여자 | Apache-2.0 | [licenses/Apache-2.0_tessdata.txt](licenses/Apache-2.0_tessdata.txt) | https://github.com/tesseract-ocr/tessdata_fast |
 | openpyxl | 엑셀 읽기·쓰기 | openpyxl 기여자 | MIT | [licenses/openpyxl.txt](licenses/openpyxl.txt) | https://foss.heptapod.net/openpyxl/openpyxl |
 | et_xmlfile | openpyxl 의존 구성 요소 | openpyxl 기여자 | MIT | [licenses/et_xmlfile.txt](licenses/et_xmlfile.txt) | https://foss.heptapod.net/openpyxl/et_xmlfile |
+| Pillow | 그림 읽기·쓰기 (엑셀 속 그림 유지) | Jeffrey A. Clark 외 (Secret Labs AB, Fredrik Lundh) | MIT-CMU (안에 든 libjpeg-turbo·libpng·zlib·FreeType 등 각 라이선스 포함) | [licenses/Pillow.txt](licenses/Pillow.txt) | https://github.com/python-pillow/Pillow |
 | tkinterdnd2 | 끌어다 놓기 | Philippe Gagné 외 | MIT | [licenses/tkinterdnd2.txt](licenses/tkinterdnd2.txt) | https://github.com/Eliav2/tkinterdnd2 |
 | tkdnd | 끌어다 놓기 (tkinterdnd2 에 포함) | Georgios Petasis 외 | BSD 계열 (Tcl 라이선스) | [licenses/tkdnd.txt](licenses/tkdnd.txt) | https://github.com/petasis/tkdnd |
 | Python | 실행 환경 (exe 에 포함) | Python Software Foundation | PSF License | [licenses/Python.txt](licenses/Python.txt) | https://www.python.org |

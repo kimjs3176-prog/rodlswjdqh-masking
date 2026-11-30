@@ -22,6 +22,7 @@ PACKAGES = [
     ("openpyxl", "openpyxl.txt"),
     ("et_xmlfile", "et_xmlfile.txt"),
     ("tkinterdnd2", "tkinterdnd2.txt"),
+    ("pillow", "Pillow.txt"),
     ("pyinstaller", "PyInstaller.txt"),
 ]
 EXTRA = [

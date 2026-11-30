@@ -9,6 +9,7 @@ hwpx 는 XML 파일들을 묶은 zip 이다. 본문 XML 을 다시 만들지 않
 from __future__ import annotations
 
 import html
+from dataclasses import replace
 import re
 import struct
 import zipfile
@@ -123,7 +124,9 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
         raise ValueError("한글 파일을 열 수 없습니다. 손상되었거나 hwpx 형식이 아닙니다.") from None
 
     out: list[tuple[zipfile.ZipInfo, bytes]] = []
-    images = 0
+    from .images import ImageMasker, is_image
+
+    images = ImageMasker(opts, result, apply=dst is not None)
     with zin:
         for info in zin.infolist():
             data = zin.read(info)
@@ -157,14 +160,13 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
                 data = _blank_png()  # 첫 쪽이 그대로 찍힌 미리보기 그림은 빈 그림으로 바꾼다
             elif name.lower() == "contents/content.hpf" and opts.clear_metadata:
                 data = _PERSON_META.sub(r"\1/>", data.decode("utf-8")).encode("utf-8")
-            elif _IMAGE.search(name):
-                images += 1
+            elif is_image(name):
+                data = images(name, data)
             out.append((info, data))
 
     if result.pages == 0:
         raise ValueError("한글 파일에서 본문을 찾을 수 없습니다. hwpx 형식이 맞는지 확인하세요.")
-    if images:
-        result.notes.append(f"문서에 들어 있는 그림 {images}개는 검사하지 않았습니다.")
+    images.notes()
 
     if dst is not None:
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -187,5 +189,6 @@ def mask_hwpx(src: str | Path, dst: str | Path, opts: MaskOptions | None = None)
         raise ValueError("원본 파일을 덮어쓸 수 없습니다. 다른 저장 위치를 지정하세요.")
     result = _process(src, dst, opts)
     # 저장된 결과를 다시 열어 남은 개인정보가 없는지 확인
-    result.remaining = len(scan_hwpx(dst, opts).findings)
+    # 그림은 처리하면서 이미 다시 확인했으므로 글만 재검사한다
+    result.remaining += len(scan_hwpx(dst, replace(opts, ocr=False)).findings)
     return result

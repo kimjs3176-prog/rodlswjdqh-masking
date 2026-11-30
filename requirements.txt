@@ -4,3 +4,5 @@ PyMuPDF==2.2
 openpyxl==3.1.5
 et_xmlfile==2.0.0
 tkinterdnd2==0.7.0
+# 엑셀 속 그림을 저장할 때 잃지 않도록 (openpyxl 이 사용)
+pillow==13.0.0

@@ -15,7 +15,7 @@ import sys
 from PyInstaller.archive.readers import CArchiveReader
 
 # 고지한 파이썬 패키지 (표준 라이브러리는 Python 라이선스로 고지)
-ALLOWED_PACKAGES = {"pdf_masker", "pymupdf", "fitz", "openpyxl", "et_xmlfile", "tkinterdnd2"}
+ALLOWED_PACKAGES = {"pdf_masker", "pymupdf", "fitz", "openpyxl", "et_xmlfile", "tkinterdnd2", "PIL"}
 # 고지한 실행 파일
 ALLOWED_BINARIES = [
     r"python3\d*\.dll",                       # Python
@@ -26,11 +26,12 @@ ALLOWED_BINARIES = [
     r"libtommath\.dll",                       # libtommath (Tcl 9 에 포함)
     r"pymupdf[\\/].*",                         # PyMuPDF / MuPDF
     r"tkinterdnd2[\\/]tkdnd[\\/].*",           # tkdnd
+    r"PIL[\\/].*",                             # Pillow (안에 든 그림 라이브러리 포함)
 ]
 # 고지한 데이터 폴더
 ALLOWED_DATA = [r"_tcl_data[\\/].*", r"_tk_data[\\/].*", r"tcl8[\\/].*", r"pdf_masker[\\/].*",
                 r"pymupdf[\\/].*", r"tkinterdnd2[\\/].*", r"tkinterdnd2-[\d.]+\.dist-info[\\/].*",
-                r"openpyxl[\\/].*", r"base_library\.zip", r"PYZ\.pyz", r"app", r"struct",
+                r"openpyxl[\\/].*", r"PIL[\\/].*", r"pillow-[\w.]+\.dist-info[\\/].*", r"base_library\.zip", r"PYZ\.pyz", r"app", r"struct",
                 r"pyi(boot|mod|_rth)\w*"]   # PyInstaller 실행기 (부트로더 예외 적용)
 
 

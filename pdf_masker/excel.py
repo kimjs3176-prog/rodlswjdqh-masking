@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect
@@ -92,9 +93,6 @@ class _Walker:
                 self.result.notes.append(
                     f"시트 이름 '{_preview(name)}' 에 개인정보로 보이는 글자가 있습니다. 이름은 직접 바꿔 주세요."
                 )
-            images = len(getattr(ws, "_images", []))
-            if images:
-                self.result.notes.append(f"'{name}' 시트의 그림 {images}개는 검사하지 않았습니다.")
 
             for row in ws.iter_rows():
                 for cell in row:
@@ -149,6 +147,39 @@ class _Walker:
                     break
 
 
+def _images(src: Path, dst: Path | None, opts: MaskOptions, result: MaskResult) -> None:
+    """시트에 붙인 그림(xl/media)의 글자를 인식해 검사한다. dst 가 있으면 그 파일의 그림을 가린다."""
+    from .images import ImageMasker, is_image
+
+    with zipfile.ZipFile(src) as z:
+        source_images = [n for n in z.namelist() if is_image(n)]
+    masker = ImageMasker(opts, result, apply=dst is not None)
+    if dst is None:
+        with zipfile.ZipFile(src) as z:
+            for name in source_images:
+                masker(name, z.read(name))
+        masker.notes()
+        return
+    with zipfile.ZipFile(dst) as z:
+        items = [(info, z.read(info)) for info in z.infolist()]
+    kept = [info.filename for info, _ in items if is_image(info.filename)]
+    if source_images and not kept:
+        result.notes.append(f"그림 {len(source_images)}개가 결과 파일에 저장되지 않았습니다. 원본과 비교해 주세요.")
+    changed = False
+    out = []
+    for info, data in items:
+        if is_image(info.filename):
+            new = masker(info.filename, data)
+            changed |= new is not data
+            data = new
+        out.append((info, data))
+    masker.notes()
+    if changed:
+        with zipfile.ZipFile(dst, "w") as z:
+            for info, data in out:
+                z.writestr(info, data)
+
+
 def scan_xlsx(path: str | Path, opts: MaskOptions | None = None) -> MaskResult:
     """파일을 바꾸지 않고 탐지만 한다."""
     opts = opts or MaskOptions()
@@ -158,6 +189,7 @@ def scan_xlsx(path: str | Path, opts: MaskOptions | None = None) -> MaskResult:
     result.pages = len(wb.worksheets)
     _Walker(wb, opts, result, apply=False).run()
     wb.close()
+    _images(path, None, opts, result)
     return result
 
 
@@ -181,7 +213,9 @@ def mask_xlsx(src: str | Path, dst: str | Path, opts: MaskOptions | None = None)
     dst.parent.mkdir(parents=True, exist_ok=True)
     wb.save(dst)
     wb.close()
+    _images(src, dst, opts, result)
 
     # 저장된 결과를 다시 열어 남은 개인정보가 없는지 확인
-    result.remaining = len(scan_xlsx(dst, opts).findings)
+    # 그림은 처리하면서 이미 다시 확인했으므로 글만 재검사한다
+    result.remaining += len(scan_xlsx(dst, replace(opts, ocr=False)).findings)
     return result
