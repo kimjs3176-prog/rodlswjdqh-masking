@@ -435,13 +435,28 @@ def meta_line(parent, parts: list[str], marked: str | None = None) -> tk.Frame:
     return row
 
 
-class Scroll(tk.Frame):
-    """세로로 스크롤되는 영역. 내용은 .inner 에 넣는다."""
+def wheel_to_scroll(event) -> None:
+    """마우스 휠을 포인터 아래의 스크롤 영역으로 보낸다 (안쪽 줄·카드 위에서도 동작)."""
+    w = event.widget.winfo_containing(event.x_root, event.y_root)
+    while w is not None:
+        if isinstance(w, tk.Text):
+            return                     # 글 상자는 스스로 스크롤한다
+        if isinstance(w, Scroll):
+            if event.num == 4 or getattr(event, "delta", 0) > 0:
+                w._scroll(-1)
+            else:
+                w._scroll(1)
+            return
+        w = w.master
 
-    def __init__(self, parent, bg):
+
+class Scroll(tk.Frame):
+    """세로로 스크롤되는 영역. 내용은 .inner 에 넣는다. 휠은 App 의 wheel_to_scroll 이 보낸다."""
+
+    def __init__(self, parent, bg, bar_style="Thin.Vertical.TScrollbar"):
         super().__init__(parent, bg=bg)
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
-        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview, style="Thin.Vertical.TScrollbar")
+        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview, style=bar_style)
         self.inner = tk.Frame(self.canvas, bg=bg)
         self._win = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
         self.canvas.configure(yscrollcommand=self._on_scroll)
@@ -450,8 +465,6 @@ class Scroll(tk.Frame):
         self.columnconfigure(0, weight=1)
         self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
-        self.bind("<Enter>", lambda e: self._wheel(True))
-        self.bind("<Leave>", lambda e: self._wheel(False))
 
     def _on_scroll(self, first, last) -> None:
         self.bar.set(first, last)
@@ -460,27 +473,29 @@ class Scroll(tk.Frame):
         else:
             self.bar.grid(row=0, column=1, sticky="ns", padx=(px(4), 0))
 
-    def _wheel(self, on: bool) -> None:
-        if on:
-            self.bind_all("<MouseWheel>", self._on_wheel)
-            self.bind_all("<Button-4>", lambda e: self._scroll(-1))
-            self.bind_all("<Button-5>", lambda e: self._scroll(1))
-        else:
-            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-                self.unbind_all(seq)
-
-    def _on_wheel(self, e) -> None:
-        self._scroll(-1 if e.delta > 0 else 1)
-
     def _scroll(self, step: int) -> None:
         first, last = self.canvas.yview()
         if not (first <= 0 and last >= 1):
             self.canvas.yview_scroll(step * 3, "units")
 
-    def clear(self) -> None:
+    def clear(self, keep_position: bool = False) -> None:
         for child in self.inner.winfo_children():
             child.destroy()
-        self.canvas.yview_moveto(0)
+        if not keep_position:
+            self.canvas.yview_moveto(0)
+
+    def show(self, widget: tk.Widget) -> None:
+        """widget 이 보이도록 필요한 만큼만 스크롤한다."""
+        self.update_idletasks()
+        total = max(self.inner.winfo_height(), 1)
+        view = self.canvas.winfo_height()
+        y0 = widget.winfo_rooty() - self.inner.winfo_rooty()
+        y1 = y0 + widget.winfo_height()
+        top = self.canvas.canvasy(0)
+        if y0 < top:
+            self.canvas.yview_moveto(y0 / total)
+        elif y1 > top + view:
+            self.canvas.yview_moveto((y1 - view) / total)
 
 
 def _same_rect(a, b, tol: float = 0.6) -> bool:
@@ -550,6 +565,10 @@ class App(tk.Frame):
         master.protocol("WM_DELETE_WINDOW", self._on_close)
 
         threading.Thread(target=self._scan_worker, daemon=True).start()
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            master.bind_all(seq, wheel_to_scroll, add="+")
+        master.bind("<Up>", lambda e: self._select_step(-1))
+        master.bind("<Down>", lambda e: self._select_step(1))
         master.bind("<Delete>", lambda e: self.remove_file(self.selected) if self.selected and not isinstance(e.widget, tk.Entry) else None)
         self.after(100, self._drain)
         self.refresh()
@@ -566,6 +585,10 @@ class App(tk.Frame):
         style.configure("Thin.Vertical.TScrollbar", troughcolor=BG, background="#CDD2D8", bordercolor=BG,
                         lightcolor="#CDD2D8", darkcolor="#CDD2D8", arrowsize=px(7), gripcount=0, relief="flat")
         style.map("Thin.Vertical.TScrollbar", background=[("active", "#B0B8C1")])
+        style.layout("Side.Vertical.TScrollbar", style.layout("Thin.Vertical.TScrollbar"))
+        style.configure("Side.Vertical.TScrollbar", troughcolor=SIDEBAR, background="#4C6B6E", bordercolor=SIDEBAR,
+                        lightcolor="#4C6B6E", darkcolor="#4C6B6E", arrowsize=px(7), gripcount=0, relief="flat")
+        style.map("Side.Vertical.TScrollbar", background=[("active", "#6A8A8D")])
 
     # ---------------------------------------------------------------- 화면 구성
 
@@ -602,7 +625,7 @@ class App(tk.Frame):
         about.pack(side="right", padx=(0, px(4)))
         about.bind("<Button-1>", lambda e: self.show_about())
 
-        self.file_list = Scroll(side, SIDEBAR)
+        self.file_list = Scroll(side, SIDEBAR, "Side.Vertical.TScrollbar")
         self.file_list.pack(fill="both", expand=True, padx=(px(12), px(4)))
 
         # 오른쪽
@@ -821,7 +844,8 @@ class App(tk.Frame):
 
     def _render_sidebar(self) -> None:
         self.count_label.configure(text=f"파일 {len(self.files)}개" if self.files else "파일")
-        self.file_list.clear()
+        self.file_list.clear(keep_position=True)   # 다시 그려도 보던 위치 유지
+        self._rows: list[tuple[Path, tk.Widget]] = []
         box = self.file_list.inner
         if not self.files:
             card = Card(box, fill=SIDEBAR, outline="#4C6B6E", width=max(1, px(1.5)), dash=(4, 3), pad=(12, 22))
@@ -854,12 +878,85 @@ class App(tk.Frame):
                 x = label(card.body, "×", "h2", SIDE_MUTED, cursor="hand2")
                 x.pack(side="right", padx=(0, px(4)))
             card.configure(cursor="hand2")
-            bind_tree(card, "<Button-1>", lambda e, p=path: self.select(p))
+            self._rows.append((path, card))
+            bind_tree(card, "<ButtonPress-1>", lambda e, p=path: self._drag_start(e, p))
+            bind_tree(card, "<B1-Motion>", self._drag_move)
+            bind_tree(card, "<ButtonRelease-1>", self._drag_end)
             if not selected:
                 self._hoverable(card, SIDEBAR, SIDE_HOVER)
             if selected:
-                x.unbind("<Button-1>")
+                for seq in ("<ButtonPress-1>", "<B1-Motion>", "<ButtonRelease-1>"):
+                    x.unbind(seq)
                 x.bind("<Button-1>", lambda e, p=path: self.remove_file(p))
+        if len(self.files) > 1:
+            hint = label(box, "끌어서 순서를 바꿀 수 있어요", "small", SIDE_MUTED)
+            hint.pack(fill="x", padx=(px(4), 0), pady=(px(8), 0))
+
+    # ---------------------------------------------------------------- 목록 순서 바꾸기 (끌어 놓기)
+
+    def _drag_start(self, e, path: Path) -> None:
+        self._drag = {"path": path, "y": e.y_root, "active": False, "target": None, "line": None}
+
+    def _drop_index(self, y_root: int) -> int:
+        """포인터 높이에 해당하는 끼워 넣을 자리 (0 ~ 파일 수)."""
+        for i, (_, row) in enumerate(self._rows):
+            if y_root < row.winfo_rooty() + row.winfo_height() / 2:
+                return i
+        return len(self._rows)
+
+    def _drag_move(self, e) -> None:
+        drag = getattr(self, "_drag", None)
+        if not drag or self.busy:
+            return
+        if not drag["active"]:
+            if abs(e.y_root - drag["y"]) < px(6):
+                return
+            drag["active"] = True
+            drag["line"] = tk.Frame(self.file_list.inner, bg=MARK, height=max(2, px(3)))
+        # 목록 위·아래 끝에 가까우면 저절로 스크롤
+        top = self.file_list.canvas.winfo_rooty()
+        bottom = top + self.file_list.canvas.winfo_height()
+        if e.y_root < top + px(24):
+            self.file_list._scroll(-1)
+        elif e.y_root > bottom - px(24):
+            self.file_list._scroll(1)
+        index = self._drop_index(e.y_root)
+        drag["target"] = index
+        inner_top = self.file_list.inner.winfo_rooty()
+        if index < len(self._rows):
+            y = self._rows[index][1].winfo_rooty() - inner_top - px(2)
+        else:
+            last = self._rows[-1][1]
+            y = last.winfo_rooty() + last.winfo_height() - inner_top
+        drag["line"].place(x=0, y=max(0, y), relwidth=1, width=-px(8))
+        drag["line"].lift()
+
+    def _drag_end(self, e) -> None:
+        drag = getattr(self, "_drag", None)
+        self._drag = None
+        if not drag:
+            return
+        path = drag["path"]
+        if not drag["active"]:
+            self.select(path)                 # 끌지 않고 눌렀다 떼면 선택
+            return
+        if drag["line"] is not None:
+            drag["line"].destroy()
+        self.move_file(path, drag["target"])
+
+    def move_file(self, path: Path, index: int | None) -> None:
+        """path 를 목록의 index 자리(옮기기 전 기준)로 옮긴다."""
+        if index is None or path not in self.files:
+            return
+        old = self.files.index(path)
+        if index > old:
+            index -= 1                        # 자기 자리를 뺀 뒤의 위치
+        if index == old:
+            return
+        self.files.pop(old)
+        self.files.insert(index, path)
+        self._render_sidebar()
+        self.show_toast(f"{index + 1}번째로 옮겼어요")
 
     def _hoverable(self, card: "Card", normal: str, hover: str) -> None:
         """목록 줄에 마우스를 올리면 바탕색을 바꾼다 (안쪽 글자 위로 옮겨 가도 유지)."""
@@ -1369,11 +1466,20 @@ class App(tk.Frame):
         if folder:
             self.add_paths([folder])
 
+    def _select_step(self, step: int) -> None:
+        if not self.files or isinstance(self.focus_get(), (tk.Entry, tk.Text)):
+            return
+        i = self.files.index(self.selected) if self.selected in self.files else -1
+        self.select(self.files[max(0, min(len(self.files) - 1, i + step))])
+
     def select(self, path: Path) -> None:
         self.selected = path
         self.refresh()
         if self.tab == "log":
             self.show_tab("result")
+        row = next((r for p_, r in getattr(self, "_rows", []) if p_ == path), None)
+        if row is not None:
+            self.file_list.show(row)      # 목록이 길어도 고른 파일이 보이게
 
     def remove_file(self, path: Path | None) -> None:
         if path is None or self.busy or path not in self.files:
