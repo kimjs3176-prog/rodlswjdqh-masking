@@ -76,6 +76,7 @@ STAT_GROUPS = [
     ("이름·주소", ["name", "address", "birth", CUSTOM_KIND]),
     ("이메일·계좌 등", ["email", "account", "card", "driver", "passport", "car", "ip", "biz", "corp"]),
 ]
+SIDEBAR_W = 220         # 왼쪽 파일 목록 폭
 FONT_FAMILIES = ("Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", "Noto Sans CJK KR", "NanumGothic", "Noto Sans KR")
 
 _SCALE = 1.0
@@ -487,23 +488,23 @@ class App(tk.Frame):
         self.rowconfigure(0, weight=1)
 
         # 왼쪽: 파일 목록
-        side = tk.Frame(self, bg=SIDEBAR, width=px(290))
+        side = tk.Frame(self, bg=SIDEBAR, width=px(SIDEBAR_W))
         side.grid(row=0, column=0, sticky="ns")
         side.grid_propagate(False)
         side.pack_propagate(False)
         tk.Frame(self, bg=LINE, width=1).grid(row=0, column=0, sticky="nse")
 
         top = tk.Frame(side, bg=SIDEBAR)
-        top.pack(fill="x", padx=px(24), pady=(px(26), px(4)))
+        top.pack(fill="x", padx=px(18), pady=(px(26), px(4)))
         label(top, "개인정보 마스킹", "app").pack(side="left")
         self.btn_clear = label(top, "비우기", "small", SUB, cursor="hand2")
         self.btn_clear.pack(side="right")
         self.btn_clear.bind("<Button-1>", lambda e: self.clear_files())
         self.count_label = label(side, "", "small", MUTED)
-        self.count_label.pack(fill="x", padx=px(24), pady=(px(14), px(6)))
+        self.count_label.pack(fill="x", padx=px(18), pady=(px(14), px(6)))
 
         bottom = tk.Frame(side, bg=SIDEBAR)
-        bottom.pack(side="bottom", fill="x", padx=px(16), pady=(px(8), px(18)))
+        bottom.pack(side="bottom", fill="x", padx=px(12), pady=(px(8), px(18)))
         Button(bottom, "파일 추가", self.add_files, "soft", height=42, radius=12).pack(fill="x")
         folder = label(bottom, "폴더 통째로 넣기", "body", SUB, cursor="hand2")
         folder.configure(anchor="center")
@@ -511,7 +512,7 @@ class App(tk.Frame):
         folder.bind("<Button-1>", lambda e: self.add_folder())
 
         self.file_list = Scroll(side, SIDEBAR)
-        self.file_list.pack(fill="both", expand=True, padx=(px(16), px(8)))
+        self.file_list.pack(fill="both", expand=True, padx=(px(12), px(4)))
 
         # 오른쪽
         main = tk.Frame(self, bg=BG)
@@ -727,24 +728,24 @@ class App(tk.Frame):
         self.file_list.clear()
         box = self.file_list.inner
         if not self.files:
-            card = Card(box, fill=SIDEBAR, outline="#C5CCD3", width=max(1, px(1.5)), dash=(4, 3), pad=(18, 26))
+            card = Card(box, fill=SIDEBAR, outline="#C5CCD3", width=max(1, px(1.5)), dash=(4, 3), pad=(12, 22))
             card.pack(fill="x", pady=(px(4), 0), padx=(0, px(8)))
-            title = label(card.body, "여기에 파일을 끌어다 놓으세요" if self.dnd else "파일을 추가해 주세요", "bold", SUB)
+            title = label(card.body, "여기에 파일을 끌어다 놓으세요" if self.dnd else "파일을 추가해 주세요", "bold", SUB, wrap=True)
             title.configure(anchor="center", justify="center")
             title.pack(fill="x")
-            sub = label(card.body, "PDF · 엑셀 · 한글(hwpx) · 워드 · 파워포인트", "small", MUTED)
+            sub = label(card.body, "PDF · 엑셀 · 한글(hwpx) · 워드 · 파워포인트", "small", MUTED, wrap=True)
             sub.configure(anchor="center", justify="center")
             sub.pack(fill="x", pady=(px(4), 0))
             return
-        name_width = px(290 - 16 - 8 - 24 - 44 - 14 - 28)
+        name_width = px(SIDEBAR_W - 12 - 4 - 8 - 20 - 34 - 10 - 26)
         for path in self.files:
             selected = path == self.selected
-            card = Card(box, fill=SELECTED if selected else SIDEBAR, radius=14, pad=(10, 10))
+            card = Card(box, fill=SELECTED if selected else SIDEBAR, radius=12, pad=(8, 8))
             card.pack(fill="x", pady=(0, px(2)), padx=(0, px(8)))
             tag, color, _ = file_type(path)
-            badge(card.body, tag, color, 44, 12, "small_bold").pack(side="left")
+            badge(card.body, tag, color, 34, 10, "small_bold").pack(side="left")
             texts = tk.Frame(card.body, bg=card.fill)
-            texts.pack(side="left", fill="x", expand=True, padx=(px(14), 0))
+            texts.pack(side="left", fill="x", expand=True, padx=(px(10), 0))
             label(texts, ellipsize(path.name, F["bold"], name_width), "bold").pack(fill="x")
             status, fg = self._status(path)
             label(texts, status, "small", fg).pack(fill="x", pady=(px(2), 0))
@@ -803,7 +804,7 @@ class App(tk.Frame):
         texts = tk.Frame(self.header, bg=BG)
         texts.pack(side="left", fill="x", expand=True, padx=(px(18), px(16)))
         label(texts, ellipsize(title, F["h1"], px(620)), "h1").pack(fill="x", pady=(px(2), 0))
-        label(texts, sub, "body", SUB).pack(fill="x", pady=(px(4), 0))
+        label(texts, sub, "body", SUB, wrap=True).pack(fill="x", pady=(px(4), 0))
 
     def _render_result(self) -> None:
         self.result_scroll.clear()
