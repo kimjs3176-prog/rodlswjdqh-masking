@@ -24,6 +24,7 @@ _TOKEN = re.compile(r"<[^>]*>|[^<]+")
 _TAG = re.compile(r"<(/?)(?:[\w.\-]+:)?([\w.\-]+)[^>]*?(/?)>$", re.S)
 _CHAR = re.compile(r"&[^;\s]{1,10};|.", re.S)
 _SECTION = re.compile(r"Contents/section\d+\.xml$", re.I)
+_MASTER = re.compile(r"Contents/masterpage\d+\.xml$", re.I)
 _PERSON_META = re.compile(
     r'(<opf:meta\s+name="(?:creator|lastsaveby)"[^>]*?)(?:/>|>[^<]*</opf:meta>)', re.I
 )
@@ -120,16 +121,18 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
         for info in zin.infolist():
             data = zin.read(info)
             name = info.filename
-            if _SECTION.search(name):
-                result.pages += 1
+            if _SECTION.search(name) or _MASTER.search(name):
+                is_master = bool(_MASTER.search(name))
+                if not is_master:
+                    result.pages += 1
                 try:
                     xml = _decode_xml(data, name)
                 except (UnicodeDecodeError, ValueError):
                     raise ValueError(
                         "암호가 걸린 한글 파일입니다. 한글에서 암호를 해제해 다시 저장한 뒤 시도하세요."
                     ) from None
-                where = Path(name).stem
-                data = _mask_xml(xml, opts, result, result.pages, where).encode("utf-8")
+                where = "바탕쪽" if is_master else Path(name).stem
+                data = _mask_xml(xml, opts, result, max(result.pages, 1), where).encode("utf-8")
             elif name.lower() == "preview/prvtext.txt":
                 # 미리보기 글에도 본문이 들어 있다 (본문에서 이미 센 것이므로 건수에는 넣지 않음)
                 for encoding in ("utf-8", "utf-16"):

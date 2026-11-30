@@ -58,6 +58,24 @@ class _Walker:
         return mask_text(value, matches, self.opts.partial) if matches else value
 
     def run(self) -> None:
+        self.names(self.wb.defined_names, 0, "이름 정의")
+        for no, ws in enumerate(self.wb.worksheets, start=1):
+            self.names(getattr(ws, "defined_names", {}), no, f"{ws.title} 이름 정의")
+            for dv in list(getattr(ws.data_validations, "dataValidation", [])):
+                for attr in ("formula1", "formula2", "prompt", "error"):
+                    value = getattr(dv, attr, None)
+                    if isinstance(value, str) and value:
+                        new = self.text(value, no, f"{ws.title} 드롭다운·입력 규칙")
+                        if self.apply and new != value:
+                            setattr(dv, attr, new)
+            pivots = getattr(ws, "_pivots", [])
+            if pivots:
+                if self.apply:
+                    ws._pivots = []
+                self.result.notes.append(
+                    f"'{ws.title}' 시트의 피벗 테이블 {len(pivots)}개를 "
+                    + ("지웠습니다 (원본 값이 따로 저장돼 있어서)." if self.apply else "마스킹하면 지웁니다 (원본 값이 따로 저장돼 있어서).")
+                )
         for no, ws in enumerate(self.wb.worksheets, start=1):
             name = ws.title
             if _find(name, self.opts):
@@ -80,6 +98,14 @@ class _Walker:
                         new = self.text(section.text, no, f"{name}!머리글·바닥글")
                         if self.apply:
                             section.text = new
+
+    def names(self, names, no: int, where: str) -> None:
+        for defined in list(getattr(names, "values", lambda: [])()):
+            value = getattr(defined, "attr_text", None) or getattr(defined, "value", None)
+            if isinstance(value, str) and value:
+                new = self.text(value, no, f"{where} '{defined.name}'")
+                if self.apply and new != value:
+                    defined.attr_text = new
 
     def cell(self, cell, no: int, where: str) -> None:
         value = cell.value

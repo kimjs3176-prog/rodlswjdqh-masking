@@ -15,7 +15,7 @@ from typing import Iterable
 import pymupdf as fitz
 
 from . import ocr
-from .patterns import KINDS, CUSTOM_KIND, CUSTOM_LABEL, find_pii
+from .patterns import KINDS, CUSTOM_KIND, CUSTOM_LABEL, find_pii, mask_text
 
 MAX_OCR_PASSES = 3
 SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx")
@@ -87,46 +87,67 @@ def _preview(text: str) -> str:
 
 
 def _page_lines(page: fitz.Page, textpage: fitz.TextPage | None = None):
-    """쪽의 각 줄을 (문자열, 글자별 사각형 목록) 으로 돌려준다."""
+    """쪽의 글 덩어리마다 (문자열, 글자별 사각형, 글자별 줄 번호) 를 돌려준다.
+
+    한 덩어리 안의 줄은 줄바꿈으로 이어 붙인다. 그래서 '900101-' 다음 줄에 '1234567' 처럼
+    줄이 바뀌며 끊긴 번호도 하나로 찾을 수 있다.
+    """
     raw = page.get_text("rawdict", flags=fitz.TEXT_PRESERVE_WHITESPACE, textpage=textpage)
     for block in raw.get("blocks", []):
-        for line in block.get("lines", []):
-            chars, boxes = [], []
-            for span in line.get("spans", []):
-                for ch in span.get("chars", []):
-                    chars.append(ch["c"] if len(ch["c"]) == 1 else " ")
-                    boxes.append(fitz.Rect(ch["bbox"]))
+        chars: list[str] = []
+        boxes: list[fitz.Rect | None] = []
+        lines: list[int] = []
+        for n, line in enumerate(block.get("lines", [])):
+            line_chars = [ch for span in line.get("spans", []) for ch in span.get("chars", [])]
+            if not line_chars:
+                continue
             if chars:
-                yield "".join(chars), boxes
+                chars.append("\n")
+                boxes.append(None)
+                lines.append(-1)
+            for ch in line_chars:
+                chars.append(ch["c"] if len(ch["c"]) == 1 else " ")
+                boxes.append(fitz.Rect(ch["bbox"]))
+                lines.append(n)
+        if chars:
+            yield "".join(chars), boxes, lines
 
 
 def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = None):
-    """(Match, 가릴 사각형) 목록. textpage 가 있으면 OCR 결과에서 찾는다."""
+    """(Match, 가릴 사각형 목록) 목록. 여러 줄에 걸친 항목은 줄마다 사각형을 만든다."""
     hits = []
-    for text, boxes in _page_lines(page, textpage):
+    for text, boxes, lines in _page_lines(page, textpage):
         for m in find_pii(text, opts.kinds, opts.keywords, opts.regexes):
             s, e = (m.mask_start, m.mask_end) if opts.partial else (m.start, m.end)
-            rect = fitz.Rect()
-            for box in boxes[s:e]:
-                if not box.is_empty:
-                    rect |= box
-            if rect.is_empty:
-                continue
-            if textpage is not None:
-                # OCR 의 글자 위치는 대략적이므로 조금 넉넉하게 가린다
-                rect += (-1, -1.5, 1, 1.5)
-            elif rect.width > 1:
-                # 옆 글자가 함께 지워지지 않도록 좌우를 살짝 줄인다
-                rect.x0 += 0.3
-                rect.x1 -= 0.3
-            hits.append((m, rect))
+            by_line: dict[int, fitz.Rect] = {}
+            for box, line in zip(boxes[s:e], lines[s:e]):
+                if box is not None and not box.is_empty:
+                    by_line[line] = by_line.get(line, fitz.Rect()) | box
+            rects = []
+            for rect in by_line.values():
+                if textpage is not None:
+                    # OCR 의 글자 위치는 대략적이므로 조금 넉넉하게 가린다
+                    rect += (-1, -1.5, 1, 1.5)
+                elif rect.width > 1:
+                    # 옆 글자가 함께 지워지지 않도록 좌우를 살짝 줄인다
+                    rect.x0 += 0.3
+                    rect.x1 -= 0.3
+                rects.append(rect)
+            if rects:
+                hits.append((m, rects))
     return hits
+
+
+def _in_widget(rects: list[fitz.Rect], widgets: list[fitz.Rect]) -> bool:
+    return bool(widgets) and all(any(r.intersects(w) for w in widgets) for r in rects)
 
 
 def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
     """쪽에서 가릴 곳을 찾는다. 스캔 쪽은 OCR 로 찾고 result 에 기록한다."""
     number = page.number + 1
-    hits = _hits(page, opts)
+    # 입력 양식 칸의 글은 _doc_extras 에서 칸 값 자체를 고치므로 여기서는 뺀다
+    widgets = [w.rect for w in page.widgets()]
+    hits = [h for h in _hits(page, opts) if not _in_widget(h[1], widgets)]
     has_text = bool(page.get_text().strip())
 
     if opts.ocr and not result.ocr_error and ocr.needs_ocr(page):
@@ -136,14 +157,104 @@ def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
             result.ocr_error = str(exc) or type(exc).__name__
         else:
             result.ocr_pages.append(number)
-            for m, rect in _hits(page, opts, textpage):
-                if not any(rect.intersects(r) for _, r in hits):
-                    hits.append((m, rect))
+            for m, rects in _hits(page, opts, textpage):
+                if not any(r.intersects(x) for r in rects for _, old in hits for x in old):
+                    hits.append((m, rects))
             has_text = True
 
     if not has_text and page.get_image_info():
         result.image_only_pages.append(number)
     return hits
+
+
+def _mask_value(text: str, opts: MaskOptions):
+    matches = find_pii(text, opts.kinds, opts.keywords, opts.regexes)
+    return matches, (mask_text(text, matches, opts.partial) if matches else text)
+
+
+def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply: bool) -> int:
+    """쪽 본문 밖에 숨은 개인정보 (메모, 입력 양식, 링크, 책갈피, 첨부 파일, 문서 정보).
+
+    apply=True 면 가리거나 지운다. 첨부 파일처럼 내용을 검사할 수 없는 것은 지우고 알린다.
+    돌려주는 값: 지우지 못하고 남은 첨부 파일 수.
+    """
+
+    def record(page_no: int, where: str, matches) -> None:
+        for m in matches:
+            result.findings.append(Finding(page_no, m.kind, _preview(m.text), where))
+
+    attachments = 0
+    for page in doc:
+        n = page.number + 1
+        for annot in list(page.annots() or []):
+            if annot.type[0] == fitz.PDF_ANNOT_FILE_ATTACHMENT:
+                attachments += 1
+                if apply:
+                    page.delete_annot(annot)
+                continue
+            info, changed = annot.info, {}
+            for key in ("content", "title", "subject"):
+                matches, masked = _mask_value(info.get(key) or "", opts)
+                if matches:
+                    record(n, f"{n}쪽 메모", matches)
+                    changed[key] = masked
+            if apply and changed:
+                annot.set_info(**changed)
+                try:
+                    annot.update()
+                except Exception:
+                    pass
+        for widget in list(page.widgets() or []):
+            value = widget.field_value
+            if not isinstance(value, str):
+                continue
+            matches, masked = _mask_value(value, opts)
+            if matches:
+                record(n, f"{n}쪽 입력 칸", matches)
+                if apply:
+                    widget.field_value = masked
+                    widget.update()
+        for link in page.get_links():
+            matches, _ = _mask_value(link.get("uri") or "", opts)
+            if matches:
+                record(n, f"{n}쪽 링크", matches)
+                if apply:
+                    page.delete_link(link)
+
+    toc = doc.get_toc(simple=False)
+    new_toc, toc_changed = [], False
+    for item in toc:
+        matches, masked = _mask_value(item[1], opts)
+        if matches:
+            record(item[2] if item[2] > 0 else 0, "책갈피", matches)
+            toc_changed = True
+        new_toc.append([item[0], masked, *item[2:]])
+    if apply and toc_changed:
+        doc.set_toc(new_toc)
+
+    metadata = doc.metadata or {}
+    new_meta, meta_changed = {}, False
+    for key, value in metadata.items():
+        if key in ("format", "encryption") or not isinstance(value, str):
+            continue
+        matches, masked = _mask_value(value, opts)
+        if matches:
+            record(0, "문서 정보", matches)
+            meta_changed = True
+        new_meta[key] = masked
+    if apply and meta_changed and not opts.clear_metadata:
+        doc.set_metadata(new_meta)
+
+    attachments += doc.embfile_count()
+    if apply:
+        for name in doc.embfile_names():
+            doc.embfile_del(name)
+    if attachments:
+        result.notes.append(
+            f"첨부 파일 {attachments}개를 지웠습니다 (안의 내용을 검사할 수 없어서)." if apply
+            else f"첨부 파일 {attachments}개가 들어 있습니다. 마스킹하면 지웁니다."
+        )
+    return 0 if apply else attachments
 
 
 def scan_pdf(
@@ -157,6 +268,7 @@ def scan_pdf(
         if doc.needs_pass and not doc.authenticate(password or ""):
             raise PermissionError("암호가 걸린 PDF 입니다. 올바른 암호가 필요합니다.")
         result.pages = doc.page_count
+        _doc_extras(doc, opts, result, apply=False)
         for page in doc:
             for m, _ in _scan_page(page, opts, result):
                 result.findings.append(Finding(page.number + 1, m.kind, _preview(m.text)))
@@ -182,6 +294,8 @@ def mask_pdf(
             raise PermissionError("암호가 걸린 PDF 입니다. 올바른 암호가 필요합니다.")
         result.pages = doc.page_count
         done: dict[int, list[fitz.Rect]] = {}
+        # 본문을 가리기 전에 메모·입력 칸·링크·책갈피·첨부 파일부터 처리한다
+        _doc_extras(doc, opts, result, apply=True)
 
         for page in doc:
             done[page.number] = rects = []
@@ -189,14 +303,15 @@ def mask_pdf(
             # 스캔 쪽은 가린 뒤 다시 인식해서, 처음에 놓친 것이 보이면 또 가린다
             for attempt in range(MAX_OCR_PASSES):
                 scratch = result if attempt == 0 else MaskResult(source=src, output=None)
-                hits = [h for h in _scan_page(page, opts, scratch) if not _covered(h[1], rects)]
+                hits = [h for h in _scan_page(page, opts, scratch) if not _all_covered(h[1], rects)]
                 is_ocr = page.number + 1 in result.ocr_pages
                 if not hits:
                     clean = True
                     break
-                for m, rect in hits:
-                    page.add_redact_annot(rect, fill=opts.color)
-                    rects.append(rect)
+                for m, match_rects in hits:
+                    for rect in match_rects:
+                        page.add_redact_annot(rect, fill=opts.color)
+                        rects.append(rect)
                     result.findings.append(Finding(page.number + 1, m.kind, _preview(m.text)))
                 # 글자는 삭제, 겹치는 이미지는 해당 부분의 픽셀을 지움
                 page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
@@ -205,7 +320,7 @@ def mask_pdf(
             if is_ocr and not clean:
                 scratch = MaskResult(source=src, output=None)
                 result.remaining += sum(
-                    not _covered(rect, rects) for _, rect in _scan_page(page, opts, scratch)
+                    not _all_covered(r, rects) for _, r in _scan_page(page, opts, scratch)
                 )
 
         if opts.clear_metadata:
@@ -229,14 +344,19 @@ def _covered(rect: fitz.Rect, done: list[fitz.Rect]) -> bool:
     return area <= 0 or max((abs(rect & r) for r in done), default=0) / area >= 0.5
 
 
+def _all_covered(rects: list[fitz.Rect], done: list[fitz.Rect]) -> bool:
+    return all(_covered(r, done) for r in rects)
+
+
 def _count_remaining(path: Path, opts: MaskOptions, done: dict[int, list[fitz.Rect]]) -> int:
-    """결과 파일에 아직 남아 있는 개인정보 건수 (이미 가린 자리는 제외)."""
+    """결과 파일에 아직 남아 있는 개인정보 건수 (이미 가린 자리는 제외, 메모·첨부 등 포함)."""
     scratch = MaskResult(source=path, output=None)
     with fitz.open(path) as doc:
-        return sum(
-            not _covered(rect, done.get(page.number, []))
+        left = _doc_extras(doc, opts, scratch, apply=False) + len(scratch.findings)
+        return left + sum(
+            not _all_covered(r, done.get(page.number, []))
             for page in doc
-            for _, rect in _scan_page(page, opts, scratch)
+            for _, r in _scan_page(page, opts, scratch)
         )
 
 
