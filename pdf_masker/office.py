@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import html
+from dataclasses import replace
 import re
 import zipfile
 from pathlib import Path
@@ -78,7 +79,10 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
         ) from None
 
     out: list[tuple[zipfile.ZipInfo, bytes]] = []
-    media = embeds = 0
+    from .images import ImageMasker, is_image
+
+    images = ImageMasker(opts, result, apply=dst is not None)
+    embeds = 0
     with zin:
         names = zin.namelist()
         if not any(n.startswith(("word/", "ppt/")) for n in names):
@@ -117,14 +121,14 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
                     data = _blank_png()
                 elif ext in ("jpg", "jpeg"):
                     data = _blank_jpeg()
-            elif _MEDIA.search(name):
-                media += 1
+            elif is_image(name):
+                slide = re.search(r"slide(\d+)", name)
+                data = images(name, data, int(slide.group(1)) if slide else 1)
             elif _EMBED.search(name):
                 embeds += 1
             out.append((info, data))
 
-    if media:
-        result.notes.append(f"문서에 들어 있는 그림 {media}개는 검사하지 않았습니다.")
+    images.notes()
     if embeds:
         result.notes.append(f"문서에 붙여 넣은 개체(엑셀 표 등) {embeds}개는 검사하지 않았습니다.")
 
@@ -148,5 +152,6 @@ def mask_office(src: str | Path, dst: str | Path, opts: MaskOptions | None = Non
     if src.resolve() == dst.resolve():
         raise ValueError("원본 파일을 덮어쓸 수 없습니다. 다른 저장 위치를 지정하세요.")
     result = _process(src, dst, opts)
-    result.remaining = len(scan_office(dst, opts).findings)
+    # 그림은 처리하면서 이미 다시 확인했으므로 글만 재검사한다
+    result.remaining += len(scan_office(dst, replace(opts, ocr=False)).findings)
     return result
