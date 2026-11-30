@@ -14,7 +14,7 @@ from tkinter import font as tkfont
 
 from . import __version__
 from .masker import MaskOptions, MaskResult, default_output_path, is_supported, mask_file, scan_file
-from .patterns import CUSTOM_KIND, KINDS, MANUAL_KIND, find_pii, kind_label, mask_text
+from .patterns import CUSTOM_KIND, DEFAULT_OFF, KINDS, MANUAL_KIND, find_pii, kind_label, mask_text
 from .settings import append_ledger, export_ledger, load_settings, read_ledger, save_settings
 
 # ---------------------------------------------------------------- 디자인 값
@@ -47,24 +47,27 @@ FILE_TYPES = {
 CHIP_LABELS = {
     "rrn": "주민·외국인등록번호", "mobile": "휴대전화", "phone": "일반전화", "email": "이메일",
     "card": "신용카드", "driver": "운전면허", "passport": "여권", "account": "계좌",
-    "name": "이름", "address": "주소",
+    "name": "이름", "address": "주소", "birth": "생년월일", "car": "차량번호", "ip": "IP 주소",
+    "biz": "사업자번호", "corp": "법인번호",
 }
 ICON_LABELS = {
     "rrn": "주", "mobile": "휴", "phone": "전", "email": "@", "card": "카",
     "driver": "면", "passport": "여", "account": "계", "name": "이", "address": "소", CUSTOM_KIND: "지",
-    MANUAL_KIND: "직",
+    MANUAL_KIND: "직", "birth": "생", "car": "차", "ip": "IP", "biz": "사", "corp": "법",
 }
 SAMPLES = {
     "rrn": "900101-1234567", "mobile": "010-1234-5678", "phone": "02-123-4567",
     "email": "hong@example.com", "card": "1234-5678-9012-3456", "driver": "11-23-123456-78",
     "passport": "M12345678", "account": "110-123-456789",
     "name": "성명: 홍길동", "address": "서울특별시 종로구 세종대로 209",
+    "birth": "생년월일: 1990.01.01", "car": "12가3456", "ip": "192.168.10.25",
+    "biz": "220-81-62517", "corp": "법인등록번호 110111-1234567",
 }
 STAT_GROUPS = [
     ("주민등록번호", ["rrn"]),
     ("전화번호", ["mobile", "phone"]),
-    ("이름·주소", ["name", "address", CUSTOM_KIND]),
-    ("이메일·계좌 등", ["email", "account", "card", "driver", "passport"]),
+    ("이름·주소", ["name", "address", "birth", CUSTOM_KIND]),
+    ("이메일·계좌 등", ["email", "account", "card", "driver", "passport", "car", "ip", "biz", "corp"]),
 ]
 FONT_FAMILIES = ("Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", "Noto Sans CJK KR", "NanumGothic", "Noto Sans KR")
 
@@ -368,7 +371,7 @@ class App(tk.Frame):
         self._style()
         self.pack(fill="both", expand=True)
 
-        self.kind_vars = {k: tk.BooleanVar(value=True) for k in KINDS}
+        self.kind_vars = {k: tk.BooleanVar(value=k not in DEFAULT_OFF) for k in KINDS}
         self.keywords = tk.StringVar()
         self.partial = tk.BooleanVar(value=False)
         self.clear_meta = tk.BooleanVar(value=True)

@@ -130,3 +130,34 @@ def test_cli_except_and_ledger(tmp_path, capsys):
     row = [c.value for c in openpyxl.load_workbook(tmp_path / "o" / "b_마스킹.xlsx").active[1]]
     assert row == ["063-919-1234", "***-****-****"]
     assert len(read_ledger()) == 1
+
+
+@pytest.mark.parametrize(
+    "text,kind,partial",
+    [
+        ("생년월일: 1990.01.01", "birth", "생년월일: 1990.**.**"),
+        ("출생 1985-12-31", "birth", "출생 1985-**-**"),
+        ("생일 900101", "birth", "생일 90****"),
+        ("차량번호 12가3456", "car", "차량번호 12가****"),
+        ("서울 123나 4567 차량", "car", "서울 123나 **** 차량"),
+        ("접속 IP 192.168.10.25", "ip", "접속 IP 192.168.**.**"),
+        ("사업자등록번호 220-81-62517", "biz", "사업자등록번호 220-81-*****"),
+        ("법인등록번호: 110111-1234567", "corp", "법인등록번호: 110111-*******"),
+    ],
+)
+def test_more_kinds(text, kind, partial):
+    matches = find_pii(text, kinds=list(__import__("pdf_masker.patterns", fromlist=["KINDS"]).KINDS))
+    assert [m.kind for m in matches] == [kind]
+    assert mask_text(text, matches, partial=True) == partial
+
+
+@pytest.mark.parametrize("text", ["작성일 2024-01-15", "회의실 12층 3456호", "버전 1.2.3.4", "IP 300.1.1.1", "123-45-67890"])
+def test_more_kinds_negatives(text):
+    from pdf_masker.patterns import KINDS
+
+    assert kinds(text, kinds=list(KINDS)) == []
+
+
+def test_business_numbers_off_by_default():
+    # 회사 번호는 기본으로 가리지 않고, 법인등록번호를 주민등록번호로 오인하지도 않는다
+    assert kinds("220-81-62517 / 법인등록번호 110111-1234567") == []

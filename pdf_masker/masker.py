@@ -23,7 +23,7 @@ SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx")
 
 @dataclass
 class MaskOptions:
-    kinds: Iterable[str] | None = None      # None 이면 전체 종류
+    kinds: Iterable[str] | None = None      # None 이면 기본 항목 전체 (사업자·법인등록번호 제외)
     keywords: list[str] = field(default_factory=list)
     regexes: list[str] = field(default_factory=list)
     partial: bool = False                    # True: 일부만 가림 (예: 주민번호 뒷자리)
