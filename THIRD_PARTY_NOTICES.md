@@ -19,6 +19,7 @@ exe 에 실제로 들어간 정확한 버전은 프로그램의 **정보·라이
 | XZ Utils (liblzma) | Python 에 포함된 압축 구성 요소 | Lasse Collin 외 | 0BSD / 퍼블릭 도메인 | [licenses/xz.txt](licenses/xz.txt) | https://tukaani.org/xz/ |
 | Microsoft Visual C++ 런타임 | Python·MuPDF 실행에 필요한 시스템 라이브러리 | Microsoft Corporation | Microsoft 재배포 허용 조건 | — | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
 | Tcl/Tk | 화면 구성 (exe 에 포함) | Regents of the University of California 외 | BSD 계열 (Tcl 라이선스) | [licenses/Tcl-Tk.txt](licenses/Tcl-Tk.txt) | https://www.tcl-lang.org |
+| libtommath | Tcl 9 에 포함된 큰 수 계산 라이브러리 | LibTom Projects | The LibTom License (Unlicense) | [licenses/libtommath.txt](licenses/libtommath.txt) | https://github.com/libtom/libtommath |
 | PyInstaller 부트로더·실행기 | exe 실행기 (PyInstaller 본체는 포함되지 않음) | PyInstaller 개발팀 | GPL-2.0 + 부트로더 예외 (결과물 라이선스 제약 없음) | [licenses/PyInstaller.txt](licenses/PyInstaller.txt) | https://github.com/pyinstaller/pyinstaller |
 
 ## MuPDF 내부 구성 요소

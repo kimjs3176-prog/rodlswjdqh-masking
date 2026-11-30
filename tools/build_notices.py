@@ -32,6 +32,7 @@ EXTRA = [
     ("bzip2 (Python 에 포함)", "https://sourceware.org/bzip2/", "bzip2.txt"),
     ("XZ Utils / liblzma (Python 에 포함)", "https://tukaani.org/xz/", "xz.txt"),
     ("Tcl/Tk", "https://www.tcl-lang.org/software/tcltk/download.html", "Tcl-Tk.txt"),
+    ("libtommath (Tcl 9 에 포함)", "https://github.com/libtom/libtommath", "libtommath.txt"),
 ]
 RULE = "=" * 78
 
