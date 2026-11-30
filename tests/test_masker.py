@@ -36,7 +36,8 @@ def test_full_mask_removes_text(sample, tmp_path):
     out = tmp_path / "out.pdf"
     result = mask_pdf(sample, out, MaskOptions(keywords=["홍길동"]))
 
-    assert result.counts == {"custom": 1, "rrn": 1, "mobile": 1, "email": 1}
+    # 문서 정보의 작성자(홍길동)도 개인정보로 센다
+    assert result.counts == {"custom": 2, "rrn": 1, "mobile": 1, "email": 1}
     assert result.remaining == 0
     assert result.image_only_pages == [] and result.ocr_pages == []
 
@@ -80,7 +81,7 @@ def test_cli(sample, tmp_path, capsys):
     assert main([str(sample), "-o", str(out_dir), "-w", "홍길동"]) == 0
     out = out_dir / "sample_마스킹.pdf"
     assert out.exists() and "홍길동" not in text_of(out)
-    assert "총 4건" in capsys.readouterr().out
+    assert "총 5건" in capsys.readouterr().out
 
 
 # ---------- 스캔(이미지) 문서 ----------
