@@ -18,7 +18,7 @@ from . import ocr
 from .patterns import MANUAL_KIND, find_pii, kind_label, mask_text
 
 MAX_OCR_PASSES = 3
-SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx")
+SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx", ".docx", ".docm", ".pptx", ".pptm")
 
 
 @dataclass
@@ -389,7 +389,7 @@ def is_supported(path: str | Path) -> bool:
 
 def mask_file(src, dst, opts: MaskOptions | None = None, password: str | None = None,
               overrides: dict | None = None) -> MaskResult:
-    """파일 종류(PDF·엑셀·한글)에 맞는 방법으로 마스킹한다. overrides 는 PDF 에만 쓴다."""
+    """파일 종류(PDF·엑셀·한글·워드·파워포인트)에 맞는 방법으로 마스킹한다. overrides 는 PDF 에만 쓴다."""
     suffix = Path(src).suffix.lower()
     if suffix == ".pdf":
         return mask_pdf(src, dst, opts, password, overrides)
@@ -397,6 +397,10 @@ def mask_file(src, dst, opts: MaskOptions | None = None, password: str | None = 
         from .hwpx import mask_hwpx
 
         return mask_hwpx(src, dst, opts)
+    if suffix in (".docx", ".docm", ".pptx", ".pptm"):
+        from .office import mask_office
+
+        return mask_office(src, dst, opts)
     if suffix in SUPPORTED:
         from .excel import mask_xlsx
 
@@ -413,6 +417,10 @@ def scan_file(src, opts: MaskOptions | None = None, password: str | None = None)
         from .hwpx import scan_hwpx
 
         return scan_hwpx(src, opts)
+    if suffix in (".docx", ".docm", ".pptx", ".pptm"):
+        from .office import scan_office
+
+        return scan_office(src, opts)
     if suffix in SUPPORTED:
         from .excel import scan_xlsx
 
@@ -423,6 +431,8 @@ def scan_file(src, opts: MaskOptions | None = None, password: str | None = None)
 def _unsupported(suffix: str) -> str:
     if suffix == ".xls":
         return "옛 엑셀 형식(.xls)은 지원하지 않습니다. 엑셀에서 .xlsx 로 다시 저장한 뒤 시도하세요."
+    if suffix in (".doc", ".ppt"):
+        return f"옛 형식({suffix})은 지원하지 않습니다. 워드·파워포인트에서 {suffix}x 로 다시 저장한 뒤 시도하세요."
     if suffix == ".hwp":
         return "옛 한글 형식(.hwp)은 지원하지 않습니다. 한글에서 '다른 이름으로 저장' → hwpx 로 저장한 뒤 시도하세요."
     return f"지원하지 않는 파일 형식입니다: {suffix or '(확장자 없음)'}"

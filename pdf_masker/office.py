@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""워드(.docx)·파워포인트(.pptx) 마스킹.
+
+두 형식 모두 XML 파일을 묶은 zip 이다. 한글(hwpx)과 같은 방식으로 XML 을 다시 만들지 않고
+개인정보 글자만 제자리에서 '*' 로 바꾼다. 서식·배치·그림은 그대로 남는다.
+검사 대상: 본문·표·머리글·바닥글·각주·미주·메모·변경 추적(지운 글)·필드 코드,
+슬라이드·발표자 노트·마스터·레이아웃, 링크 주소, 문서 정보.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+import zipfile
+from pathlib import Path
+
+from .hwpx import _blank_png, _mask_xml
+from .masker import Finding, MaskOptions, MaskResult, _preview, detect
+from .patterns import mask_text
+
+SUFFIXES = (".docx", ".docm", ".pptx", ".pptm")
+
+_WORD_PARTS = [
+    (re.compile(r"word/document\.xml$"), "본문"),
+    (re.compile(r"word/header\d*\.xml$"), "머리글"),
+    (re.compile(r"word/footer\d*\.xml$"), "바닥글"),
+    (re.compile(r"word/footnotes\.xml$"), "각주"),
+    (re.compile(r"word/endnotes\.xml$"), "미주"),
+    (re.compile(r"word/comments\w*\.xml$"), "메모"),
+    (re.compile(r"word/glossary/document\.xml$"), "상용구"),
+]
+_SLIDE_PARTS = [
+    (re.compile(r"ppt/slides/slide(\d+)\.xml$"), "슬라이드 {n}"),
+    (re.compile(r"ppt/notesSlides/notesSlide(\d+)\.xml$"), "노트 {n}"),
+    (re.compile(r"ppt/slideMasters/slideMaster\d+\.xml$"), "슬라이드 마스터"),
+    (re.compile(r"ppt/slideLayouts/slideLayout\d+\.xml$"), "슬라이드 레이아웃"),
+    (re.compile(r"ppt/notesMasters/notesMaster\d+\.xml$"), "노트 마스터"),
+    (re.compile(r"ppt/handoutMasters/handoutMaster\d+\.xml$"), "유인물 마스터"),
+    (re.compile(r"ppt/comments/[^/]+\.xml$"), "메모"),
+]
+_RELS = re.compile(r"_rels/[^/]*\.rels$")
+_TARGET = re.compile(r'(Target=")([^"]*)(")')
+_PEOPLE = re.compile(r"(<(?:dc:creator|cp:lastModifiedBy|Manager)>)[^<]*(</)")
+_MEDIA = re.compile(r"(word|ppt)/media/[^/]+$")
+_EMBED = re.compile(r"(word|ppt)/embeddings/[^/]+$")
+_THUMB = re.compile(r"docProps/thumbnail\.(jpe?g|png|emf|wmf)$", re.I)
+
+
+def _blank_jpeg() -> bytes:
+    import pymupdf as fitz
+
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 1, 1), False)
+    pix.set_rect(pix.irect, (255, 255, 255))
+    return pix.tobytes("jpeg")
+
+
+def _part(name: str) -> tuple[str, int] | None:
+    for rx, label in _WORD_PARTS:
+        if rx.search(name):
+            return label, 1
+    for rx, label in _SLIDE_PARTS:
+        m = rx.search(name)
+        if m:
+            n = int(m.group(1)) if m.groups() else 0
+            return label.format(n=n), n
+    return None
+
+
+def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
+    is_ppt = src.suffix.lower().startswith(".ppt")
+    result = MaskResult(source=src, output=dst, unit="장" if is_ppt else "개 부분")
+    try:
+        zin = zipfile.ZipFile(src)
+    except zipfile.BadZipFile:
+        raise ValueError(
+            "파일을 열 수 없습니다. 암호가 걸려 있거나 손상되었거나, 옛 형식(.doc/.ppt)입니다. "
+            "암호를 풀거나 .docx/.pptx 로 다시 저장한 뒤 시도하세요."
+        ) from None
+
+    out: list[tuple[zipfile.ZipInfo, bytes]] = []
+    media = embeds = 0
+    with zin:
+        names = zin.namelist()
+        if not any(n.startswith(("word/", "ppt/")) for n in names):
+            raise ValueError("워드·파워포인트 파일에서 본문을 찾을 수 없습니다.")
+        result.pages = (sum(1 for n in names if re.search(r"ppt/slides/slide\d+\.xml$", n)) if is_ppt
+                        else sum(1 for n in names if _part(n)))
+        for info in zin.infolist():
+            data = zin.read(info)
+            name = info.filename
+            part = _part(name)
+            if part is not None:
+                where, number = part
+                tags = ("t", "delText", "instrText", "text")
+                xml = data.decode("utf-8")
+                data = _mask_xml(xml, opts, result, number or 1, where, tags).encode("utf-8")
+            elif _RELS.search(name):
+                # 링크 주소 (mailto: 등)
+                def fix(m: re.Match) -> str:
+                    value = html.unescape(m.group(2))
+                    matches = detect(value, opts)
+                    for found in matches:
+                        result.findings.append(Finding(1, found.kind, _preview(found.text), "링크 주소"))
+                    if not matches:
+                        return m.group(0)
+                    return m.group(1) + html.escape(mask_text(value, matches, opts.partial), quote=True) + m.group(3)
+
+                data = _TARGET.sub(fix, data.decode("utf-8")).encode("utf-8")
+            elif name in ("docProps/core.xml", "docProps/app.xml"):
+                xml = data.decode("utf-8")
+                if opts.clear_metadata:
+                    xml = _PEOPLE.sub(r"\1\2", xml)
+                data = _mask_xml(xml, opts, result, 1, "문서 정보").encode("utf-8")
+            elif _THUMB.search(name):
+                ext = name.rsplit(".", 1)[-1].lower()
+                if ext == "png":
+                    data = _blank_png()
+                elif ext in ("jpg", "jpeg"):
+                    data = _blank_jpeg()
+            elif _MEDIA.search(name):
+                media += 1
+            elif _EMBED.search(name):
+                embeds += 1
+            out.append((info, data))
+
+    if media:
+        result.notes.append(f"문서에 들어 있는 그림 {media}개는 검사하지 않았습니다.")
+    if embeds:
+        result.notes.append(f"문서에 붙여 넣은 개체(엑셀 표 등) {embeds}개는 검사하지 않았습니다.")
+
+    if dst is not None:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(dst, "w") as zout:
+            for info, data in out:
+                zout.writestr(info, data)
+    return result
+
+
+def scan_office(path: str | Path, opts: MaskOptions | None = None) -> MaskResult:
+    """파일을 바꾸지 않고 탐지만 한다."""
+    return _process(Path(path), None, opts or MaskOptions())
+
+
+def mask_office(src: str | Path, dst: str | Path, opts: MaskOptions | None = None) -> MaskResult:
+    """src 의 개인정보를 가려 dst 로 저장한다. 원본은 바꾸지 않는다."""
+    opts = opts or MaskOptions()
+    src, dst = Path(src), Path(dst)
+    if src.resolve() == dst.resolve():
+        raise ValueError("원본 파일을 덮어쓸 수 없습니다. 다른 저장 위치를 지정하세요.")
+    result = _process(src, dst, opts)
+    result.remaining = len(scan_office(dst, opts).findings)
+    return result
