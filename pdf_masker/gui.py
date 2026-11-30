@@ -24,10 +24,13 @@ SIDEBAR = "#FAFAFB"     # 왼쪽 목록 바탕
 WHITE = "#FFFFFF"
 FIELD = "#F2F4F6"       # 입력 칸
 SELECTED = "#EEF0F3"    # 선택된 목록 줄
+HOVER = "#F4F5F7"       # 마우스를 올린 목록 줄
 LINE = "#E5E8EB"
 TEXT = "#191F28"
 SUB = "#4E5968"
-MUTED = "#8B95A1"
+MUTED = "#6B7684"       # 흰 바탕에서 대비 4.5:1 이상 (작은 글자도 읽히게)
+FAINT = "#B0B8C1"       # 비활성 테두리 등 글자가 아닌 곳에만
+FOCUS = "#1B64DA"       # 키보드 포커스 테두리
 PRIMARY = "#3182F6"
 PRIMARY_HOVER = "#1B64DA"
 PRIMARY_SOFT = "#E8F3FF"
@@ -199,11 +202,25 @@ class Button(tk.Canvas):
         self.outline = outline
         self.enabled, self.hover = True, False
         super().__init__(parent, bg=parent["bg"], highlightthickness=0, bd=0, height=self.h,
-                         width=self._natural_width(), cursor="hand2")
+                         width=self._natural_width(), cursor="hand2", takefocus=1)
+        self.focused = False
         self.bind("<Configure>", lambda e: self._draw())
         self.bind("<Enter>", lambda e: self._set_hover(True))
         self.bind("<Leave>", lambda e: self._set_hover(False))
         self.bind("<ButtonRelease-1>", self._click)
+        # 키보드: Tab 으로 옮겨 와 Enter·Space 로 누른다
+        self.bind("<FocusIn>", lambda e: self._set_focus(True))
+        self.bind("<FocusOut>", lambda e: self._set_focus(False))
+        self.bind("<Return>", lambda e: self._activate())
+        self.bind("<space>", lambda e: self._activate())
+
+    def _set_focus(self, value: bool) -> None:
+        self.focused = value
+        self._draw()
+
+    def _activate(self) -> None:
+        if self.enabled and self.command:
+            self.command()
 
     def _natural_width(self) -> int:
         return self.fixed_width or self.font.measure(self.text) + px(32)
@@ -221,20 +238,26 @@ class Button(tk.Canvas):
         bg, fg, hover = BUTTON_STYLES[self.style]
         bg = bg or self["bg"]
         if not self.enabled:
-            bg, fg = ("#C9DDFB", WHITE) if self.style == "primary" else (bg, "#B0B8C1")
+            bg, fg = ("#C9DDFB", WHITE) if self.style == "primary" else (bg, FAINT)
         elif self.hover:
             bg = hover
         w, h = self.winfo_width(), self.winfo_height()
         if w <= 1:
             w = int(self["width"])
         round_rect(self, 0, 0, w - 1, h - 1, self.radius, fill=bg, outline=self.outline or bg)
+        if self.focused:
+            ring = max(2, px(2))
+            round_rect(self, ring / 2, ring / 2, w - 1 - ring / 2, h - 1 - ring / 2, self.radius, fill="",
+                       outline=FOCUS, width=ring)
         self.create_text(w / 2, h / 2, text=self.text, fill=fg, font=self.font)
 
     def config_button(self, text=None, style=None, enabled=None, command=None, outline=None) -> None:
         if text is not None:
             self.text = text
-            if not self.fixed_width and not self.winfo_manager() == "grid":
+            if not self.fixed_width and self.winfo_manager() != "grid":
                 self.configure(width=self._natural_width())
+                if isinstance(self.master, Flow):
+                    self.master._layout(self.master.winfo_width())  # 칩 글자가 바뀌면 줄을 다시 맞춘다
         if style is not None:
             self.style = style
         if outline is not None:
@@ -251,8 +274,9 @@ class Check(tk.Frame):
     """체크 상자 + 글."""
 
     def __init__(self, parent, text, var: tk.BooleanVar, sub: str = ""):
-        super().__init__(parent, bg=parent["bg"], cursor="hand2")
+        super().__init__(parent, bg=parent["bg"], cursor="hand2", takefocus=1)
         self.var = var
+        self.focused = False
         size = px(20)
         self.box = tk.Canvas(self, width=size, height=size, bg=parent["bg"], highlightthickness=0, bd=0)
         self.box.pack(side="left", anchor="n", pady=px(1))
@@ -262,12 +286,22 @@ class Check(tk.Frame):
         if sub:
             label(texts, sub, "small", MUTED, wrap=True).pack(fill="x")
         bind_tree(self, "<Button-1>", lambda e: var.set(not var.get()))
+        self.bind("<space>", lambda e: var.set(not var.get()))
+        self.bind("<Return>", lambda e: var.set(not var.get()))
+        self.bind("<FocusIn>", lambda e: self._focus(True))
+        self.bind("<FocusOut>", lambda e: self._focus(False))
         var.trace_add("write", lambda *_: self._draw())
+        self._draw()
+
+    def _focus(self, value: bool) -> None:
+        self.focused = value
         self._draw()
 
     def _draw(self) -> None:
         c, s = self.box, px(20)
         c.delete("all")
+        c.configure(highlightthickness=max(2, px(2)) if self.focused else 0, highlightbackground=FOCUS,
+                    highlightcolor=FOCUS)
         if self.var.get():
             round_rect(c, 0, 0, s - 1, s - 1, px(6), fill=PRIMARY, outline=PRIMARY)
             c.create_line(s * 0.27, s * 0.52, s * 0.44, s * 0.68, s * 0.74, s * 0.34, fill=WHITE, width=max(2, px(2)),
@@ -282,6 +316,36 @@ def badge(parent, text, color, size=44, radius=12, font="badge") -> tk.Canvas:
     round_rect(c, 0, 0, s - 1, s - 1, px(radius), fill=color, outline=color)
     c.create_text(s / 2, s / 2, text=text, fill=WHITE if color not in (FIELD, SELECTED) else TEXT, font=F[font])
     return c
+
+
+class Flow(tk.Frame):
+    """폭에 맞춰 줄을 바꿔 가며 자식을 늘어놓는 틀 (칩 목록용)."""
+
+    def __init__(self, parent, gap: int = 6):
+        super().__init__(parent, bg=parent["bg"], height=1)
+        self.gap, self.items = gap, []
+        self.bind("<Configure>", lambda e: self._layout(e.width))
+
+    def add(self, widget: tk.Widget) -> None:
+        self.items.append(widget)
+        self._layout(self.winfo_width())
+
+    def _layout(self, width: int) -> None:
+        if width <= 1:
+            width = px(400)
+        x = y = row_h = 0
+        for w in self.items:
+            w.update_idletasks()
+            ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
+            if x and x + ww > width:
+                x, y = 0, y + row_h + self.gap
+                row_h = 0
+            w.place(x=x, y=y)
+            x += ww + self.gap
+            row_h = max(row_h, wh)
+        height = y + row_h + self.gap
+        if int(self["height"]) != height:
+            self.configure(height=height)
 
 
 class Scroll(tk.Frame):
@@ -502,8 +566,12 @@ class App(tk.Frame):
             card.pack(fill="x", pady=(0, px(10)), padx=(0, px(4)))
             label(card.body, title, "bold").pack(fill="x")
             label(card.body, sub, "small", MUTED, wrap=True).pack(fill="x", pady=(px(4), 0))
-            card.configure(cursor="hand2")
+            card.configure(cursor="hand2", takefocus=1)
             bind_tree(card, "<Button-1>", lambda e, v=value: self.partial.set(v))
+            for key in ("<space>", "<Return>"):
+                card.bind(key, lambda e, v=value: self.partial.set(v))
+            card.bind("<FocusIn>", lambda e: self._render_mode())
+            card.bind("<FocusOut>", lambda e: self._render_mode())
             self.mode_cards[value] = card
 
         form = Card(col, pad=(22, 20))
@@ -511,17 +579,28 @@ class App(tk.Frame):
         b = form.body
         label(b, "가릴 항목", "small_bold", SUB).pack(fill="x", pady=(0, px(8)))
         self.chips = {}
-        kinds = list(CHIP_LABELS)
-        for start in range(0, len(kinds), 3):
-            line = tk.Frame(b, bg=WHITE)
-            line.pack(fill="x", pady=(0, px(6)))
-            for kind in kinds[start:start + 3]:
-                chip = Button(line, CHIP_LABELS[kind], lambda k=kind: self.kind_vars[k].set(not self.kind_vars[k].get()),
+        groups = [
+            ("개인 정보", [k for k in CHIP_LABELS if k not in DEFAULT_OFF]),
+            ("회사 정보 · 개인사업자 문서에서 켜세요", [k for k in CHIP_LABELS if k in DEFAULT_OFF]),
+        ]
+        for n, (title, kinds) in enumerate(groups):
+            if n:
+                label(b, title, "small", MUTED).pack(fill="x", pady=(px(6), px(6)))
+            flow = Flow(b, gap=px(6))
+            flow.pack(fill="x")
+            for kind in kinds:
+                chip = Button(flow, CHIP_LABELS[kind], lambda k=kind: self.kind_vars[k].set(not self.kind_vars[k].get()),
                               "chip_on", height=32, font="small_bold")
-                chip.pack(side="left", padx=(0, px(6)))
+                flow.add(chip)
                 self.chips[kind] = chip
                 self.kind_vars[kind].trace_add("write", lambda *_, k=kind: self._draw_chip(k))
                 self._draw_chip(kind)
+        quick = tk.Frame(b, bg=WHITE)
+        quick.pack(fill="x", pady=(px(4), 0))
+        for text, on in (("개인 정보 모두 켜기", True), ("모두 끄기", False)):
+            link = label(quick, text, "small_bold", PRIMARY_TEXT, cursor="hand2")
+            link.pack(side="left", padx=(0, px(14)))
+            link.bind("<Button-1>", lambda e, on=on: self._set_all_kinds(on))
 
         label(b, "추가로 가릴 단어", "small_bold", SUB).pack(fill="x", pady=(px(14), px(8)))
         self._field(b, self.keywords, placeholder="예: 홍길동, 익산시 평동로").pack(fill="x")
@@ -674,9 +753,33 @@ class App(tk.Frame):
                 x.pack(side="right", padx=(0, px(4)))
             card.configure(cursor="hand2")
             bind_tree(card, "<Button-1>", lambda e, p=path: self.select(p))
+            if not selected:
+                self._hoverable(card, SIDEBAR, HOVER)
             if selected:
                 x.unbind("<Button-1>")
                 x.bind("<Button-1>", lambda e, p=path: self.remove_file(p))
+
+    def _hoverable(self, card: "Card", normal: str, hover: str) -> None:
+        """목록 줄에 마우스를 올리면 바탕색을 바꾼다 (안쪽 글자 위로 옮겨 가도 유지)."""
+
+        def inside() -> bool:
+            w = card.winfo_containing(*card.winfo_pointerxy())
+            while w is not None:
+                if w is card:
+                    return True
+                w = w.master
+            return False
+
+        def enter(_=None):
+            if card.fill != hover:
+                card.restyle(fill=hover)
+
+        def leave(_=None):
+            card.after(20, lambda: card.winfo_exists() and not inside() and card.fill != normal
+                       and card.restyle(fill=normal))
+
+        bind_tree(card, "<Enter>", enter)
+        bind_tree(card, "<Leave>", leave)
 
     def _render_header(self) -> None:
         for child in self.header.winfo_children():
@@ -977,9 +1080,17 @@ class App(tk.Frame):
                outline=LINE).pack(side="left", padx=(px(8), 0))
 
     def _render_mode(self) -> None:
+        focus = self.focus_get()
         for value, card in self.mode_cards.items():
             on = self.partial.get() == value
-            card.restyle(fill=SELECT_FILL if on else WHITE, outline=PRIMARY if on else "", width=px(2) if on else 0)
+            focused = focus is card
+            card.restyle(fill=SELECT_FILL if on else WHITE,
+                         outline=FOCUS if focused else (PRIMARY if on else ""),
+                         width=px(2) if (on or focused) else 0)
+
+    def _set_all_kinds(self, on: bool) -> None:
+        for kind, var in self.kind_vars.items():
+            var.set(on and kind not in DEFAULT_OFF)
 
     def _render_preview(self) -> None:
         body = self.preview.body
@@ -1001,17 +1112,17 @@ class App(tk.Frame):
         if not rows:
             label(body, "가릴 항목이 없어요. 왼쪽에서 하나 이상 골라 주세요.", "body", SUB, wrap=True).pack(fill="x")
             return
-        table = tk.Frame(body, bg=WHITE)
-        table.pack(fill="x")
-        table.columnconfigure(1, weight=1)
-        table.columnconfigure(2, weight=1)
-        for col, text in enumerate(("항목", "원래", "바뀐 뒤")):
-            label(table, text, "small_bold", MUTED).grid(row=0, column=col, sticky="w", pady=(0, px(8)), padx=(0, px(12)))
-        for r, (name, before, after) in enumerate(rows, start=1):
-            tk.Frame(table, bg="#F2F4F6", height=1).grid(row=2 * r - 1, column=0, columnspan=3, sticky="ew")
-            label(table, name, "small", SUB).grid(row=2 * r, column=0, sticky="w", pady=px(9), padx=(0, px(12)))
-            label(table, before, "body", MUTED).grid(row=2 * r, column=1, sticky="w", padx=(0, px(12)))
-            label(table, after, "bold").grid(row=2 * r, column=2, sticky="w")
+        area = Scroll(body, WHITE)
+        area.pack(fill="both", expand=True)
+        for r, (name, before, after) in enumerate(rows):
+            if r:
+                tk.Frame(area.inner, bg="#F2F4F6", height=1).pack(fill="x")
+            row = tk.Frame(area.inner, bg=WHITE)
+            row.pack(fill="x", pady=px(8), padx=(0, px(6)))
+            label(row, name, "small", SUB).pack(fill="x")
+            # 좁은 창에서도 잘리지 않도록 원래 값과 바뀐 값을 위아래로 둔다
+            label(row, before, "body", MUTED, wrap=True).pack(fill="x", pady=(px(2), 0))
+            label(row, "→ " + after, "bold", wrap=True).pack(fill="x")
 
     def _render_run_button(self) -> None:
         if self.busy:
