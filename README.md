@@ -91,7 +91,7 @@ python -m pdf_masker 문서.pdf
 ## 개발
 
 ```bash
-pip install -r requirements.txt pytest
+pip install -r requirements.txt -r requirements-build.txt
 ```
 
 ```bash
