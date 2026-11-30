@@ -19,33 +19,40 @@ from .settings import append_ledger, export_ledger, load_settings, read_ledger, 
 
 # ---------------------------------------------------------------- 디자인 값
 
-BG = "#F2F3F5"          # 오른쪽 바탕
-SIDEBAR = "#FAFAFB"     # 왼쪽 목록 바탕
-WHITE = "#FFFFFF"
-FIELD = "#F2F4F6"       # 입력 칸
-SELECTED = "#EEF0F3"    # 선택된 목록 줄
-HOVER = "#F4F5F7"       # 마우스를 올린 목록 줄
-LINE = "#E5E8EB"
-TEXT = "#191F28"
-SUB = "#4E5968"
-MUTED = "#6B7684"       # 흰 바탕에서 대비 4.5:1 이상 (작은 글자도 읽히게)
-FAINT = "#B0B8C1"       # 비활성 테두리 등 글자가 아닌 곳에만
-FOCUS = "#1B64DA"       # 키보드 포커스 테두리
-PRIMARY = "#3182F6"
-PRIMARY_HOVER = "#1B64DA"
-PRIMARY_SOFT = "#E8F3FF"
-PRIMARY_TEXT = "#1B64DA"
-SELECT_FILL = "#F4F9FF"
-DARK = "#191F28"
-GREEN = "#03B26C"
-RED = "#F04452"
-ORANGE = "#F59F00"
+# 디자인 방향: 형광펜으로 찾고, 검은 줄로 지운다.
+# 찾은 개인정보는 형광 노랑, 가린 결과는 먹색 줄. 주된 동작도 먹색으로 통일한다.
+BG = "#EDEFF2"          # 오른쪽 바탕 (차가운 회색)
+SIDEBAR = "#F7F8F9"     # 왼쪽 목록 바탕
+WHITE = "#FFFFFF"       # 종이
+FIELD = "#F1F3F5"       # 입력 칸
+SELECTED = "#E3E6EA"    # 선택된 목록 줄
+HOVER = "#EDEFF2"       # 마우스를 올린 목록 줄
+LINE = "#E2E5E9"
+TEXT = "#15181E"        # 먹색
+SUB = "#454C57"
+MUTED = "#626A75"       # 흰 바탕·회색 바탕 모두 대비 4.5:1 이상
+FAINT = "#ADB4BD"       # 비활성 테두리 등 글자가 아닌 곳에만
+FOCUS = "#1D4ED8"       # 키보드 포커스 테두리
+INK = TEXT              # 가리기(주된 동작)·검은 줄
+PRIMARY = INK
+PRIMARY_HOVER = "#2C323B"
+PRIMARY_SOFT = "#E3E6EA"
+PRIMARY_TEXT = "#1D4ED8"  # 글자 링크
+SELECT_FILL = "#F6F7F8"
+DARK = INK
+MARK = "#FFE066"        # 형광펜: 찾은 개인정보
+MARK_SOFT = "#FFF3BF"
+MARK_TEXT = "#5C4400"
+MARK_EDGE = "#D9A400"   # 쪽 미리보기의 찾은 곳 테두리
+GREEN = "#0B7A4E"
+RED = "#D92D20"
+ORANGE = "#B45309"
 
 FILE_TYPES = {
     ".pdf": ("PDF", RED, "PDF 문서"),
     ".xlsx": ("XLS", GREEN, "엑셀 통합 문서"),
     ".xlsm": ("XLS", GREEN, "엑셀 매크로 통합 문서"),
-    ".hwpx": ("HWP", PRIMARY, "한글 문서"),
+    ".hwpx": ("HWP", "#1971C2", "한글 문서"),
     ".docx": ("DOC", "#2B5BB5", "워드 문서"),
     ".docm": ("DOC", "#2B5BB5", "워드 매크로 문서"),
     ".pptx": ("PPT", "#E8590C", "파워포인트 프레젠테이션"),
@@ -181,13 +188,15 @@ class Card(tk.Frame):
 BUTTON_STYLES = {
     #          배경          글자          마우스 올림
     "primary": (PRIMARY, WHITE, PRIMARY_HOVER),
-    "soft": (PRIMARY_SOFT, PRIMARY_TEXT, "#D6E8FF"),
+    "soft": (PRIMARY_SOFT, TEXT, "#D7DBE0"),
     "white": (WHITE, TEXT, "#F4F5F7"),
-    "gray": (FIELD, SUB, "#E5E8EB"),
-    "dark": (DARK, WHITE, "#333D4B"),
-    "ghost": (None, SUB, "#E5E8EB"),
-    "chip_on": (PRIMARY_SOFT, PRIMARY_TEXT, "#D6E8FF"),
+    "gray": (FIELD, SUB, "#E2E5E9"),
+    "dark": (DARK, WHITE, PRIMARY_HOVER),
+    "ghost": (None, SUB, "#E2E5E9"),
+    "chip_on": (WHITE, TEXT, "#F4F5F7"),           # 고른 항목: 먹색 테두리 (노랑은 '찾은 것'에만 쓴다)
     "chip_off": (WHITE, SUB, "#F4F5F7"),
+    "tab_on": (None, TEXT, None),                  # 밑줄 탭
+    "tab_off": (None, MUTED, None),
 }
 
 
@@ -236,10 +245,21 @@ class Button(tk.Canvas):
 
     def _draw(self) -> None:
         self.delete("all")
+        if self.style.startswith("tab"):
+            w, h = max(self.winfo_width(), int(self["width"])), self.winfo_height()
+            on = self.style == "tab_on"
+            fg = TEXT if (on or self.hover) else MUTED
+            self.create_text(w / 2, h / 2 - px(2), text=self.text, fill=fg, font=self.font)
+            if on:
+                tw = self.font.measure(self.text)
+                self.create_rectangle((w - tw) / 2, h - px(3), (w + tw) / 2, h, fill=INK, outline=INK)
+            if self.focused:
+                self.create_rectangle(1, 1, w - 2, h - 2, outline=FOCUS, width=max(2, px(2)))
+            return
         bg, fg, hover = BUTTON_STYLES[self.style]
         bg = bg or self["bg"]
         if not self.enabled:
-            bg, fg = ("#C9DDFB", WHITE) if self.style == "primary" else (bg, FAINT)
+            bg, fg = ("#B9BEC6", WHITE) if self.style == "primary" else (bg, FAINT)
         elif self.hover:
             bg = hover
         w, h = self.winfo_width(), self.winfo_height()
@@ -315,7 +335,8 @@ def badge(parent, text, color, size=44, radius=12, font="badge") -> tk.Canvas:
     s = px(size)
     c = tk.Canvas(parent, width=s, height=s, bg=parent["bg"], highlightthickness=0, bd=0)
     round_rect(c, 0, 0, s - 1, s - 1, px(radius), fill=color, outline=color)
-    c.create_text(s / 2, s / 2, text=text, fill=WHITE if color not in (FIELD, SELECTED) else TEXT, font=F[font])
+    c.create_text(s / 2, s / 2, text=text, fill=MARK_TEXT if color == MARK_SOFT else
+                  (WHITE if color not in (FIELD, SELECTED) else TEXT), font=F[font])
     return c
 
 
@@ -347,6 +368,48 @@ class Flow(tk.Frame):
         height = y + row_h + self.gap
         if int(self["height"]) != height:
             self.configure(height=height)
+
+
+def app_mark(parent, size=64) -> tk.Canvas:
+    """프로그램 표시: 문서 줄 가운데 하나는 형광펜, 하나는 검은 줄로 가려진 모습."""
+    s = px(size)
+    c = tk.Canvas(parent, width=s, height=s, bg=parent["bg"], highlightthickness=0, bd=0)
+    round_rect(c, 0, 0, s - 1, s - 1, px(16), fill=WHITE, outline=LINE, width=max(1, px(1)))
+    x0, x1, h = s * 0.22, s * 0.78, max(3, s * 0.09)
+    for i, (kind, end) in enumerate((("line", 0.78), ("mark", 0.66), ("bar", 0.72), ("line", 0.5))):
+        y = s * (0.24 + i * 0.16)
+        color = {"line": "#C9CED6", "mark": MARK, "bar": INK}[kind]
+        c.create_rectangle(x0, y, s * end, y + h, fill=color, outline=color)
+    return c
+
+
+def redacted(parent, preview: str, font="body") -> tk.Frame:
+    """'90************' 같은 미리보기를 '90' + 검은 줄로 보여 준다."""
+    row = tk.Frame(parent, bg=parent["bg"])
+    shown = preview.rstrip("*")
+    hidden = len(preview) - len(shown)
+    if shown:
+        label(row, shown, font, SUB).pack(side="left")
+    if hidden:
+        f = F[font]
+        w = min(f.measure("0") * hidden, px(160))
+        h = f.metrics("linespace")
+        bar = tk.Canvas(row, width=w, height=h, bg=parent["bg"], highlightthickness=0, bd=0)
+        bar.create_rectangle(0, h * 0.18, w, h * 0.86, fill=INK, outline=INK)
+        bar.pack(side="left", padx=(px(1), 0))
+    return row
+
+
+def meta_line(parent, parts: list[str], marked: str | None = None) -> tk.Frame:
+    """'PDF 문서   1쪽   개인정보 5건' 처럼 간격으로만 나눈 설명 줄. marked 는 형광펜 표시."""
+    row = tk.Frame(parent, bg=parent["bg"])
+    for i, part in enumerate(parts):
+        lab = label(row, part, "body", SUB)
+        lab.pack(side="left", padx=(0 if i == 0 else px(14), 0))
+    if marked:
+        lab = tk.Label(row, text=f" {marked} ", font=F["bold"], fg=MARK_TEXT, bg=MARK)
+        lab.pack(side="left", padx=(px(14), 0))
+    return row
 
 
 class Scroll(tk.Frame):
@@ -525,11 +588,12 @@ class App(tk.Frame):
         self.header.pack(fill="x")
 
         tabs = tk.Frame(inner, bg=BG)
-        tabs.pack(fill="x", pady=(px(22), px(16)))
+        tabs.pack(fill="x", pady=(px(18), 0))
+        tk.Frame(inner, bg=LINE, height=1).pack(fill="x", pady=(0, px(16)))
         self.tab_buttons = {}
         for key, text in (("result", "검사 결과"), ("mask", "마스킹하기"), ("log", "처리 기록")):
-            b = Button(tabs, text, lambda k=key: self.show_tab(k), "ghost", height=38)
-            b.pack(side="left", padx=(0, px(6)))
+            b = Button(tabs, text, lambda k=key: self.show_tab(k), "tab_off", height=40, font="bold")
+            b.pack(side="left", padx=(0, px(4)))
             self.tab_buttons[key] = b
 
         self.body = tk.Frame(inner, bg=BG)
@@ -582,7 +646,7 @@ class App(tk.Frame):
         self.chips = {}
         groups = [
             ("개인 정보", [k for k in CHIP_LABELS if k not in DEFAULT_OFF]),
-            ("회사 정보 · 개인사업자 문서에서 켜세요", [k for k in CHIP_LABELS if k in DEFAULT_OFF]),
+            ("회사 정보 (개인사업자 문서에서 켜세요)", [k for k in CHIP_LABELS if k in DEFAULT_OFF]),
         ]
         for n, (title, kinds) in enumerate(groups):
             if n:
@@ -605,11 +669,11 @@ class App(tk.Frame):
 
         label(b, "추가로 가릴 단어", "small_bold", SUB).pack(fill="x", pady=(px(14), px(8)))
         self._field(b, self.keywords, placeholder="예: 홍길동, 익산시 평동로").pack(fill="x")
-        label(b, "쉼표로 구분해요 · 이름표 없는 이름, 회사명처럼 형식이 없는 정보", "small", MUTED).pack(fill="x", pady=(px(6), 0))
+        label(b, "쉼표로 구분해요. 이름표 없는 이름, 회사명처럼 형식이 없는 정보를 넣으세요.", "small", MUTED).pack(fill="x", pady=(px(6), 0))
 
         label(b, "가리지 않을 값 (예외)", "small_bold", SUB).pack(fill="x", pady=(px(14), px(8)))
         self._field(b, self.exceptions, placeholder="예: 063-919-1234, 기관 주소, 공용 메일").pack(fill="x")
-        label(b, "쉼표로 구분해요 · 기관 대표번호처럼 가리면 안 되는 값", "small", MUTED).pack(fill="x", pady=(px(6), 0))
+        label(b, "쉼표로 구분해요. 기관 대표번호처럼 가리면 안 되는 값을 넣으세요.", "small", MUTED).pack(fill="x", pady=(px(6), 0))
 
         label(b, "저장 위치", "small_bold", SUB).pack(fill="x", pady=(px(16), px(8)))
         row = tk.Frame(b, bg=WHITE)
@@ -678,7 +742,7 @@ class App(tk.Frame):
     def _draw_chip(self, kind: str) -> None:
         on = self.kind_vars[kind].get()
         self.chips[kind].config_button(text=("✓ " if on else "") + CHIP_LABELS[kind],
-                                       style="chip_on" if on else "chip_off", outline="" if on else LINE)
+                                       style="chip_on" if on else "chip_off", outline="#8A919B" if on else LINE)
 
     def show_tab(self, key: str) -> None:
         self.tab = key
@@ -687,7 +751,7 @@ class App(tk.Frame):
         if hasattr(self, "tabs"):
             self.tabs[key].pack(fill="both", expand=True)
         for k, b in self.tab_buttons.items():
-            b.config_button(style="dark" if k == key else "ghost")
+            b.config_button(style="tab_on" if k == key else "tab_off")
 
     # ---------------------------------------------------------------- 그리기
 
@@ -709,18 +773,18 @@ class App(tk.Frame):
         if state == "error":
             return "열 수 없어요", RED
         if state == "masking":
-            return "가리는 중…", PRIMARY_TEXT
+            return "가리는 중…", TEXT
         if state == "mask_error":
             return "마스킹 실패", RED
         if state == "masked":
             res = info["mask"]
             if res.remaining:
-                return f"확인 필요 · {res.remaining}건 남음", ORANGE
-            return f"마스킹 완료 · {len(res.findings)}건", GREEN
+                return f"확인 필요, {res.remaining}건 남음", ORANGE
+            return f"{len(res.findings)}건 가림", GREEN
         res = info.get("scan")
         if res is not None:
             n = len(res.findings)
-            return (f"개인정보 {n}건", PRIMARY_TEXT) if n else ("개인정보 없음", MUTED)
+            return (f"개인정보 {n}건", MARK_TEXT) if n else ("개인정보 없음", MUTED)
         return "", MUTED
 
     def _render_sidebar(self) -> None:
@@ -733,7 +797,7 @@ class App(tk.Frame):
             title = label(card.body, "여기에 파일을 끌어다 놓으세요" if self.dnd else "파일을 추가해 주세요", "bold", SUB, wrap=True)
             title.configure(anchor="center", justify="center")
             title.pack(fill="x")
-            sub = label(card.body, "PDF · 엑셀 · 한글(hwpx) · 워드 · 파워포인트", "small", MUTED, wrap=True)
+            sub = label(card.body, "PDF, 엑셀, 한글(hwpx), 워드, 파워포인트", "small", MUTED, wrap=True)
             sub.configure(anchor="center", justify="center")
             sub.pack(fill="x", pady=(px(4), 0))
             return
@@ -785,26 +849,37 @@ class App(tk.Frame):
     def _render_header(self) -> None:
         for child in self.header.winfo_children():
             child.destroy()
-        Button(self.header, "정보·라이선스", self.show_about, "white", height=38, radius=12).pack(side="right", anchor="n")
+        Button(self.header, "정보·라이선스", self.show_about, "white", height=38, radius=10, outline=LINE).pack(
+            side="right", anchor="n")
         path = self.selected
+        texts_args: list[str] = []
+        marked = None
         if path is None:
-            badge(self.header, "개", PRIMARY, 64, 18, "badge_big").pack(side="left")
-            title, sub = "개인정보 마스킹", "PDF·엑셀·한글·워드·파워포인트의 개인정보를 찾아 가려요 · 모든 처리는 이 컴퓨터 안에서만 해요"
+            app_mark(self.header, 64).pack(side="left")
+            title = "개인정보 마스킹"
+            texts_args = ["PDF·엑셀·한글·워드·파워포인트 파일의 개인정보를 찾아 가려요. 모든 처리는 이 컴퓨터 안에서만 해요."]
         else:
             tag, color, kind = file_type(path)
-            badge(self.header, tag, color, 64, 18, "badge").pack(side="left")
+            badge(self.header, tag, color, 64, 16, "badge").pack(side="left")
             title = path.name
             res = self.info.get(path, {}).get("scan")
-            sub = kind
+            texts_args = [kind]
             if res is not None:
-                sub += f" · {res.pages}{res.unit} · 개인정보 {len(res.findings)}건"
-            status, _ = self._status(path)
-            if res is None and status:
-                sub += f" · {status}"
+                texts_args.append(f"{res.pages}{res.unit}")
+                marked = f"개인정보 {len(res.findings)}건" if res.findings else None
+                if not res.findings:
+                    texts_args.append("개인정보 없음")
+            else:
+                status, _ = self._status(path)
+                if status:
+                    texts_args.append(status)
         texts = tk.Frame(self.header, bg=BG)
         texts.pack(side="left", fill="x", expand=True, padx=(px(18), px(16)))
         label(texts, ellipsize(title, F["h1"], px(620)), "h1").pack(fill="x", pady=(px(2), 0))
-        label(texts, sub, "body", SUB, wrap=True).pack(fill="x", pady=(px(4), 0))
+        if path is None:
+            label(texts, texts_args[0], "body", SUB, wrap=True).pack(fill="x", pady=(px(4), 0))
+        else:
+            meta_line(texts, texts_args, marked).pack(anchor="w", pady=(px(6), 0))
 
     def _render_result(self) -> None:
         self.result_scroll.clear()
@@ -814,8 +889,7 @@ class App(tk.Frame):
         if path is None:
             card = Card(box, pad=(30, 30))
             card.pack(fill="x", **pad)
-            label(card.body, "시작하기", "small", MUTED).pack(fill="x")
-            label(card.body, "파일을 넣으면 바로 개인정보를 찾아 보여 드려요", "h2").pack(fill="x", pady=(px(6), px(8)))
+            label(card.body, "파일을 넣으면 바로 개인정보를 찾아 보여 드려요", "big").pack(fill="x", pady=(0, px(8)))
             label(card.body, "PDF·엑셀·한글(hwpx)·워드·파워포인트 파일이나 폴더를 이 창에 끌어다 놓거나, 왼쪽 아래 '파일 추가'를 누르세요. "
                   "주민등록번호, 전화번호, 이메일, 계좌번호 등을 찾고, '마스킹하기'에서 한 번에 가려요.",
                   "body", SUB, wrap=True).pack(fill="x")
@@ -823,7 +897,20 @@ class App(tk.Frame):
             row.pack(fill="x", pady=(px(18), 0))
             Button(row, "파일 추가", self.add_files, "primary", height=40, radius=12).pack(side="left")
             Button(row, "폴더 넣기", self.add_folder, "gray", height=40, radius=12).pack(side="left", padx=(px(8), 0))
-            self._feature_cards(box)
+            tk.Frame(card.body, bg=LINE, height=1).pack(fill="x", pady=(px(22), px(14)))
+            for title, sub in (
+                ("복구할 수 없게 지워요", "PDF는 글자를 덮기만 하지 않고 파일에서 삭제해요."),
+                ("원본은 그대로 둬요", "'파일명_마스킹'으로 새 파일을 만들어요."),
+                ("스캔 문서와 사진도 읽어요", "그림 속 글자를 인식(OCR)해서 찾아요."),
+                ("인터넷을 쓰지 않아요", "모든 처리는 이 컴퓨터 안에서 끝나요."),
+            ):
+                line = tk.Frame(card.body, bg=WHITE)
+                line.pack(fill="x", pady=(0, px(8)))
+                bar = tk.Canvas(line, width=px(14), height=px(14), bg=WHITE, highlightthickness=0, bd=0)
+                bar.create_rectangle(0, px(4), px(14), px(10), fill=INK, outline=INK)
+                bar.pack(side="left", anchor="n", pady=(px(3), 0))
+                label(line, title, "bold").pack(side="left", padx=(px(10), px(10)))
+                label(line, sub, "body", SUB).pack(side="left")
             return
 
         info = self.info.get(path, {})
@@ -853,30 +940,27 @@ class App(tk.Frame):
             return
 
         n = len(res.findings)
-        hero = Card(box, pad=(26, 22))
-        hero.pack(fill="x", pady=(0, px(12)), **pad)
-        label(hero.body, "찾은 개인정보", "small", MUTED).pack(fill="x")
-        label(hero.body, f"모두 {n}건" if n else "개인정보를 찾지 못했어요", "h2").pack(fill="x", pady=(px(6), px(6)))
-        desc = ("지금 고른 항목 기준이에요. '마스킹하기'에서 한 번에 가릴 수 있어요." if n
-                else "지금 고른 항목으로는 찾은 것이 없어요. 이름·주소처럼 형식이 없는 정보는 '추가로 가릴 단어'에 넣어 주세요.")
-        label(hero.body, desc, "body", SUB, wrap=True).pack(fill="x")
+        summary = Card(box, pad=(26, 22), radius=12)
+        summary.pack(fill="x", pady=(0, px(12)), **pad)
+        top = tk.Frame(summary.body, bg=WHITE)
+        top.pack(fill="x")
         if n:
-            Button(hero.body, "마스킹하기로 가기", lambda: self.show_tab("mask"), "soft", height=36, radius=10).pack(
-                anchor="w", pady=(px(14), 0))
-
-        stats = tk.Frame(box, bg=BG)
-        stats.pack(fill="x", pady=(0, px(12)), **pad)
-        short = res.unit.replace("개 ", "")
-        for i, (title, kinds) in enumerate(STAT_GROUPS):
-            items = [f for f in res.findings if f.kind in kinds]
-            stats.columnconfigure(i, weight=1, uniform="stat")
-            card = Card(stats, pad=(20, 18))
-            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else px(6), 0 if i == 3 else px(6)))
-            label(card.body, title, "small", SUB).pack(fill="x")
-            label(card.body, f"{len(items)}건", "big").pack(fill="x", pady=(px(4), px(4)))
-            where = len({f.page for f in items})
-            caption = f"{where}{'쪽' if short == '쪽' else '개 ' + short}에서 찾았어요" if items else "없어요"
-            label(card.body, caption, "small_bold", PRIMARY_TEXT if items else MUTED).pack(fill="x")
+            Button(top, "가리러 가기", lambda: self.show_tab("mask"), "primary", height=40, radius=10).pack(
+                side="right", anchor="n")
+        label(top, f"개인정보 {n}건을 찾았어요" if n else "개인정보를 찾지 못했어요", "big").pack(anchor="w")
+        desc = ("지금 고른 항목으로 찾은 결과예요. 아래에서 위치를 확인하고, 가리러 가기를 누르세요." if n
+                else "지금 고른 항목으로는 찾은 것이 없어요. 이름표 없는 이름이나 회사명은 '추가로 가릴 단어'에 넣어 주세요.")
+        label(summary.body, desc, "body", SUB, wrap=True).pack(fill="x", pady=(px(6), 0))
+        if n:
+            counts: dict[str, int] = {}
+            for f in res.findings:
+                counts[kind_label(f.kind)] = counts.get(kind_label(f.kind), 0) + 1
+            tags = Flow(summary.body, gap=px(6))
+            tags.pack(fill="x", pady=(px(14), 0))
+            for name, count in sorted(counts.items(), key=lambda kv: -kv[1]):
+                short = name.split(" (")[0]
+                tags.add(tk.Label(tags, text=f" {short}  {count} ", font=F["small_bold"], fg=MARK_TEXT, bg=MARK_SOFT,
+                                  padx=px(6), pady=px(3)))
 
         if path.suffix.lower() == ".pdf" and res.pages:
             card = Card(box, pad=(24, 20))
@@ -889,18 +973,18 @@ class App(tk.Frame):
             head = tk.Frame(card.body, bg=WHITE)
             head.pack(fill="x", pady=(0, px(6)))
             label(head, "찾은 위치", "h2").pack(side="left")
-            label(head, "일부만 보여 드려요" if n > 60 else f"전체 {n}건", "small_bold", PRIMARY_TEXT).pack(side="right")
+            label(head, "앞의 60건만 보여 드려요" if n > 60 else f"{n}건", "small_bold", MUTED).pack(side="right")
             for i, f in enumerate(res.findings[:60]):
                 if i:
                     tk.Frame(card.body, bg="#F2F4F6", height=1).pack(fill="x")
                 row = tk.Frame(card.body, bg=WHITE)
                 row.pack(fill="x", pady=px(10))
-                badge(row, ICON_LABELS.get(f.kind, "?"), FIELD, 40, 10, "bold").pack(side="left")
+                badge(row, ICON_LABELS.get(f.kind, "?"), MARK_SOFT, 40, 10, "bold").pack(side="left")
                 texts = tk.Frame(row, bg=WHITE)
                 texts.pack(side="left", fill="x", expand=True, padx=(px(14), 0))
                 where = f.where or f"{f.page}쪽"
                 label(texts, kind_label(f.kind), "bold").pack(fill="x")
-                label(texts, f.preview, "small", MUTED).pack(fill="x", pady=(px(2), 0))
+                redacted(texts, f.preview, "small").pack(anchor="w", pady=(px(3), 0))
                 label(row, where, "small", MUTED).pack(side="right")
                 if f.rects and self._is_excluded(path, f):
                     label(row, "빼기로 함", "small_bold", ORANGE).pack(side="right", padx=(0, px(12)))
@@ -950,7 +1034,7 @@ class App(tk.Frame):
         Button(nav, "‹", lambda: go(-1), "gray", height=32, width=36, radius=10).pack(side="left")
         label(nav, f"{page_no + 1} / {res.pages}쪽", "small_bold", SUB).pack(side="left", padx=px(10))
         Button(nav, "›", lambda: go(1), "gray", height=32, width=36, radius=10).pack(side="left")
-        label(body, "빨간 상자를 누르면 가리지 않고 빼요 (다시 누르면 되돌려요). 빈 곳을 끌면 가릴 영역을 직접 추가하고, "
+        label(body, "노란 상자를 누르면 가리지 않고 빼요 (다시 누르면 되돌려요). 빈 곳을 끌면 가릴 영역을 직접 추가하고, "
               "파란 상자를 누르면 지워요.", "small", MUTED, wrap=True).pack(fill="x", pady=(px(6), px(12)))
 
         try:
@@ -989,13 +1073,13 @@ class App(tk.Frame):
                 for r in f.rects:
                     # 안쪽을 채우면 작은 글자가 안 보이므로 테두리만 그린다 (빈 안쪽도 누를 수 있게 투명 채움)
                     x0, y0, x1, y1 = to_canvas(r)
-                    canvas.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline="#B0B8C1" if off else RED,
+                    canvas.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline=FAINT if off else MARK_EDGE,
                                             width=2, dash=(4, 3) if off else None, tags=("box", f"hit{i}"))
             for j, r in enumerate(page_override["add"]):
                 canvas.create_rectangle(*to_canvas(r), outline=PRIMARY, width=2, fill=PRIMARY, stipple="gray25",
                                         tags=("box", f"add{j}"))
             n_off = sum(self._is_excluded(path, f) for f in findings)
-            summary.configure(text=f"이 쪽: 찾은 {len(findings)}곳 · 뺀 곳 {n_off} · 직접 추가 {len(page_override['add'])}곳")
+            summary.configure(text=f"이 쪽에서 {len(findings)}곳을 찾았고, {n_off}곳은 빼고 {len(page_override['add'])}곳은 직접 더했어요")
 
         state = {"start": None, "item": None, "handled": False}
 
@@ -1071,7 +1155,7 @@ class App(tk.Frame):
         res: MaskResult = info["mask"]
         title = f"{len(res.findings)}건을 가려 저장했어요"
         if res.remaining:
-            title += f" · {res.remaining}건은 남아 있을 수 있어요"
+            title += f". {res.remaining}건은 남아 있을 수 있어요"
         label(card.body, title, "h2", ORANGE if res.remaining else "#037A4B").pack(fill="x")
         label(card.body, str(res.output), "small", SUB, wrap=True).pack(fill="x", pady=(px(6), px(12)))
         row = tk.Frame(card.body, bg=card.fill)
@@ -1098,8 +1182,8 @@ class App(tk.Frame):
         for child in body.winfo_children():
             child.destroy()
         label(body, "미리보기", "h2").pack(fill="x")
-        label(body, "이렇게 바뀌어요. PDF는 글자를 지우고 검은 상자로 덮고, 엑셀·한글·워드·파워포인트는 * 로 바꿔요.", "small", MUTED,
-              wrap=True).pack(fill="x", pady=(px(4), px(18)))
+        label(body, "노랗게 칠한 부분이 가려져요. PDF는 글자를 지우고 검은 상자로 덮고, 엑셀·한글·워드·파워포인트는 * 로 바꿔요.",
+              "small", MUTED, wrap=True).pack(fill="x", pady=(px(4), px(8)))
         partial = self.partial.get()
         rows = []
         for kind, sample in SAMPLES.items():
@@ -1107,23 +1191,34 @@ class App(tk.Frame):
                 after = mask_text(sample, find_pii(sample, kinds=[kind]), partial)
                 rows.append((CHIP_LABELS[kind], sample, after))
         for value in self._split(self.exceptions.get())[:3]:
-            rows.append(("예외", value, value + "  (그대로)"))
+            rows.append(("예외", value, value))
         for word in [w.strip() for w in self.keywords.get().split(",") if w.strip()][:5]:
             rows.append(("추가 단어", word, mask_text(word, find_pii(word, kinds=[], keywords=[word]))))
         if not rows:
             label(body, "가릴 항목이 없어요. 왼쪽에서 하나 이상 골라 주세요.", "body", SUB, wrap=True).pack(fill="x")
             return
-        area = Scroll(body, WHITE)
-        area.pack(fill="both", expand=True)
-        for r, (name, before, after) in enumerate(rows):
-            if r:
-                tk.Frame(area.inner, bg="#F2F4F6", height=1).pack(fill="x")
-            row = tk.Frame(area.inner, bg=WHITE)
-            row.pack(fill="x", pady=px(8), padx=(0, px(6)))
-            label(row, name, "small", SUB).pack(fill="x")
-            # 좁은 창에서도 잘리지 않도록 원래 값과 바뀐 값을 위아래로 둔다
-            label(row, before, "body", MUTED, wrap=True).pack(fill="x", pady=(px(2), 0))
-            label(row, "→ " + after, "bold", wrap=True).pack(fill="x")
+        text = tk.Text(body, wrap="char", bd=0, relief="flat", bg=WHITE, fg=TEXT, font=F["body"], highlightthickness=0,
+                       cursor="arrow", spacing1=px(1), spacing3=px(2))
+        bar = ttk.Scrollbar(body, command=text.yview, style="Thin.Vertical.TScrollbar")
+        text.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        text.pack(fill="both", expand=True)
+        text.tag_configure("name", font=F["small"], foreground=SUB, spacing1=px(12))
+        text.tag_configure("before", foreground=SUB)
+        text.tag_configure("mark", background=MARK, foreground=MARK_TEXT)
+        text.tag_configure("bar", background=INK, foreground=INK)
+        for name, before, after in rows:
+            text.insert("end", name + "\n", "name")
+            hidden = [i for i, (b, a) in enumerate(zip(before, after)) if a == "*" and b != "*"]
+            for i, ch in enumerate(before):
+                text.insert("end", ch, ("before", "mark") if i in hidden else "before")
+            text.insert("end", "\n")
+            for i, ch in enumerate(after):
+                text.insert("end", ch, "bar" if i in hidden else ())
+            if not hidden:
+                text.insert("end", "  그대로 둬요", "name")
+            text.insert("end", "\n")
+        text.configure(state="disabled")
 
     def _render_run_button(self) -> None:
         if self.busy:
@@ -1168,7 +1263,7 @@ class App(tk.Frame):
         c.delete("all")
         w, h = F["bold"].measure(text) + px(48), px(44)
         c.configure(width=w, height=h, bg=BG)
-        round_rect(c, 0, 0, w - 1, h - 1, h / 2, fill="#333D4B", outline="#333D4B")
+        round_rect(c, 0, 0, w - 1, h - 1, h / 2, fill=INK, outline=INK)
         c.create_text(w / 2, h / 2, text=text, fill=WHITE, font=F["bold"])
         c.place(relx=0.5, rely=1.0, y=-px(28), anchor="s")
         c.tk.call("raise", c._w)
@@ -1362,7 +1457,7 @@ class App(tk.Frame):
 
     def _update_ledger_label(self) -> None:
         n = len(read_ledger())
-        self.ledger_label.configure(text=f"처리 대장에 {n}건이 기록돼 있어요 · 파일 이름과 건수만 남기고 개인정보 원문은 남기지 않아요"
+        self.ledger_label.configure(text=f"처리 대장에 {n}건이 기록돼 있어요. 파일 이름과 건수만 남기고 개인정보 원문은 남기지 않아요."
                                     if n else "마스킹하면 처리 대장에 파일 이름과 건수가 자동으로 기록돼요")
 
     def export_ledger(self) -> None:

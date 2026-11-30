@@ -50,3 +50,9 @@ PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브�
 
 배포용 exe 를 만들 때마다 `tools/check_bundle.py` 가 exe 안의 모든 파이썬 패키지와 실행 파일을 꺼내 보고,
 이 문서에 고지되지 않은 구성 요소가 들어 있으면 빌드를 실패시킵니다.
+
+## 저장소에만 들어 있는 자료 (exe 에는 포함되지 않음)
+
+| 자료 | 용도 | 저작권자 | 라이선스 | 출처 |
+|---|---|---|---|---|
+| frontend-design 스킬 (`.claude/skills/frontend-design/`) | Claude Code 로 화면을 고칠 때 따르는 디자인 지침 | Anthropic, PBC | Apache-2.0 (`.claude/skills/frontend-design/LICENSE.txt`) | https://github.com/anthropics/skills (커밋 e4bb5d9) |
