@@ -23,6 +23,8 @@ KINDS: dict[str, str] = {
     "driver": "운전면허번호",
     "passport": "여권번호",
     "account": "계좌번호",
+    "name": "이름 (성명·대표자 등 뒤)",
+    "address": "주소",
 }
 CUSTOM_KIND = "custom"
 CUSTOM_LABEL = "사용자 지정"
@@ -53,6 +55,37 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
         rf"(?<![\d\-])(?P<m>\d{{2,6}}{HY}\d{{2,6}}{HY}\d{{2,8}}(?:{HY}\d{{1,3}})?)(?![\d\-])"
     ),
 }
+
+# ---- 이름: '성명', '대표자' 같은 이름표 바로 뒤의 한글 2~4자 ----
+_NAME_LABEL = (
+    r"(?:성\s?명|이\s?름|대표자(?:\s?성명|명)?|대\s?표|담당자(?:\s?성명|명)?|신청인|작성자|보호자|수령인|수취인"
+    r"|예금주|피보험자|계약자|연구책임자|책임자|발명자|출원인|양도인|양수인|본인|위임인|수임인|참석자|면담자)"
+)
+# 이름표 뒤에 와도 이름이 아닌 말
+_NOT_NAMES = set("""
+연락처 전화 전화번호 휴대폰 휴대전화 주소 이메일 소속 직위 직급 부서 서명 확인 정보 성명 기재 날짜 일자 번호
+생년월일 명의 본인 귀하 외 등 및 또는 성별 나이 국적 기관 기관명 회사 회사명 업체 업체명 상호 직책 자필 인 서명란
+날인 내용 사항 구분 비고 합계 계 기타 해당 없음 미기재 입력 작성 제출 신청 주민등록번호 연구 과제 대표 이름 확인란
+""".split())
+_NAME = re.compile(
+    rf"(?<![가-힣]){_NAME_LABEL}\s*(?:[:：]\s*|\s+)(?P<m>[가-힣]{{2,4}})(?![가-힣])"
+)
+_LABEL_ONLY = re.compile(rf"^\s*{_NAME_LABEL}\s*[:：]?\s*$")
+_NAME_ONLY = re.compile(r"^\s*(?P<m>[가-힣]{2,4})\s*$")
+
+# ---- 주소: 시·도 + 시·군·구 + 도로명/동 + 번지 ----
+_SIDO = (
+    r"(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주"
+    r"|충청북|충청남|전라북|전라남|경상북|경상남)"
+    r"(?:특별자치시|특별자치도|특별시|광역시|도|시)?"
+)
+_ADDRESS = re.compile(
+    rf"(?<![가-힣]){_SIDO}\s?(?:[가-힣]{{1,6}}[시군구]\s?){{1,2}}(?P<m>"
+    r"(?:[가-힣0-9]{1,10}[읍면동]\s?)?"
+    r"(?:[가-힣0-9.]{1,15}(?:로|길)\s?\d+(?:-\d+)?(?:\s?번길\s?\d+)?|[가-힣0-9]{1,10}[동리가]\s?\d+(?:-\d+)?(?:\s?번지)?)"
+    r"(?:\s?,?\s?\(?[가-힣0-9]*\)?\s?\d+동)?(?:\s?\d+호)?"
+    r")"
+)
 
 # ---- 개인정보가 아닌 번호 (가리지 않음) ----
 # 산업재산권 번호: 권리 구분 2자리(10 특허, 20 실용신안, 30 디자인, 40~ 상표)로 시작
@@ -107,11 +140,23 @@ def _valid_account(m: re.Match[str]) -> bool:
 _VALIDATORS = {"rrn": _valid_rrn, "account": _valid_account}
 
 
+def _normalize(text: str) -> str:
+    return re.sub(rf"[\s.()]|{HY}", "", text).lower()
+
+
+def _name_mask_range(start: int, end: int) -> tuple[int, int]:
+    """일부만 가릴 때 이름은 성을 남기고 가운데를 가린다 (홍*동, 남궁**)."""
+    n = end - start
+    return (start + 1, end - 1) if n == 3 else (start + 1, end if n == 2 else end - 1)
+
+
 def find_pii(
     text: str,
     kinds: Iterable[str] | None = None,
     keywords: Iterable[str] = (),
     regexes: Iterable[str] = (),
+    exceptions: Iterable[str] = (),
+    prev: str | None = None,
 ) -> list[Match]:
     """text 에서 개인정보를 찾는다. 겹치는 결과는 우선순위가 높은 것만 남긴다."""
     enabled = list(KINDS) if kinds is None else [k for k in KINDS if k in set(kinds)]
@@ -141,6 +186,20 @@ def find_pii(
 
     excluded = _not_pii_spans(text)
     for kind in enabled:
+        if kind == "name":
+            for m in _NAME.finditer(text):
+                if m.group("m") not in _NOT_NAMES:
+                    add(kind, m.start("m"), m.end("m"), *_name_mask_range(m.start("m"), m.end("m")))
+            # 표에서 '성명' 칸 다음 칸에 이름만 있는 경우
+            if prev is not None and _LABEL_ONLY.match(prev):
+                m = _NAME_ONLY.match(text)
+                if m and m.group("m") not in _NOT_NAMES:
+                    add(kind, m.start("m"), m.end("m"), *_name_mask_range(m.start("m"), m.end("m")))
+            continue
+        if kind == "address":
+            for m in _ADDRESS.finditer(text):
+                add(kind, m.start(), m.end(), m.start("m"), m.end())
+            continue
         validator = _VALIDATORS.get(kind)
         for m in _PATTERNS[kind].finditer(text):
             if validator and not validator(m):
@@ -150,6 +209,10 @@ def find_pii(
                 continue
             add(kind, m.start(), m.end(), m.start("m"), m.end("m"))
 
+    # 예외 목록: 기관 대표번호처럼 가리지 않을 값
+    skip = [_normalize(e) for e in exceptions if e and e.strip()]
+    if skip:
+        found = [f for f in found if not any(_normalize(f.text) and _normalize(f.text) in e for e in skip)]
     found.sort(key=lambda f: f.start)
     return found
 

@@ -96,7 +96,7 @@ def test_patent_numbers_are_not_masked(text):
 
 def test_pii_next_to_patent_number_is_still_masked():
     text = "출원번호 10-2023-0012345 발명자 홍길동 900101-1234567 010-1234-5678"
-    assert kinds(text) == [("rrn", "900101-1234567"), ("mobile", "010-1234-5678")]
+    assert kinds(text) == [("name", "홍길동"), ("rrn", "900101-1234567"), ("mobile", "010-1234-5678")]
     assert kinds("주민등록번호 900101-1234567") == [("rrn", "900101-1234567")]
     assert kinds("특허료 납부계좌 110-123-456789") == [("account", "110-123-456789")]
     # 표에서 옆 칸에 붙어 있는 주민등록번호는 가린다

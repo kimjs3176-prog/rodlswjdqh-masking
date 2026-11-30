@@ -10,8 +10,8 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-from .masker import Finding, MaskOptions, MaskResult, _preview
-from .patterns import find_pii, mask_text
+from .masker import Finding, MaskOptions, MaskResult, _preview, detect
+from .patterns import mask_text
 
 SUFFIXES = (".xlsx", ".xlsm")
 
@@ -28,8 +28,8 @@ def _load(path: Path):
         ) from None
 
 
-def _find(text: str, opts: MaskOptions):
-    return find_pii(text, opts.kinds, opts.keywords, opts.regexes)
+def _find(text: str, opts: MaskOptions, prev: str | None = None):
+    return detect(text, opts, prev)
 
 
 def _number_text(value) -> list[str]:
@@ -44,15 +44,25 @@ def _number_text(value) -> list[str]:
     return [digits, "0" + digits] if len(digits) in (9, 10) else [digits]
 
 
+def _left_text(cell) -> str | None:
+    """같은 줄 왼쪽에 있는 가장 가까운 글 (표의 '성명' 칸 다음 칸 이름 찾기용)."""
+    cells = getattr(cell.parent, "_cells", {})
+    for col in range(cell.column - 1, max(cell.column - 4, 0), -1):
+        left = cells.get((cell.row, col))
+        if left is not None and isinstance(left.value, str) and left.value.strip():
+            return left.value
+    return None
+
+
 class _Walker:
     """통합 문서를 돌며 개인정보를 찾고, apply 가 참이면 가린다."""
 
     def __init__(self, wb, opts: MaskOptions, result: MaskResult, apply: bool):
         self.wb, self.opts, self.result, self.apply = wb, opts, result, apply
 
-    def text(self, value: str, sheet_no: int, where: str) -> str:
+    def text(self, value: str, sheet_no: int, where: str, prev: str | None = None) -> str:
         """글자에서 개인정보를 찾아 기록하고, 가린 글자를 돌려준다."""
-        matches = _find(value, self.opts)
+        matches = _find(value, self.opts, prev)
         for m in matches:
             self.result.findings.append(Finding(sheet_no, m.kind, _preview(m.text), where))
         return mask_text(value, matches, self.opts.partial) if matches else value
@@ -110,7 +120,7 @@ class _Walker:
     def cell(self, cell, no: int, where: str) -> None:
         value = cell.value
         if isinstance(value, str):
-            new = self.text(value, no, where)
+            new = self.text(value, no, where, _left_text(cell))
             if self.apply and new != value:
                 cell.value = new
         else:

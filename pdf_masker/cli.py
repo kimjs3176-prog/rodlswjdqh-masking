@@ -32,6 +32,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-k", "--kinds", help=f"탐지할 종류를 쉼표로 구분 (기본: 전체). {kinds_help}")
     ap.add_argument("-w", "--keyword", action="append", default=[], help="추가로 가릴 단어 (여러 번 지정 가능)")
     ap.add_argument("-r", "--regex", action="append", default=[], help="추가로 가릴 정규식 (여러 번 지정 가능)")
+    ap.add_argument("-x", "--except", dest="exceptions", action="append", default=[],
+                    help="가리지 않을 값 (예: 기관 대표번호, 여러 번 지정 가능)")
+    ap.add_argument("--ledger", action="store_true", help="처리 대장에 기록 (창 프로그램과 같은 대장)")
     ap.add_argument("--partial", action="store_true", help="부분 마스킹 (예: 주민번호 뒷자리만)")
     ap.add_argument("--keep-metadata", action="store_true", help="문서 속성(작성자 등)을 지우지 않음")
     ap.add_argument("--no-ocr", action="store_true", help="스캔(이미지) 쪽의 글자 인식(OCR)을 하지 않음")
@@ -60,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         kinds=kinds,
         keywords=args.keyword,
         regexes=args.regex,
+        exceptions=args.exceptions,
         partial=args.partial,
         clear_metadata=not args.keep_metadata,
         ocr=not args.no_ocr,
@@ -77,6 +81,10 @@ def main(argv: list[str] | None = None) -> int:
                 result = mask_file(src, default_output_path(src, args.out_dir), opts, args.password)
                 print(result.summary())
                 print(f"  → {result.output}")
+                if args.ledger:
+                    from .settings import append_ledger
+
+                    append_ledger(result)
                 if result.remaining:
                     failed += 1
         except Exception as exc:  # 한 파일이 실패해도 나머지는 계속

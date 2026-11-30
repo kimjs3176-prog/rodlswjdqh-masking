@@ -67,7 +67,7 @@ def test_partial_mask_keeps_visible_part(sample, tmp_path):
 def test_scan_does_not_modify(sample):
     before = sample.read_bytes()
     result = scan_pdf(sample)
-    assert len(result.findings) == 3
+    assert len(result.findings) == 4  # 성명 뒤의 이름 포함
     assert sample.read_bytes() == before
 
 

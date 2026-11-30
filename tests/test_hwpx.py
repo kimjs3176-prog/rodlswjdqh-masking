@@ -109,7 +109,7 @@ def test_partial_mask(doc, tmp_path):
 
 def test_scan_does_not_modify(doc):
     before = doc.read_bytes()
-    assert len(scan_hwpx(doc).findings) == 5
+    assert len(scan_hwpx(doc).findings) == 6  # 성명 뒤의 이름 포함
     assert doc.read_bytes() == before
 
 
