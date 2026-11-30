@@ -1,3 +1,6 @@
-PyMuPDF>=1.24
-openpyxl>=3.1
-tkinterdnd2>=0.4
+# 프로그램 실행에 필요한 구성 요소. 빌드마다 같은 결과가 나오도록 정확한 버전으로 고정한다.
+# 새 버전은 Dependabot 이 PR 로 올리고, 테스트·exe 검사를 통과하면 반영한다.
+PyMuPDF==2.2
+openpyxl==3.1.5
+et_xmlfile==2.0.0
+tkinterdnd2==0.7.0

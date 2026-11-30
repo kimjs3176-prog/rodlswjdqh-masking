@@ -22,7 +22,8 @@ ALLOWED_BINARIES = [
     r"(vcruntime|msvcp)140(_\d)?\.dll", r"ucrtbase\.dll", r"api-ms-win-.*\.dll",  # Microsoft C/C++ 런타임
     r"lib(crypto|ssl)-\d+(-x64)?\.dll",       # OpenSSL (Python 에 포함)
     r"libffi-\d+\.dll", r"zlib1?\.dll",       # libffi, zlib (Python 에 포함)
-    r"tcl\d+t?\.dll", r"tk\d+t?\.dll",        # Tcl/Tk
+    r"tcl\d+t?\.dll", r"tk\d+t?\.dll", r"tcl9tk\d+\.dll",  # Tcl/Tk (8.6, 9.x)
+    r"libtommath\.dll",                       # libtommath (Tcl 9 에 포함)
     r"pymupdf[\\/].*",                         # PyMuPDF / MuPDF
     r"tkinterdnd2[\\/]tkdnd[\\/].*",           # tkdnd
 ]
