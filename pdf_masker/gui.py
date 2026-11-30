@@ -19,34 +19,44 @@ from .settings import append_ledger, export_ledger, load_settings, read_ledger, 
 
 # ---------------------------------------------------------------- 디자인 값
 
-# 디자인 방향: 형광펜으로 찾고, 검은 줄로 지운다.
-# 찾은 개인정보는 형광 노랑, 가린 결과는 먹색 줄. 주된 동작도 먹색으로 통일한다.
-BG = "#EDEFF2"          # 오른쪽 바탕 (차가운 회색)
-SIDEBAR = "#F7F8F9"     # 왼쪽 목록 바탕
-WHITE = "#FFFFFF"       # 종이
-FIELD = "#F1F3F5"       # 입력 칸
-SELECTED = "#E3E6EA"    # 선택된 목록 줄
-HOVER = "#EDEFF2"       # 마우스를 올린 목록 줄
-LINE = "#E2E5E9"
-TEXT = "#15181E"        # 먹색
-SUB = "#454C57"
-MUTED = "#626A75"       # 흰 바탕·회색 바탕 모두 대비 4.5:1 이상
-FAINT = "#ADB4BD"       # 비활성 테두리 등 글자가 아닌 곳에만
+# 디자인 방향: 서류철. 왼쪽은 짙은 바인더 등, 오른쪽은 색인 탭이 달린 종이 한 장.
+# 찾은 개인정보는 형광 노랑, 가린 결과는 검은 줄, 다 가린 문서에는 붉은 도장.
+BG = "#DDE4E2"          # 책상 (종이 뒤 바탕)
+SHEET = "#FFFFFF"       # 종이
+SIDEBAR = "#1F3A3D"     # 바인더 등 (왼쪽 파일 목록)
+SIDE_TEXT = "#E8EFEE"
+SIDE_MUTED = "#A9BDBA"  # 바인더 위 보조 글자 (대비 6:1)
+SIDE_SELECTED = "#2E5357"
+SIDE_HOVER = "#284649"
+WHITE = "#FFFFFF"
+FIELD = "#F1F4F3"       # 입력 칸
+SELECTED = "#E3E9E7"
+HOVER = SIDE_HOVER
+LINE = "#D3DCDA"
+TEXT = "#1E2A2B"
+SUB = "#435252"
+MUTED = "#5E6D6C"       # 흰 종이에서 대비 4.5:1 이상
+FAINT = "#ADB8B6"       # 비활성 테두리 등 글자가 아닌 곳에만
 FOCUS = "#1D4ED8"       # 키보드 포커스 테두리
-INK = TEXT              # 가리기(주된 동작)·검은 줄
-PRIMARY = INK
-PRIMARY_HOVER = "#2C323B"
-PRIMARY_SOFT = "#E3E6EA"
-PRIMARY_TEXT = "#1D4ED8"  # 글자 링크
-SELECT_FILL = "#F6F7F8"
-DARK = INK
+INK = TEXT              # 검은 줄
+PRIMARY = "#1F6F68"     # 청록 잉크: 주된 동작
+PRIMARY_HOVER = "#185A54"
+PRIMARY_SOFT = "#E3EEEC"
+PRIMARY_TEXT = "#1F6F68"  # 글자 링크
+SELECT_FILL = "#F1F6F5"
+DARK = TEXT
+TAB_OFF = "#C9D3D1"     # 뒤에 있는 색인 탭
+TAB_HOVER = "#D3DCDA"
 MARK = "#FFE066"        # 형광펜: 찾은 개인정보
 MARK_SOFT = "#FFF3BF"
 MARK_TEXT = "#5C4400"
-MARK_EDGE = "#D9A400"   # 쪽 미리보기의 찾은 곳 테두리
+MARK_EDGE = "#D9A400"
+SEAL = "#C7372F"        # 인주: 다 가린 문서의 도장
 GREEN = "#0B7A4E"
 RED = "#D92D20"
 ORANGE = "#B45309"
+# 바인더(어두운 바탕) 위에서 쓰는 상태 색
+SIDE_STATE = {"#5C4400": MARK, "#0B7A4E": "#8FE3BD", "#D92D20": "#FF9C94", "#B45309": "#FFC27A"}
 
 FILE_TYPES = {
     ".pdf": ("PDF", RED, "PDF 문서"),
@@ -155,8 +165,9 @@ class Card(tk.Frame):
     바탕 캔버스에 둥근 사각형을 그리고 그 위에 내용 틀을 올린다. 크기는 내용에 맞춰 정해진다.
     """
 
-    def __init__(self, parent, *, fill=WHITE, radius=16, pad=(20, 18), outline="", width=0, fill_height=False, dash=None):
+    def __init__(self, parent, *, fill=WHITE, radius=8, pad=(20, 18), outline=LINE, width=0, fill_height=False, dash=None):
         super().__init__(parent, bg=parent["bg"])
+        radius = min(radius, 8)   # 종이 위 칸은 살짝만 둥글게
         self.fill, self.radius, self.outline, self.line_width, self.dash = fill, px(radius), outline, width, dash
         self.canvas = tk.Canvas(self, bg=parent["bg"], highlightthickness=0, bd=0, width=1, height=1)
         self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
@@ -188,7 +199,8 @@ class Card(tk.Frame):
 BUTTON_STYLES = {
     #          배경          글자          마우스 올림
     "primary": (PRIMARY, WHITE, PRIMARY_HOVER),
-    "soft": (PRIMARY_SOFT, TEXT, "#D7DBE0"),
+    "soft": (PRIMARY_SOFT, PRIMARY, "#D3E5E2"),
+    "side": ("#2E5357", SIDE_TEXT, "#386267"),     # 바인더 위 버튼
     "white": (WHITE, TEXT, "#F4F5F7"),
     "gray": (FIELD, SUB, "#E2E5E9"),
     "dark": (DARK, WHITE, PRIMARY_HOVER),
@@ -208,7 +220,7 @@ class Button(tk.Canvas):
         self.text, self.command, self.style, self.font = text, command, style, F[font]
         self.h = px(height)
         self.fixed_width = px(width) if width else None
-        self.radius = px(radius) if radius is not None else self.h // 2
+        self.radius = min(px(radius) if radius is not None else self.h // 2, px(6))
         self.outline = outline
         self.enabled, self.hover = True, False
         super().__init__(parent, bg=parent["bg"], highlightthickness=0, bd=0, height=self.h,
@@ -246,15 +258,15 @@ class Button(tk.Canvas):
     def _draw(self) -> None:
         self.delete("all")
         if self.style.startswith("tab"):
+            # 서류철 색인 탭: 위쪽만 둥글고, 앞에 있는 탭은 종이와 이어진다
             w, h = max(self.winfo_width(), int(self["width"])), self.winfo_height()
             on = self.style == "tab_on"
-            fg = TEXT if (on or self.hover) else MUTED
-            self.create_text(w / 2, h / 2 - px(2), text=self.text, fill=fg, font=self.font)
-            if on:
-                tw = self.font.measure(self.text)
-                self.create_rectangle((w - tw) / 2, h - px(3), (w + tw) / 2, h, fill=INK, outline=INK)
+            fill = SHEET if on else (TAB_HOVER if self.hover else TAB_OFF)
+            r = px(7)
+            round_rect(self, 0, px(0 if on else 4), w - 1, h + r, r, fill=fill, outline=fill)
+            self.create_text(w / 2, h / 2 + px(1 if on else 3), text=self.text, fill=TEXT if on else SUB, font=self.font)
             if self.focused:
-                self.create_rectangle(1, 1, w - 2, h - 2, outline=FOCUS, width=max(2, px(2)))
+                self.create_rectangle(2, 2, w - 3, h - 2, outline=FOCUS, width=max(2, px(2)))
             return
         bg, fg, hover = BUTTON_STYLES[self.style]
         bg = bg or self["bg"]
@@ -380,6 +392,17 @@ def app_mark(parent, size=64) -> tk.Canvas:
         y = s * (0.24 + i * 0.16)
         color = {"line": "#C9CED6", "mark": MARK, "bar": INK}[kind]
         c.create_rectangle(x0, y, s * end, y + h, fill=color, outline=color)
+    return c
+
+
+def seal(parent, text: str, size=64) -> tk.Canvas:
+    """다 가린 문서에 찍는 붉은 도장."""
+    s = px(size)
+    c = tk.Canvas(parent, width=s, height=s, bg=parent["bg"], highlightthickness=0, bd=0)
+    w = max(2, px(2.5))
+    c.create_oval(w, w, s - w, s - w, outline=SEAL, width=w)
+    c.create_oval(w * 3, w * 3, s - w * 3, s - w * 3, outline=SEAL, width=max(1, px(1)))
+    c.create_text(s / 2, s / 2, text=text, fill=SEAL, font=F["small_bold"], angle=12, justify="center")
     return c
 
 
@@ -555,24 +578,29 @@ class App(tk.Frame):
         side.grid(row=0, column=0, sticky="ns")
         side.grid_propagate(False)
         side.pack_propagate(False)
-        tk.Frame(self, bg=LINE, width=1).grid(row=0, column=0, sticky="nse")
-
         top = tk.Frame(side, bg=SIDEBAR)
         top.pack(fill="x", padx=px(18), pady=(px(26), px(4)))
-        label(top, "개인정보 마스킹", "app").pack(side="left")
-        self.btn_clear = label(top, "비우기", "small", SUB, cursor="hand2")
+        app_mark(top, 30).pack(side="left")
+        label(top, "개인정보 마스킹", "bold", SIDE_TEXT).pack(side="left", padx=(px(10), 0))
+        count_row = tk.Frame(side, bg=SIDEBAR)
+        count_row.pack(fill="x", padx=px(18), pady=(px(22), px(8)))
+        self.count_label = label(count_row, "", "small", SIDE_MUTED)
+        self.count_label.pack(side="left")
+        self.btn_clear = label(count_row, "비우기", "small", SIDE_MUTED, cursor="hand2")
         self.btn_clear.pack(side="right")
         self.btn_clear.bind("<Button-1>", lambda e: self.clear_files())
-        self.count_label = label(side, "", "small", MUTED)
-        self.count_label.pack(fill="x", padx=px(18), pady=(px(14), px(6)))
 
         bottom = tk.Frame(side, bg=SIDEBAR)
-        bottom.pack(side="bottom", fill="x", padx=px(12), pady=(px(8), px(18)))
-        Button(bottom, "파일 추가", self.add_files, "soft", height=42, radius=12).pack(fill="x")
-        folder = label(bottom, "폴더 통째로 넣기", "body", SUB, cursor="hand2")
-        folder.configure(anchor="center")
-        folder.pack(fill="x", pady=(px(12), 0))
+        bottom.pack(side="bottom", fill="x", padx=px(12), pady=(px(8), px(16)))
+        Button(bottom, "파일 추가", self.add_files, "side", height=40).pack(fill="x")
+        links = tk.Frame(bottom, bg=SIDEBAR)
+        links.pack(fill="x", pady=(px(12), 0))
+        folder = label(links, "폴더 넣기", "small", SIDE_MUTED, cursor="hand2")
+        folder.pack(side="left", padx=(px(4), 0))
         folder.bind("<Button-1>", lambda e: self.add_folder())
+        about = label(links, "정보·라이선스", "small", SIDE_MUTED, cursor="hand2")
+        about.pack(side="right", padx=(0, px(4)))
+        about.bind("<Button-1>", lambda e: self.show_about())
 
         self.file_list = Scroll(side, SIDEBAR)
         self.file_list.pack(fill="both", expand=True, padx=(px(12), px(4)))
@@ -582,22 +610,26 @@ class App(tk.Frame):
         main.grid(row=0, column=1, sticky="nsew")
         self.main = main
         inner = tk.Frame(main, bg=BG)
-        inner.pack(fill="both", expand=True, padx=(px(36), px(36)), pady=(px(30), px(24)))
-
-        self.header = tk.Frame(inner, bg=BG)
-        self.header.pack(fill="x")
+        inner.pack(fill="both", expand=True, padx=(px(28), px(28)), pady=(px(22), px(22)))
 
         tabs = tk.Frame(inner, bg=BG)
-        tabs.pack(fill="x", pady=(px(18), 0))
-        tk.Frame(inner, bg=LINE, height=1).pack(fill="x", pady=(0, px(16)))
+        tabs.pack(fill="x", padx=(px(14), 0))
         self.tab_buttons = {}
         for key, text in (("result", "검사 결과"), ("mask", "마스킹하기"), ("log", "처리 기록")):
-            b = Button(tabs, text, lambda k=key: self.show_tab(k), "tab_off", height=40, font="bold")
-            b.pack(side="left", padx=(0, px(4)))
+            b = Button(tabs, text, lambda k=key: self.show_tab(k), "tab_off", height=40, font="bold",
+                       width=None)
+            b.configure(width=F["bold"].measure(text) + px(48))
+            b.pack(side="left", padx=(0, px(3)), anchor="s")
             self.tab_buttons[key] = b
 
-        self.body = tk.Frame(inner, bg=BG)
-        self.body.pack(fill="both", expand=True)
+        sheet = tk.Frame(inner, bg=SHEET)
+        sheet.pack(fill="both", expand=True)
+        self.header = tk.Frame(sheet, bg=SHEET)
+        self.header.pack(fill="x", padx=px(28), pady=(px(22), px(14)))
+        tk.Frame(sheet, bg=LINE, height=1).pack(fill="x", padx=px(28))
+
+        self.body = tk.Frame(sheet, bg=SHEET)
+        self.body.pack(fill="both", expand=True, padx=(px(28), px(20)), pady=(px(18), px(18)))
         self.tabs = {
             "result": self._build_result_tab(),
             "mask": self._build_mask_tab(),
@@ -608,16 +640,16 @@ class App(tk.Frame):
         self.toast = tk.Canvas(main, bg=BG, highlightthickness=0, bd=0)
 
     def _build_result_tab(self) -> tk.Frame:
-        self.result_scroll = Scroll(self.body, BG)
+        self.result_scroll = Scroll(self.body, SHEET)
         return self.result_scroll
 
     def _build_mask_tab(self) -> tk.Frame:
-        frame = tk.Frame(self.body, bg=BG)
+        frame = tk.Frame(self.body, bg=SHEET)
         frame.columnconfigure(0, weight=5, uniform="mask")
         frame.columnconfigure(1, weight=6, uniform="mask")
         frame.rowconfigure(0, weight=1)
 
-        left = Scroll(frame, BG)
+        left = Scroll(frame, SHEET)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, px(16)))
         col = left.inner
 
@@ -686,13 +718,13 @@ class App(tk.Frame):
         Check(b, "스캔 문서는 글자 인식(OCR)으로 찾기", self.ocr, "그림으로 된 쪽을 읽어요. 쪽당 몇 초 걸려요.").pack(fill="x")
         Check(b, "작성자 등 문서 정보 지우기", self.clear_meta).pack(fill="x", pady=(px(12), 0))
 
-        bottom = tk.Frame(frame, bg=BG)
+        bottom = tk.Frame(frame, bg=SHEET)
         bottom.grid(row=1, column=0, sticky="ew", padx=(0, px(16)), pady=(px(12), 0))
         self.btn_run = Button(bottom, "마스킹하기", lambda: self.start(dry=False), "primary", height=50, radius=14,
                               font="button_big")
         self.btn_run.pack(fill="x")
-        self.progress = tk.Canvas(bottom, bg=BG, height=px(6), highlightthickness=0, bd=0)
-        self.done_box = tk.Frame(bottom, bg=BG)
+        self.progress = tk.Canvas(bottom, bg=SHEET, height=px(6), highlightthickness=0, bd=0)
+        self.done_box = tk.Frame(bottom, bg=SHEET)
         self.done_box.pack(fill="x")
 
         self.preview = Card(frame, pad=(26, 24), fill_height=True)
@@ -742,7 +774,7 @@ class App(tk.Frame):
     def _draw_chip(self, kind: str) -> None:
         on = self.kind_vars[kind].get()
         self.chips[kind].config_button(text=("✓ " if on else "") + CHIP_LABELS[kind],
-                                       style="chip_on" if on else "chip_off", outline="#8A919B" if on else LINE)
+                                       style="chip_on" if on else "chip_off", outline="#7F9390" if on else LINE)
 
     def show_tab(self, key: str) -> None:
         self.tab = key
@@ -792,34 +824,39 @@ class App(tk.Frame):
         self.file_list.clear()
         box = self.file_list.inner
         if not self.files:
-            card = Card(box, fill=SIDEBAR, outline="#C5CCD3", width=max(1, px(1.5)), dash=(4, 3), pad=(12, 22))
+            card = Card(box, fill=SIDEBAR, outline="#4C6B6E", width=max(1, px(1.5)), dash=(4, 3), pad=(12, 22))
             card.pack(fill="x", pady=(px(4), 0), padx=(0, px(8)))
-            title = label(card.body, "여기에 파일을 끌어다 놓으세요" if self.dnd else "파일을 추가해 주세요", "bold", SUB, wrap=True)
+            title = label(card.body, "여기에 파일을 끌어다 놓으세요" if self.dnd else "파일을 추가해 주세요", "bold",
+                          SIDE_TEXT, wrap=True)
             title.configure(anchor="center", justify="center")
             title.pack(fill="x")
-            sub = label(card.body, "PDF, 엑셀, 한글(hwpx), 워드, 파워포인트", "small", MUTED, wrap=True)
+            sub = label(card.body, "PDF, 엑셀, 한글(hwpx), 워드, 파워포인트", "small", SIDE_MUTED, wrap=True)
             sub.configure(anchor="center", justify="center")
             sub.pack(fill="x", pady=(px(4), 0))
             return
-        name_width = px(SIDEBAR_W - 12 - 4 - 8 - 20 - 34 - 10 - 26)
+        name_width = px(SIDEBAR_W - 12 - 4 - 8 - 16 - 4 - 10 - 26)
         for path in self.files:
             selected = path == self.selected
-            card = Card(box, fill=SELECTED if selected else SIDEBAR, radius=12, pad=(8, 8))
+            card = Card(box, fill=SIDE_SELECTED if selected else SIDEBAR, radius=6, pad=(8, 9), outline="")
             card.pack(fill="x", pady=(0, px(2)), padx=(0, px(8)))
             tag, color, _ = file_type(path)
-            badge(card.body, tag, color, 34, 10, "small_bold").pack(side="left")
+            # 파일 종류는 큰 사각형 대신 왼쪽의 가는 색 띠와 글자로
+            tk.Frame(card.body, bg=color, width=px(4), height=px(36)).pack(side="left", fill="y")
             texts = tk.Frame(card.body, bg=card.fill)
             texts.pack(side="left", fill="x", expand=True, padx=(px(10), 0))
-            label(texts, ellipsize(path.name, F["bold"], name_width), "bold").pack(fill="x")
+            label(texts, ellipsize(path.name, F["bold"], name_width), "bold", SIDE_TEXT).pack(fill="x")
+            line = tk.Frame(texts, bg=card.fill)
+            line.pack(fill="x", pady=(px(2), 0))
+            label(line, tag, "small", SIDE_MUTED).pack(side="left")
             status, fg = self._status(path)
-            label(texts, status, "small", fg).pack(fill="x", pady=(px(2), 0))
+            label(line, status, "small", SIDE_STATE.get(fg, SIDE_MUTED)).pack(side="left", padx=(px(8), 0))
             if selected:
-                x = label(card.body, "×", "h2", MUTED, cursor="hand2")
+                x = label(card.body, "×", "h2", SIDE_MUTED, cursor="hand2")
                 x.pack(side="right", padx=(0, px(4)))
             card.configure(cursor="hand2")
             bind_tree(card, "<Button-1>", lambda e, p=path: self.select(p))
             if not selected:
-                self._hoverable(card, SIDEBAR, HOVER)
+                self._hoverable(card, SIDEBAR, SIDE_HOVER)
             if selected:
                 x.unbind("<Button-1>")
                 x.bind("<Button-1>", lambda e, p=path: self.remove_file(p))
@@ -849,20 +886,17 @@ class App(tk.Frame):
     def _render_header(self) -> None:
         for child in self.header.winfo_children():
             child.destroy()
-        Button(self.header, "정보·라이선스", self.show_about, "white", height=38, radius=10, outline=LINE).pack(
-            side="right", anchor="n")
         path = self.selected
         texts_args: list[str] = []
         marked = None
         if path is None:
-            app_mark(self.header, 64).pack(side="left")
-            title = "개인정보 마스킹"
-            texts_args = ["PDF·엑셀·한글·워드·파워포인트 파일의 개인정보를 찾아 가려요. 모든 처리는 이 컴퓨터 안에서만 해요."]
+            title = "파일을 넣으면 바로 개인정보를 찾아 보여 드려요"
+            texts_args = ["PDF·엑셀·한글(hwpx)·워드·파워포인트 파일이나 폴더를 이 창에 끌어다 놓거나, 왼쪽 아래 '파일 추가'를 누르세요."]
         else:
             tag, color, kind = file_type(path)
-            badge(self.header, tag, color, 64, 16, "badge").pack(side="left")
             title = path.name
-            res = self.info.get(path, {}).get("scan")
+            info = self.info.get(path, {})
+            res = info.get("scan")
             texts_args = [kind]
             if res is not None:
                 texts_args.append(f"{res.pages}{res.unit}")
@@ -873,9 +907,12 @@ class App(tk.Frame):
                 status, _ = self._status(path)
                 if status:
                     texts_args.append(status)
-        texts = tk.Frame(self.header, bg=BG)
-        texts.pack(side="left", fill="x", expand=True, padx=(px(18), px(16)))
-        label(texts, ellipsize(title, F["h1"], px(620)), "h1").pack(fill="x", pady=(px(2), 0))
+            masked = info.get("mask")
+            if masked is not None and not masked.remaining:
+                seal(self.header, "가림\n완료").pack(side="right", anchor="n")
+        texts = tk.Frame(self.header, bg=SHEET)
+        texts.pack(side="left", fill="x", expand=True, padx=(0, px(16)))
+        label(texts, ellipsize(title, F["h1"], px(620)), "h1").pack(fill="x")
         if path is None:
             label(texts, texts_args[0], "body", SUB, wrap=True).pack(fill="x", pady=(px(4), 0))
         else:
@@ -887,11 +924,9 @@ class App(tk.Frame):
         pad = {"padx": (0, px(6))}
         path = self.selected
         if path is None:
-            card = Card(box, pad=(30, 30))
+            card = Card(box, pad=(0, 4), outline="")
             card.pack(fill="x", **pad)
-            label(card.body, "파일을 넣으면 바로 개인정보를 찾아 보여 드려요", "big").pack(fill="x", pady=(0, px(8)))
-            label(card.body, "PDF·엑셀·한글(hwpx)·워드·파워포인트 파일이나 폴더를 이 창에 끌어다 놓거나, 왼쪽 아래 '파일 추가'를 누르세요. "
-                  "주민등록번호, 전화번호, 이메일, 계좌번호 등을 찾고, '마스킹하기'에서 한 번에 가려요.",
+            label(card.body, "주민등록번호, 전화번호, 이메일, 계좌번호, 이름, 주소 등을 찾고, '마스킹하기'에서 한 번에 가려요.",
                   "body", SUB, wrap=True).pack(fill="x")
             row = tk.Frame(card.body, bg=WHITE)
             row.pack(fill="x", pady=(px(18), 0))
@@ -940,7 +975,7 @@ class App(tk.Frame):
             return
 
         n = len(res.findings)
-        summary = Card(box, pad=(26, 22), radius=12)
+        summary = Card(box, pad=(0, 4), outline="")
         summary.pack(fill="x", pady=(0, px(12)), **pad)
         top = tk.Frame(summary.body, bg=WHITE)
         top.pack(fill="x")
@@ -1170,8 +1205,8 @@ class App(tk.Frame):
             on = self.partial.get() == value
             focused = focus is card
             card.restyle(fill=SELECT_FILL if on else WHITE,
-                         outline=FOCUS if focused else (PRIMARY if on else ""),
-                         width=px(2) if (on or focused) else 0)
+                         outline=FOCUS if focused else (PRIMARY if on else LINE),
+                         width=px(2) if (on or focused) else 1)
 
     def _set_all_kinds(self, on: bool) -> None:
         for kind, var in self.kind_vars.items():
@@ -1231,21 +1266,18 @@ class App(tk.Frame):
             child.destroy()
         if not self.last_outputs:
             return
-        card = Card(self.done_box, pad=(22, 18))
-        card.pack(fill="x", pady=(px(12), 0))
+        card = Card(self.done_box, pad=(16, 12), fill=SELECT_FILL)
+        card.pack(fill="x", pady=(px(10), 0))
         n = len(self.last_outputs)
-        label(card.body, "저장했어요" if n == 1 else f"파일 {n}개를 저장했어요", "bold").pack(fill="x")
-        shown = self.last_outputs[0] if n == 1 else self.last_outputs[0].parent
-        label(card.body, str(shown), "small", SUB, wrap=True).pack(fill="x", pady=(px(4), px(12)))
-        row = tk.Frame(card.body, bg=WHITE)
+        row = tk.Frame(card.body, bg=card.fill)
         row.pack(fill="x")
-        row.columnconfigure(0, weight=1, uniform="done")
-        row.columnconfigure(1, weight=1, uniform="done")
+        Button(row, "폴더 열기", self.open_out_dir, "soft", height=32).pack(side="right")
         if n == 1:
-            Button(row, "결과 파일 열기", lambda: self._open(self.last_outputs[0]), "soft", height=40, radius=10).grid(
-                row=0, column=0, sticky="ew", padx=(0, px(4)))
-        Button(row, "폴더 열기", self.open_out_dir, "gray", height=40, radius=10).grid(
-            row=0, column=1 if n == 1 else 0, columnspan=1 if n == 1 else 2, sticky="ew", padx=(px(4) if n == 1 else 0, 0))
+            Button(row, "파일 열기", lambda: self._open(self.last_outputs[0]), "soft", height=32).pack(
+                side="right", padx=(0, px(6)))
+        label(row, "저장했어요" if n == 1 else f"파일 {n}개를 저장했어요", "bold", PRIMARY).pack(side="left")
+        shown = self.last_outputs[0] if n == 1 else self.last_outputs[0].parent
+        label(card.body, str(shown), "small", SUB, wrap=True).pack(fill="x", pady=(px(4), 0))
 
     def _draw_progress(self, done: int, total: int) -> None:
         c = self.progress
