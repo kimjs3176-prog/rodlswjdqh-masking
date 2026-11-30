@@ -322,12 +322,22 @@ class Check(tk.Frame):
         label(texts, text, "bold").pack(fill="x")
         if sub:
             label(texts, sub, "small", MUTED, wrap=True).pack(fill="x")
-        bind_tree(self, "<Button-1>", lambda e: var.set(not var.get()))
-        self.bind("<space>", lambda e: var.set(not var.get()))
-        self.bind("<Return>", lambda e: var.set(not var.get()))
+        self.enabled = True
+        bind_tree(self, "<Button-1>", lambda e: self._toggle())
+        self.bind("<space>", lambda e: self._toggle())
+        self.bind("<Return>", lambda e: self._toggle())
         self.bind("<FocusIn>", lambda e: self._focus(True))
         self.bind("<FocusOut>", lambda e: self._focus(False))
         var.trace_add("write", lambda *_: self._draw())
+        self._draw()
+
+    def _toggle(self) -> None:
+        if self.enabled:
+            self.var.set(not self.var.get())
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = enabled
+        self.configure(cursor="hand2" if enabled else "arrow")
         self._draw()
 
     def _focus(self, value: bool) -> None:
@@ -340,7 +350,8 @@ class Check(tk.Frame):
         c.configure(highlightthickness=max(2, px(2)) if self.focused else 0, highlightbackground=FOCUS,
                     highlightcolor=FOCUS)
         if self.var.get():
-            round_rect(c, 0, 0, s - 1, s - 1, px(6), fill=PRIMARY, outline=PRIMARY)
+            color = PRIMARY if getattr(self, "enabled", True) else FAINT
+            round_rect(c, 0, 0, s - 1, s - 1, px(6), fill=color, outline=color)
             c.create_line(s * 0.27, s * 0.52, s * 0.44, s * 0.68, s * 0.74, s * 0.34, fill=WHITE, width=max(2, px(2)),
                           capstyle="round", joinstyle="round")
         else:
@@ -619,7 +630,12 @@ class App(tk.Frame):
 
         bottom = tk.Frame(side, bg=SIDEBAR)
         bottom.pack(side="bottom", fill="x", padx=px(12), pady=(px(8), px(16)))
-        Button(bottom, "파일 추가", self.add_files, "side", height=40).pack(fill="x")
+        self._lock_buttons = []
+        self._lock_entries = []
+        self._lock_checks = []
+        self.btn_add = Button(bottom, "파일 추가", self.add_files, "side", height=40)
+        self.btn_add.pack(fill="x")
+        self._lock_buttons.append(self.btn_add)
         links = tk.Frame(bottom, bg=SIDEBAR)
         links.pack(fill="x", pady=(px(12), 0))
         folder = label(links, "폴더 넣기", "small", SIDE_MUTED, cursor="hand2")
@@ -691,9 +707,9 @@ class App(tk.Frame):
             label(card.body, title, "bold").pack(fill="x")
             label(card.body, sub, "small", MUTED, wrap=True).pack(fill="x", pady=(px(4), 0))
             card.configure(cursor="hand2", takefocus=1)
-            bind_tree(card, "<Button-1>", lambda e, v=value: self.partial.set(v))
+            bind_tree(card, "<Button-1>", lambda e, v=value: self._choose_mode(v))
             for key in ("<space>", "<Return>"):
-                card.bind(key, lambda e, v=value: self.partial.set(v))
+                card.bind(key, lambda e, v=value: self._choose_mode(v))
             card.bind("<FocusIn>", lambda e: self._render_mode())
             card.bind("<FocusOut>", lambda e: self._render_mode())
             self.mode_cards[value] = card
@@ -713,7 +729,8 @@ class App(tk.Frame):
             flow = Flow(b, gap=px(6))
             flow.pack(fill="x")
             for kind in kinds:
-                chip = Button(flow, CHIP_LABELS[kind], lambda k=kind: self.kind_vars[k].set(not self.kind_vars[k].get()),
+                chip = Button(flow, CHIP_LABELS[kind], lambda k=kind: None if self.busy else
+                              self.kind_vars[k].set(not self.kind_vars[k].get()),
                               "chip_on", height=32, font="small_bold")
                 flow.add(chip)
                 self.chips[kind] = chip
@@ -737,13 +754,18 @@ class App(tk.Frame):
         label(b, "저장 위치", "small_bold", SUB).pack(fill="x", pady=(px(16), px(8)))
         row = tk.Frame(b, bg=WHITE)
         row.pack(fill="x")
-        Button(row, "찾기", self.pick_out_dir, "gray", height=40, radius=10).pack(side="right", padx=(px(8), 0))
+        find = Button(row, "찾기", self.pick_out_dir, "gray", height=40, radius=10)
+        find.pack(side="right", padx=(px(8), 0))
+        self._lock_buttons.append(find)
         self._field(row, self.out_dir, placeholder="원본과 같은 폴더").pack(side="left", fill="x", expand=True)
         label(b, "'파일명_마스킹'으로 새로 저장해요. 원본은 바뀌지 않아요.", "small", MUTED, wrap=True).pack(fill="x", pady=(px(6), 0))
 
         tk.Frame(b, bg=LINE, height=1).pack(fill="x", pady=px(16))
-        Check(b, "스캔 문서는 글자 인식(OCR)으로 찾기", self.ocr, "그림으로 된 쪽을 읽어요. 쪽당 몇 초 걸려요.").pack(fill="x")
-        Check(b, "작성자 등 문서 정보 지우기", self.clear_meta).pack(fill="x", pady=(px(12), 0))
+        ocr_check = Check(b, "스캔 문서는 글자 인식(OCR)으로 찾기", self.ocr, "그림으로 된 쪽을 읽어요. 쪽당 몇 초 걸려요.")
+        ocr_check.pack(fill="x")
+        meta_check = Check(b, "작성자 등 문서 정보 지우기", self.clear_meta)
+        meta_check.pack(fill="x", pady=(px(12), 0))
+        self._lock_checks += [ocr_check, meta_check]
 
         bottom = tk.Frame(frame, bg=SHEET)
         bottom.grid(row=1, column=0, sticky="ew", padx=(0, px(16)), pady=(px(12), 0))
@@ -751,6 +773,8 @@ class App(tk.Frame):
                               font="button_big")
         self.btn_run.pack(fill="x")
         self.progress = tk.Canvas(bottom, bg=SHEET, height=px(6), highlightthickness=0, bd=0)
+        self.lock_note = label(bottom, "가리는 동안에는 설정과 파일 목록을 바꿀 수 없어요. 끝나면 다시 풀려요.", "small", MUTED,
+                               wrap=True)
         self.done_box = tk.Frame(bottom, bg=SHEET)
         self.done_box.pack(fill="x")
 
@@ -783,8 +807,10 @@ class App(tk.Frame):
     def _field(self, parent, var: tk.StringVar, placeholder: str = "") -> Card:
         card = Card(parent, fill=FIELD, radius=10, pad=(14, 10))
         entry = tk.Entry(card.body, textvariable=var, bd=0, relief="flat", bg=FIELD, fg=TEXT, font=F["body"],
+                         disabledbackground=FIELD, disabledforeground=MUTED,
                          insertbackground=TEXT, highlightthickness=0)
         entry.pack(fill="x")
+        self._lock_entries.append(entry)
         if placeholder:
             hint = tk.Label(card.body, text=placeholder, bg=FIELD, fg=MUTED, font=F["body"], anchor="w")
 
@@ -976,6 +1002,8 @@ class App(tk.Frame):
 
     def move_file(self, path: Path, index: int | None) -> None:
         """path 를 목록의 index 자리(옮기기 전 기준)로 옮긴다."""
+        if self.busy:
+            return
         if index is None or path not in self.files:
             return
         old = self.files.index(path)
@@ -1259,6 +1287,8 @@ class App(tk.Frame):
             draw()
 
         def press(e) -> None:
+            if self.busy:
+                return
             def inside(r) -> bool:
                 x0, y0, x1, y1 = to_canvas(r)
                 return x0 - 3 <= e.x <= x1 + 3 and y0 - 3 <= e.y <= y1 + 3
@@ -1339,7 +1369,30 @@ class App(tk.Frame):
                          outline=FOCUS if focused else (PRIMARY if on else LINE),
                          width=px(2) if (on or focused) else 1)
 
+    def _choose_mode(self, partial: bool) -> None:
+        if not self.busy:
+            self.partial.set(partial)
+
+    def _set_locked(self, locked: bool) -> None:
+        """마스킹하는 동안 설정과 파일 목록을 바꾸지 못하게 잠근다 (바꿔도 진행 중인 작업에는 반영되지 않으므로)."""
+        for b in self._lock_buttons:
+            b.config_button(enabled=not locked)
+        for kind, chip in self.chips.items():
+            chip.config_button(enabled=not locked)
+        for entry in self._lock_entries:
+            entry.configure(state="disabled" if locked else "normal")
+        for check in self._lock_checks:
+            check.set_enabled(not locked)
+        for card in self.mode_cards.values():
+            card.configure(cursor="arrow" if locked else "hand2")
+        if locked:
+            self.lock_note.pack(fill="x", pady=(px(8), 0), before=self.done_box)
+        else:
+            self.lock_note.pack_forget()
+
     def _set_all_kinds(self, on: bool) -> None:
+        if self.busy:
+            return
         for kind, var in self.kind_vars.items():
             var.set(on and kind not in DEFAULT_OFF)
 
@@ -1449,6 +1502,7 @@ class App(tk.Frame):
 
     def on_drop(self, event) -> None:
         if self.busy:
+            self.show_toast("가리는 동안에는 파일을 넣을 수 없어요")
             return
         self.add_paths(self.tk.splitlist(event.data))
 
@@ -1483,6 +1537,9 @@ class App(tk.Frame):
         self.refresh()
 
     def add_files(self) -> None:
+        if self.busy:
+            self.show_toast("가리는 동안에는 파일을 넣을 수 없어요")
+            return
         self._add(filedialog.askopenfilenames(
             title="파일 선택",
             filetypes=[
@@ -1496,6 +1553,9 @@ class App(tk.Frame):
         ))
 
     def add_folder(self) -> None:
+        if self.busy:
+            self.show_toast("가리는 동안에는 파일을 넣을 수 없어요")
+            return
         folder = filedialog.askdirectory(title="폴더 선택")
         if folder:
             self.add_paths([folder])
@@ -1516,7 +1576,10 @@ class App(tk.Frame):
             self.file_list.show(row)      # 목록이 길어도 고른 파일이 보이게
 
     def remove_file(self, path: Path | None) -> None:
-        if path is None or self.busy or path not in self.files:
+        if self.busy:
+            self.show_toast("가리는 동안에는 목록을 바꿀 수 없어요")
+            return
+        if path is None or path not in self.files:
             return
         i = self.files.index(path)
         self.files.remove(path)
@@ -1530,6 +1593,7 @@ class App(tk.Frame):
 
     def clear_files(self) -> None:
         if self.busy:
+            self.show_toast("가리는 동안에는 목록을 바꿀 수 없어요")
             return
         self.files.clear()
         self.info.clear()
@@ -1538,6 +1602,8 @@ class App(tk.Frame):
         self.refresh()
 
     def pick_out_dir(self) -> None:
+        if self.busy:
+            return
         folder = filedialog.askdirectory(title="저장 폴더 선택")
         if folder:
             self.out_dir.set(folder)
@@ -1694,6 +1760,8 @@ class App(tk.Frame):
         future.add_done_callback(done)
 
     def _schedule_rescan(self) -> None:
+        if self.busy:
+            return
         if self._rescan_after:
             self.after_cancel(self._rescan_after)
         self._rescan_after = self.after(700, self.rescan)
@@ -1735,6 +1803,7 @@ class App(tk.Frame):
             self.show_toast("가릴 항목을 하나 이상 골라 주세요")
             return
         self.busy = True
+        self._set_locked(True)
         self.last_outputs = []
         self._render_done()
         self.btn_run.config_button(text=f"가리는 중… 0/{len(self.files)}", enabled=False)
@@ -1825,6 +1894,7 @@ class App(tk.Frame):
                 elif kind == "done":
                     _, total, count = msg
                     self.busy = False
+                    self._set_locked(False)
                     self.progress.pack_forget()
                     self._write(f"완료: 총 {total}건 마스킹")
                     self._write("※ 자동 탐지는 완벽하지 않습니다. 배포 전 결과 파일을 직접 확인하세요.")
