@@ -112,6 +112,12 @@ if __name__ == "__main__":
 
     # exe 에서 여러 프로세스로 처리할 때 필요 (하위 프로세스면 여기서 일을 하고 끝난다)
     multiprocessing.freeze_support()
+    if "--check-update" in sys.argv:
+        # 빌드 검증용: exe 안에서 HTTPS 로 새 버전 확인이 되는지 (인증서 등)
+        from pdf_masker import updates
+
+        status, release, reason = updates.check()
+        sys.exit(0 if status in ("new", "latest") else 9)
     if "--selftest" in sys.argv:
         sys.exit(selftest())
     from pdf_masker.gui import run

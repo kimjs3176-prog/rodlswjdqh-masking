@@ -47,6 +47,14 @@ jobs:
           $p = Start-Process -FilePath dist\PDF-Masker.exe -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "selftest 실패 (exit $($p.ExitCode))" }
 
+      - name: exe 새 버전 확인 (인터넷)
+        # GitHub 사정으로 실패할 수 있어 빌드를 막지는 않고 결과만 남긴다
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\PDF-Masker.exe -ArgumentList "--check-update" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "새 버전 확인 실패 (exit $($p.ExitCode))" }
+
       - name: exe 동작 확인 (한글 경로)
         shell: pwsh
         run: |
