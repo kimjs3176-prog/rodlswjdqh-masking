@@ -328,7 +328,9 @@ class Check(tk.Frame):
         self.bind("<Return>", lambda e: self._toggle())
         self.bind("<FocusIn>", lambda e: self._focus(True))
         self.bind("<FocusOut>", lambda e: self._focus(False))
-        var.trace_add("write", lambda *_: self._draw())
+        trace = var.trace_add("write", lambda *_: self._draw())
+        # 창(예: 정보 창)이 닫혀 체크 상자가 사라지면 설정 값 감시도 끊는다
+        self.bind("<Destroy>", lambda e: e.widget is self and var.trace_remove("write", trace), add="+")
         self._draw()
 
     def _toggle(self) -> None:
@@ -563,6 +565,7 @@ class App(tk.Frame):
         self.ocr = tk.BooleanVar(value=True)
         self.out_dir = tk.StringVar()
         self.exceptions = tk.StringVar()
+        self.check_updates = tk.BooleanVar(value=False)   # 켤 때 새 버전 확인 (기본: 꺼짐, 인터넷 사용)
         self._load_settings()
 
         self.dnd = self._enable_drop()
@@ -587,6 +590,9 @@ class App(tk.Frame):
         master.bind("<Delete>", lambda e: self.remove_file(self.selected) if self.selected and not isinstance(e.widget, tk.Entry) else None)
         self.after(100, self._drain)
         self.refresh()
+        self.check_updates.trace_add("write", lambda *_: self._schedule_save())
+        if self.check_updates.get():
+            self.after(1500, lambda: self.check_for_update(quiet=True))
 
     def _style(self) -> None:
         style = ttk.Style(self.master)
@@ -641,6 +647,9 @@ class App(tk.Frame):
         folder = label(links, "폴더 넣기", "small", SIDE_MUTED, cursor="hand2")
         folder.pack(side="left", padx=(px(4), 0))
         folder.bind("<Button-1>", lambda e: self.add_folder())
+        self.update_note = label(bottom, "", "small_bold", MARK, cursor="hand2", wrap=True)
+        self.update_note.bind("<Button-1>", lambda e: self._open_release())
+        self._release = None
         about = label(links, "정보·라이선스", "small", SIDE_MUTED, cursor="hand2")
         about.pack(side="right", padx=(0, px(4)))
         about.bind("<Button-1>", lambda e: self.show_about())
@@ -1096,7 +1105,7 @@ class App(tk.Frame):
                 ("복구할 수 없게 지워요", "PDF는 글자를 덮기만 하지 않고 파일에서 삭제해요."),
                 ("원본은 그대로 둬요", "'파일명_마스킹'으로 새 파일을 만들어요."),
                 ("스캔 문서와 사진도 읽어요", "그림 속 글자를 인식(OCR)해서 찾아요."),
-                ("인터넷을 쓰지 않아요", "모든 처리는 이 컴퓨터 안에서 끝나요."),
+                ("문서를 밖으로 보내지 않아요", "모든 처리는 이 컴퓨터 안에서 끝나요. 새 버전 확인만 원할 때 인터넷을 써요."),
             ):
                 line = tk.Frame(card.body, bg=WHITE)
                 line.pack(fill="x", pady=(0, px(8)))
@@ -1634,11 +1643,54 @@ class App(tk.Frame):
             text.insert("1.0", content)
             text.configure(state="disabled")
 
+        upd = tk.Frame(frame, bg=BG)
+        upd.pack(side="bottom", fill="x", pady=(px(14), 0), before=card)   # 글 상자보다 먼저 자리를 잡는다
+        Button(upd, "새 버전 확인", lambda: self.check_for_update(quiet=False), "primary", height=36).pack(side="left")
+        self.about_version = label(upd, f"지금 버전 v{__version__}", "small", SUB)
+        self.about_version.pack(side="left", padx=(px(12), 0))
+        auto = Check(upd, "켤 때 자동으로 확인 (GitHub 에 버전 번호만 물어봐요)", self.check_updates)
+        auto.pack(side="right")
         self.about_full = Button(buttons, "라이선스 전문 보기", lambda: show(license_text()), "soft", height=40, radius=12)
         self.about_full.pack(side="left")
         Button(buttons, "닫기", win.destroy, "white", height=40, radius=12, outline=LINE).pack(side="right")
         show(NOTICE)
         self.about_window = win
+
+    # ---------------------------------------------------------------- 새 버전 확인
+
+    def check_for_update(self, quiet: bool = False) -> None:
+        """GitHub 의 최신 릴리스 번호를 확인한다 (창이 멈추지 않도록 따로 돌린다)."""
+        from . import updates
+
+        if not quiet:
+            self.show_toast("새 버전을 확인하고 있어요")
+        threading.Thread(target=lambda: self.msgs.put(("update", quiet, *updates.check())), daemon=True).start()
+
+    def _on_update_result(self, quiet: bool, status: str, release, reason: str) -> None:
+        if status == "new":
+            self._release = release
+            self.update_note.configure(text=f"새 버전 v{release.version}이 나왔어요. 눌러서 받기")
+            self.update_note.pack(fill="x", pady=(0, px(10)), before=self.btn_add)
+            if not quiet:
+                self.show_toast(f"새 버전 v{release.version}이 있어요")
+        elif status == "latest":
+            if not quiet:
+                self.show_toast(f"지금이 최신 버전이에요 (v{__version__})")
+        elif not quiet:
+            self.show_toast("새 버전을 확인하지 못했어요. 인터넷 연결을 확인해 주세요")
+            self._write(f"새 버전 확인 실패: {reason}")
+        if getattr(self, "about_version", None) is not None and self.about_version.winfo_exists():
+            text = {"new": f"지금 버전 v{__version__}, 새 버전 v{release.version if release else ''}",
+                    "latest": f"지금 버전 v{__version__}, 최신이에요",
+                    "error": f"지금 버전 v{__version__}, 확인하지 못했어요"}[status]
+            self.about_version.configure(text=text)
+
+    def _open_release(self) -> None:
+        if self._release is None:
+            return
+        import webbrowser
+
+        webbrowser.open(self._release.url)
 
     def _open(self, path: Path) -> None:
         try:
@@ -1673,7 +1725,7 @@ class App(tk.Frame):
         for name in ("keywords", "exceptions", "out_dir"):
             if isinstance(data.get(name), str):
                 getattr(self, name).set(data[name])
-        for name in ("partial", "clear_meta", "ocr"):
+        for name in ("partial", "clear_meta", "ocr", "check_updates"):
             if isinstance(data.get(name), bool):
                 getattr(self, name).set(data[name])
 
@@ -1682,6 +1734,7 @@ class App(tk.Frame):
             "kinds": {k: v.get() for k, v in self.kind_vars.items()},
             "keywords": self.keywords.get(), "exceptions": self.exceptions.get(), "out_dir": self.out_dir.get(),
             "partial": self.partial.get(), "clear_meta": self.clear_meta.get(), "ocr": self.ocr.get(),
+            "check_updates": self.check_updates.get(),
         }
 
     def _schedule_save(self) -> None:
@@ -1891,6 +1944,8 @@ class App(tk.Frame):
                     self._write(f"{Path(path).name}: 실패 — {error}")
                     self._progress_step()
                     changed = True
+                elif kind == "update":
+                    self._on_update_result(*msg[1:])
                 elif kind == "done":
                     _, total, count = msg
                     self.busy = False
