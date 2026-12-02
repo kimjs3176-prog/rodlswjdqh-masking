@@ -161,3 +161,72 @@ def test_more_kinds_negatives(text):
 def test_business_numbers_off_by_default():
     # 회사 번호는 기본으로 가리지 않고, 법인등록번호를 주민등록번호로 오인하지도 않는다
     assert kinds("220-81-62517 / 법인등록번호 110111-1234567") == []
+
+
+# ---- 생년월일: 여러 형식, 표의 옆 칸, '년·월·일' 은 남김 ----
+@pytest.mark.parametrize(
+    "text,partial",
+    [
+        ("생년월일 19900101", "생년월일 1990****"),
+        ("생년월일(만 나이): 1990.01.01 (35세)", "생년월일(만 나이): 1990.**.** (35세)"),
+        ("생 년 월 일: 1990.01.01", "생 년 월 일: 1990.**.**"),
+        ("생년 월일 1990.01.01", "생년 월일 1990.**.**"),
+        ("생일: 1월 1일", "생일: *월 *일"),
+        ("생년월일/성별 1990.01.01/남", "생년월일/성별 1990.**.**/남"),
+        ("생년월일 '90.01.01", "생년월일 '90.**.**"),
+        ("1990.01.01 (생년월일)", "1990.**.** (생년월일)"),
+        ("생년월일 1990년 01월 01일생", "생년월일 1990년 **월 **일생"),
+    ],
+)
+def test_birth_more_formats(text, partial):
+    matches = [m for m in find_pii(text) if m.kind == "birth"]
+    assert len(matches) == 1, text
+    assert mask_text(text, matches, partial=True) == partial
+
+
+def test_birth_full_mask_keeps_units():
+    text = "생년월일 1990년 1월 1일"
+    assert mask_text(text, find_pii(text)) == "생년월일 ****년 *월 *일"
+
+
+def test_birth_not_rrn_and_not_plain_dates():
+    assert kinds("생년월일 900101-1234567") == [("rrn", "900101-1234567")]
+    assert kinds("작성일 1990.01.01") == []
+    assert kinds("생년월일 1990.13.45") == []
+
+
+def test_birth_in_next_cell():
+    assert kinds("1990.01.01", prev="생년월일") == [("birth", "1990.01.01")]
+    assert kinds("1990.01.01", prev="생년월일(만 나이)") == [("birth", "1990.01.01")]
+    assert kinds("1990.01.01", prev="작성일") == []
+
+
+def test_birth_table_cells_in_files(tmp_path):
+    import pymupdf as fitz
+
+    from pdf_masker.masker import mask_file
+
+    # 엑셀 표
+    src = tmp_path / "명부.xlsx"
+    wb = openpyxl.Workbook()
+    wb.active.append(["성명", "홍길동", "생년월일", "1990.01.01"])
+    wb.save(src)
+    mask_file(src, tmp_path / "out.xlsx", MaskOptions(partial=True))
+    row = [c.value for c in openpyxl.load_workbook(tmp_path / "out.xlsx").active[1]]
+    assert row == ["성명", "홍*동", "생년월일", "1990.**.**"]
+
+    # PDF 표 (이름표 칸과 값 칸이 떨어진 글 덩어리)
+    pdf = tmp_path / "표.pdf"
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "생년월일", fontname="korea")
+    page.insert_text((220, 100), "1990년 1월 1일", fontname="korea")
+    page.insert_text((72, 140), "작성일", fontname="korea")
+    page.insert_text((220, 140), "2024.01.15", fontname="korea")
+    doc.save(pdf)
+    out = tmp_path / "표_out.pdf"
+    result = mask_file(pdf, out, MaskOptions(partial=True))
+    text = fitz.open(out)[0].get_text()
+    assert result.counts == {"birth": 1}
+    assert "1990" in text and "년" in text and "월" in text and "일" in text   # 년·월·일 은 남김
+    assert "2024.01.15" in text                                                 # 다른 날짜는 그대로

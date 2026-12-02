@@ -100,13 +100,36 @@ _ADDRESS = re.compile(
     r")"
 )
 
-# ---- 생년월일: '생년월일', '생일', '출생' 뒤의 날짜 ----
-_BIRTH = re.compile(
-    r"(?:생년월일|생\s?일|출생(?:일)?|Date of Birth|DOB)\s*[:：]?\s*"
-    r"(?P<all>(?P<y>(?:19|20)\d{2}|\d{2})\s?(?:[.\-/년]\s?)(?P<m>\d{1,2}\s?(?:[.\-/월]\s?)\d{1,2}\s?일?\.?)"
-    r"|(?P<y6>\d{2})(?P<m6>\d{4})(?!\d))",
-    re.IGNORECASE,
+# ---- 생년월일: '생년월일', '생일', '출생' 이름표 앞뒤나 표의 옆 칸에 있는 날짜 ----
+_BIRTH_LABEL = (
+    r"(?:생\s?년\s?월\s?일|생\s?일|출\s?생(?:\s?년\s?월\s?일|\s?일)?|Date\s?of\s?Birth|Birth\s?date|DOB)"
+    r"(?:\s*[(\[][^)\]\n]{0,12}[)\]]|\s*/\s*[가-힣A-Za-z]{1,6})?"      # '생년월일(만 나이)', '생년월일/성별'
 )
+_DATE = (
+    r"(?P<all>"
+    r"(?P<y>'?\d{2}|(?:19|20)\d{2})\s?[.\-/년]\s?(?P<md>\d{1,2}\s?[.\-/월]\s?\d{1,2}\s?일?\.?)"   # 1990.01.01, 1990년 1월 1일
+    r"|(?P<y8>(?:19|20)\d{2})(?P<md8>[01]\d[0-3]\d)"                                     # 19900101
+    r"|(?P<y6>\d{2})(?P<md6>[01]\d[0-3]\d)"                                               # 900101
+    r"|(?P<md2>\d{1,2}\s?월\s?\d{1,2}\s?일)"                                              # 1월 1일 (생일)
+    r")(?![\d])"
+)
+_BIRTH = re.compile(rf"(?<![가-힣]){_BIRTH_LABEL}\s*[:：]?\s*{_DATE}", re.IGNORECASE)
+_BIRTH_AFTER = re.compile(rf"(?<![\d]){_DATE}\s*[(\[]\s*(?:생년월일|생일|출생)\s*[)\]]")   # 1990.01.01 (생년월일)
+_BIRTH_LABEL_ONLY = re.compile(rf"^\s*{_BIRTH_LABEL}\s*[:：]?\s*$", re.IGNORECASE)
+_BIRTH_ONLY = re.compile(rf"^\s*{_DATE}\s*$")
+
+
+def _birth_part(m: re.Match) -> tuple[int, int] | None:
+    """일부만 가릴 때 가릴 부분 (월·일). 월·일이 날짜로 맞지 않으면 None."""
+    for name in ("md", "md8", "md6", "md2"):
+        if m.group(name):
+            digits = re.findall(r"\d+", m.group(name))
+            month, day = (int(digits[0]), int(digits[1])) if len(digits) >= 2 else (int(m.group(name)[:2]), int(m.group(name)[2:]))
+            if not (1 <= month <= 12 and 1 <= day <= 31):
+                return None
+            return m.start(name), m.end(name)
+    return None
+
 
 # ---- 차량번호: 12가3456, 123가4567, 서울12가3456 ----
 _CAR_HANGUL = "가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주아바사자배하허호"
@@ -166,6 +189,7 @@ class Match:
     mask_start: int
     mask_end: int
     text: str
+    keep: str = ""          # 가릴 범위 안에서도 남길 글자 (예: 생년월일의 '년·월·일')
 
     @property
     def label(self) -> str:
@@ -213,9 +237,9 @@ def find_pii(
     def overlaps(s: int, e: int) -> bool:
         return any(s < f.end and f.start < e for f in found)
 
-    def add(kind: str, s: int, e: int, ms: int, me: int) -> None:
+    def add(kind: str, s: int, e: int, ms: int, me: int, keep: str = "") -> None:
         if e > s and not overlaps(s, e):
-            found.append(Match(kind, s, e, ms, me, text[s:e]))
+            found.append(Match(kind, s, e, ms, me, text[s:e], keep))
 
     # 사용자 지정 항목이 가장 우선
     for kw in keywords:
@@ -249,9 +273,16 @@ def find_pii(
                 add(kind, m.start(), m.end(), m.start("m"), m.end())
             continue
         if kind == "birth":
-            for m in _BIRTH.finditer(text):
-                part = "m" if m.group("m") else "m6"
-                add(kind, m.start("all"), m.end("all"), m.start(part), m.end(part))
+            found_birth = [m for rx in (_BIRTH, _BIRTH_AFTER) for m in rx.finditer(text)]
+            # 표에서 '생년월일' 칸 다음 칸에 날짜만 있는 경우
+            if prev is not None and _BIRTH_LABEL_ONLY.match(prev):
+                only = _BIRTH_ONLY.match(text)
+                if only:
+                    found_birth.append(only)
+            for m in found_birth:
+                part = _birth_part(m)
+                if part:
+                    add(kind, m.start("all"), m.end("all"), *part, keep="년월일")
             continue
         if kind == "car":
             for m in _CAR.finditer(text):
@@ -301,6 +332,6 @@ def mask_text(text: str, matches: Iterable[Match], partial: bool = False, char: 
     for m in matches:
         s, e = (m.mask_start, m.mask_end) if partial else (m.start, m.end)
         for i in range(s, e):
-            if out[i] not in _KEEP:
+            if out[i] not in _KEEP and out[i] not in m.keep:
                 out[i] = char
     return "".join(out)

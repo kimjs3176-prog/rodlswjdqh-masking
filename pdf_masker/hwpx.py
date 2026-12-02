@@ -63,7 +63,7 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
             result.findings.append(Finding(section, m.kind, _preview(m.text), where))
             s, e = (m.mask_start, m.mask_end) if opts.partial else (m.start, m.end)
             for ch, start, end in chars[s:e]:
-                if start is not None and ch not in _KEEP:
+                if start is not None and ch not in _KEEP and ch not in m.keep:
                     edits.append((start, end))
         if text.strip() and "\n" not in text:
             prev[0] = text
