@@ -100,6 +100,21 @@ jobs:
           $p = Start-Process -FilePath dist\PDF-Masker.exe -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "한글 경로 selftest 실패 (exit $($p.ExitCode))" }
 
+      - name: exe 자동 업데이트 시험 (자기 자신 바꿔 넣기)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "upd"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item dist\PDF-Masker.exe "$dir\PDF-Masker.exe"
+          $p = Start-Process -FilePath "$dir\PDF-Masker.exe" -ArgumentList "--update-selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "업데이트 시험 실패 (exit $($p.ExitCode))" }
+          if (-not (Test-Path "$dir\PDF-Masker.old.exe")) { throw "이전 exe 가 .old 로 옮겨지지 않음" }
+          # 바꿔 넣은 exe 가 실행되고, 남은 이전 exe 를 정리하는지
+          $p = Start-Process -FilePath "$dir\PDF-Masker.exe" -ArgumentList "--cleanup-old" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "이전 exe 정리 실패 (exit $($p.ExitCode))" }
+          if (Test-Path "$dir\PDF-Masker.old.exe") { throw "이전 exe 가 남아 있음" }
+          Write-Host "자동 업데이트 시험 통과"
+
       - name: 체크섬 만들기
         shell: pwsh
         run: |
