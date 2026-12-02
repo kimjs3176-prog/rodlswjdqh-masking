@@ -35,8 +35,43 @@ jobs:
       - name: 라이선스 고지 파일 만들기
         run: python tools/build_notices.py pdf_masker/LICENSES.txt
 
+      - name: exe 파일 정보 만들기 (제품 이름·버전·저작권)
+        run: python tools/version_info.py file_version_info.txt
+
       - name: exe 만들기
-        run: pyinstaller --onefile --windowed --name PDF-Masker --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --add-data "pdf_masker/LICENSES.txt;pdf_masker" --collect-all tkinterdnd2 --exclude-module tkinterdnd2.__pyinstaller --exclude-module PyInstaller --exclude-module altgraph --exclude-module pefile --exclude-module ordlookup --exclude-module win32ctypes --exclude-module setuptools --exclude-module pkg_resources --exclude-module _distutils_hack --exclude-module packaging --exclude-module numpy --exclude-module psutil --exclude-module yaml --exclude-module pytest --exclude-module _pytest --exclude-module docx --exclude-module pptx --exclude-module xlsxwriter --exclude-module lxml app.py
+        run: pyinstaller --onefile --windowed --name PDF-Masker --version-file file_version_info.txt --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --add-data "pdf_masker/LICENSES.txt;pdf_masker" --collect-all tkinterdnd2 --exclude-module tkinterdnd2.__pyinstaller --exclude-module PyInstaller --exclude-module altgraph --exclude-module pefile --exclude-module ordlookup --exclude-module win32ctypes --exclude-module setuptools --exclude-module pkg_resources --exclude-module _distutils_hack --exclude-module packaging --exclude-module numpy --exclude-module psutil --exclude-module yaml --exclude-module pytest --exclude-module _pytest --exclude-module docx --exclude-module pptx --exclude-module xlsxwriter --exclude-module lxml app.py
+
+      - name: 코드 서명
+        # 저장소 Settings → Secrets 에 WINDOWS_CERT_PFX(인증서 .pfx 를 base64 로), WINDOWS_CERT_PASSWORD 를
+        # 넣으면 그때부터 모든 exe 에 서명한다. 인증서가 없을 때 PR 빌드에서는 임시 인증서로 서명 단계만
+        # 시험하고(배포하지 않음), main 빌드는 서명 없이 진행한다.
+        shell: pwsh
+        env:
+          CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match "\\x64\\" } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool 을 찾을 수 없습니다" }
+          $exe = "dist\PDF-Masker.exe"
+          if ($env:CERT_PFX) {
+            $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX))
+            & $signtool.FullName sign /f $pfx /p $env:CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d "PDF Masker" $exe
+            $code = $LASTEXITCODE
+            Remove-Item $pfx -Force
+            if ($code -ne 0) { throw "서명 실패" }
+            & $signtool.FullName verify /pa /v $exe
+            if ($LASTEXITCODE -ne 0) { throw "서명 확인 실패" }
+            Write-Host "인증서로 서명했습니다."
+          } elseif ($env:GITHUB_EVENT_NAME -eq "pull_request") {
+            $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=PDF Masker signing test" -CertStoreLocation Cert:\CurrentUser\My
+            & $signtool.FullName sign /sha1 $cert.Thumbprint /s My /fd SHA256 /d "PDF Masker" $exe
+            if ($LASTEXITCODE -ne 0) { throw "시험 서명 실패" }
+            Write-Host "인증서가 없어 임시 인증서로 서명 단계만 시험했습니다 (이 빌드는 배포하지 않음)."
+          } else {
+            Write-Host "코드 서명 인증서가 등록되지 않아 서명하지 않습니다."
+          }
 
       - name: 고지되지 않은 구성 요소가 없는지 확인
         run: python tools/check_bundle.py dist/PDF-Masker.exe
@@ -65,11 +100,19 @@ jobs:
           $p = Start-Process -FilePath dist\PDF-Masker.exe -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "한글 경로 selftest 실패 (exit $($p.ExitCode))" }
 
+      - name: 체크섬 만들기
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist\PDF-Masker.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  PDF-Masker.exe" | Out-File -Encoding ascii dist\SHA256SUMS.txt
+          Write-Host "SHA-256: $hash"
+
       - uses: actions/upload-artifact@v7
         with:
           name: PDF-Masker
           path: |
             dist/PDF-Masker.exe
+            dist/SHA256SUMS.txt
             pdf_masker/LICENSES.txt
 
       - name: 새 버전이면 릴리스 만들기
@@ -79,6 +122,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = python -c "import pdf_masker; print(pdf_masker.__version__)"
+          $hash = (Get-Content dist\SHA256SUMS.txt).Split(" ")[0]
           $tag = "v$version"
           $notes = @"
           PDF-Masker.exe 를 내려받아 더블클릭하면 실행됩니다. 파이썬 설치가 필요 없습니다.
@@ -86,14 +130,17 @@ jobs:
           이 프로그램은 GNU AGPL 3.0 이상 버전으로 배포됩니다. 이 exe 에 해당하는 전체 소스 코드는
           아래 Source code (zip / tar.gz) 와 저장소의 $tag 태그에 있습니다.
           포함된 제3자 구성 요소의 버전·저작권·라이선스 전문은 LICENSES.txt 를 보십시오.
+
+          내려받은 파일이 원본인지 확인하려면 PowerShell 에서 Get-FileHash PDF-Masker.exe 를 실행해
+          SHA256SUMS.txt 의 값과 같은지 보십시오. SHA-256: $hash
           "@
           $assets = gh release view $tag --json assets --jq ".assets[].name" 2>$null
           if ($LASTEXITCODE -ne 0) {
             Write-Host "$tag 릴리스를 새로 만듭니다."
-            gh release create $tag dist/PDF-Masker.exe pdf_masker/LICENSES.txt --target $env:GITHUB_SHA --latest --title "PDF 개인정보 마스킹 $tag" --notes $notes --generate-notes
+            gh release create $tag dist/PDF-Masker.exe dist/SHA256SUMS.txt pdf_masker/LICENSES.txt --target $env:GITHUB_SHA --latest --title "PDF 개인정보 마스킹 $tag" --notes $notes --generate-notes
           } elseif ($assets -notcontains "PDF-Masker.exe") {
             Write-Host "$tag 릴리스에 exe 가 없어 올립니다."
-            gh release upload $tag dist/PDF-Masker.exe pdf_masker/LICENSES.txt --clobber
+            gh release upload $tag dist/PDF-Masker.exe dist/SHA256SUMS.txt pdf_masker/LICENSES.txt --clobber
           } else {
             Write-Host "$tag 릴리스가 이미 있습니다. 새 릴리스를 만들려면 __version__ 을 올리세요."
           }
