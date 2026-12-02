@@ -120,18 +120,59 @@ def _page_lines(page: fitz.Page, textpage: fitz.TextPage | None = None):
             yield "".join(chars), boxes, lines
 
 
+def _left_neighbor(texts: list[str], bounds: list, i: int) -> str | None:
+    """표에서 같은 줄 왼쪽 칸의 글 ('생년월일' 칸 다음 칸의 날짜, '성명' 칸 다음 칸의 이름 찾기용)."""
+    mine = bounds[i]
+    if mine is None:
+        return None
+    best, best_gap = None, None
+    for j, other in enumerate(bounds):
+        if j == i or other is None or other.x1 > mine.x0 + 1:
+            continue
+        overlap = min(mine.y1, other.y1) - max(mine.y0, other.y0)
+        if overlap < 0.5 * min(mine.height, other.height):
+            continue
+        gap = mine.x0 - other.x1
+        if best_gap is None or gap < best_gap:
+            best, best_gap = texts[j], gap
+    return best.strip() if best else None
+
+
+def _bbox(boxes) -> fitz.Rect | None:
+    r = fitz.Rect()
+    for b in boxes:
+        if b is not None and not b.is_empty:
+            r |= b
+    return None if r.is_empty else r
+
+
 def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = None):
-    """(Match, 가릴 사각형 목록) 목록. 여러 줄에 걸친 항목은 줄마다 사각형을 만든다."""
+    """(Match, 가릴 사각형 목록) 목록. 여러 줄에 걸친 항목은 줄마다 사각형을 만든다.
+
+    남길 글자(생년월일의 '년·월·일' 등)는 가리지 않도록 그 앞뒤로 사각형을 나눈다.
+    """
     hits = []
-    for text, boxes, lines in _page_lines(page, textpage):
-        for m in detect(text, opts):
+    blocks = list(_page_lines(page, textpage))
+    texts = [b[0] for b in blocks]
+    bounds = [_bbox(b[1]) for b in blocks]
+    for i, (text, boxes, lines) in enumerate(blocks):
+        prev = _left_neighbor(texts, bounds, i) if "\n" not in text else None
+        for m in detect(text, opts, prev):
             s, e = (m.mask_start, m.mask_end) if opts.partial else (m.start, m.end)
-            by_line: dict[int, fitz.Rect] = {}
-            for box, line in zip(boxes[s:e], lines[s:e]):
-                if box is not None and not box.is_empty:
-                    by_line[line] = by_line.get(line, fitz.Rect()) | box
+            segments: list[fitz.Rect] = []
+            current, current_line = None, None
+            for ch, box, line in zip(text[s:e], boxes[s:e], lines[s:e]):
+                if box is None or box.is_empty or ch in m.keep or line != current_line:
+                    if current is not None:
+                        segments.append(current)
+                    current, current_line = None, line
+                    if box is None or box.is_empty or ch in m.keep:
+                        continue
+                current = box if current is None else current | box
+            if current is not None:
+                segments.append(current)
             rects = []
-            for rect in by_line.values():
+            for rect in segments:
                 if textpage is not None:
                     # OCR 의 글자 위치는 대략적이므로 조금 넉넉하게 가린다
                     rect += (-1, -1.5, 1, 1.5)
