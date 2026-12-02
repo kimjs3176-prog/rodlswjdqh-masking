@@ -9,7 +9,7 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
 from . import __version__
@@ -593,6 +593,11 @@ class App(tk.Frame):
         self.check_updates.trace_add("write", lambda *_: self._schedule_save())
         if self.check_updates.get():
             self.after(1500, lambda: self.check_for_update(quiet=True))
+        # 지난 업데이트에서 남은 이전 exe 정리
+        # (방금 업데이트로 켜진 경우 이전 프로세스가 아직 닫히는 중일 수 있어 한 번 더 시도)
+        for delay in (3000, 30000):
+            self.after(delay, lambda: not self._updating and
+                       threading.Thread(target=self._cleanup_old_exe, daemon=True).start())
 
     def _style(self) -> None:
         style = ttk.Style(self.master)
@@ -648,7 +653,8 @@ class App(tk.Frame):
         folder.pack(side="left", padx=(px(4), 0))
         folder.bind("<Button-1>", lambda e: self.add_folder())
         self.update_note = label(bottom, "", "small_bold", MARK, cursor="hand2", wrap=True)
-        self.update_note.bind("<Button-1>", lambda e: self._open_release())
+        self.update_note.bind("<Button-1>", lambda e: self._update_clicked())
+        self._updating = False
         self._release = None
         about = label(links, "정보·라이선스", "small", SIDE_MUTED, cursor="hand2")
         about.pack(side="right", padx=(0, px(4)))
@@ -1668,8 +1674,11 @@ class App(tk.Frame):
 
     def _on_update_result(self, quiet: bool, status: str, release, reason: str) -> None:
         if status == "new":
+            from . import updates
+
             self._release = release
-            self.update_note.configure(text=f"새 버전 v{release.version}이 나왔어요. 눌러서 받기")
+            action = "눌러서 업데이트" if (release.can_self_update and updates.current_exe()) else "눌러서 받기"
+            self.update_note.configure(text=f"새 버전 v{release.version}이 나왔어요. {action}")
             self.update_note.pack(fill="x", pady=(0, px(10)), before=self.btn_add)
             if not quiet:
                 self.show_toast(f"새 버전 v{release.version}이 있어요")
@@ -1684,6 +1693,66 @@ class App(tk.Frame):
                     "latest": f"지금 버전 v{__version__}, 최신이에요",
                     "error": f"지금 버전 v{__version__}, 확인하지 못했어요"}[status]
             self.about_version.configure(text=text)
+
+    def _cleanup_old_exe(self) -> None:
+        from . import updates
+
+        if updates.cleanup_old():
+            self.msgs.put(("upd_note", "지난 업데이트에서 남은 이전 파일을 정리했어요."))
+
+    def _update_clicked(self) -> None:
+        """새 버전 알림을 눌렀을 때: exe 로 실행 중이면 프로그램 안에서 업데이트, 아니면 릴리스 페이지."""
+        from . import updates
+
+        release, exe = self._release, updates.current_exe()
+        if release is None or self._updating:
+            return
+        if not (release.can_self_update and exe):
+            self._open_release()
+            return
+        if self.busy:
+            self.show_toast("가리는 동안에는 업데이트할 수 없어요")
+            return
+        if not messagebox.askyesno(
+                "업데이트",
+                f"v{__version__}에서 v{release.version}으로 업데이트할까요?\n\n"
+                "새 버전을 내려받아 원본과 같은지(체크섬) 확인한 뒤 프로그램을 다시 시작해요. "
+                "넣어 둔 파일 목록은 다시 넣어야 해요.", parent=self.master):
+            return
+        self._updating = True
+        self.update_note.configure(text="업데이트를 내려받는 중… 0%")
+
+        def work():
+            try:
+                path = updates.download(release, exe.parent,
+                                        progress=lambda f: self.msgs.put(("upd_progress", f)))
+                self.msgs.put(("upd_ready", path))
+            except updates.UpdateError as exc:
+                self.msgs.put(("upd_failed", str(exc)))
+            except Exception as exc:
+                self.msgs.put(("upd_failed", f"내려받지 못했어요 ({exc})"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _install_update(self, path) -> None:
+        from . import updates
+
+        save_settings(self._settings())
+        workers.shutdown()
+        try:
+            updates.install(path, updates.current_exe())
+        except updates.UpdateError as exc:
+            self._update_failed(str(exc))
+            return
+        self.master.destroy()          # 새 버전이 이미 실행됨
+
+    def _update_failed(self, message: str) -> None:
+        self._updating = False
+        self._write(f"업데이트 실패: {message}")
+        self.show_toast("업데이트하지 못했어요. 처리 기록을 확인해 주세요")
+        if self._release is not None:
+            self.update_note.configure(text=f"새 버전 v{self._release.version}을 직접 받으려면 누르세요")
+            self._release.assets = {}      # 다음에 누르면 릴리스 페이지를 연다
 
     def _open_release(self) -> None:
         if self._release is None:
@@ -1946,6 +2015,15 @@ class App(tk.Frame):
                     changed = True
                 elif kind == "update":
                     self._on_update_result(*msg[1:])
+                elif kind == "upd_progress":
+                    self.update_note.configure(text=f"업데이트를 내려받는 중… {int(msg[1] * 100)}%")
+                elif kind == "upd_ready":
+                    self.update_note.configure(text="확인 완료. 다시 시작하는 중…")
+                    self.after(200, lambda p=msg[1]: self._install_update(p))
+                elif kind == "upd_failed":
+                    self._update_failed(msg[1])
+                elif kind == "upd_note":
+                    self._write(msg[1])
                 elif kind == "done":
                     _, total, count = msg
                     self.busy = False

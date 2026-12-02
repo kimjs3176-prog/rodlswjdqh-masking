@@ -107,11 +107,56 @@ def selftest() -> int:
     return 0
 
 
+def update_selftest() -> int:
+    """빌드 검증용: 이 exe 가 자기 자신을 업데이트하는 과정을 인터넷 없이 시험한다.
+
+    1) 체크섬이 틀린 파일은 거부하고 흔적을 남기지 않는지  2) 맞는 파일은 내려받아 자기 자리에 놓고,
+    실행 중인 자신은 .old 로 옮겨지는지. (새 exe 는 실행하지 않는다)
+    """
+    import hashlib
+    import tempfile
+    from pathlib import Path
+
+    from pdf_masker import updates
+
+    exe = updates.current_exe()
+    if exe is None:
+        return 20
+    data = exe.read_bytes()
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / updates.EXE_NAME
+        src.write_bytes(data)
+        sums = Path(tmp) / updates.SUMS_NAME
+        release = updates.Release("99.0.0", "", assets={updates.EXE_NAME: src.as_uri(), updates.SUMS_NAME: sums.as_uri()})
+
+        sums.write_text(f"{'0' * 64}  {updates.EXE_NAME}\n", encoding="ascii")
+        try:
+            updates.download(release, exe.parent)
+            return 21                                   # 틀린 체크섬인데 받아들임
+        except updates.UpdateError:
+            pass
+        if any(exe.parent.glob("*.new.exe")):
+            return 22                                   # 거부한 파일이 남음
+
+        sums.write_text(f"{hashlib.sha256(data).hexdigest()}  {updates.EXE_NAME}\n", encoding="ascii")
+        new = updates.download(release, exe.parent)
+        updates.install(new, exe, launch=False)
+    if not exe.exists() or not updates.old_path(exe).exists():
+        return 23
+    return 0
+
+
 if __name__ == "__main__":
     import multiprocessing
 
     # exe 에서 여러 프로세스로 처리할 때 필요 (하위 프로세스면 여기서 일을 하고 끝난다)
     multiprocessing.freeze_support()
+    if "--update-selftest" in sys.argv:
+        sys.exit(update_selftest())
+    if "--cleanup-old" in sys.argv:
+        from pdf_masker import updates
+
+        sys.exit(0 if updates.cleanup_old() else 10)
     if "--check-update" in sys.argv:
         # 빌드 검증용: exe 안에서 HTTPS 로 새 버전 확인이 되는지 (인증서 등)
         from pdf_masker import updates
