@@ -122,13 +122,18 @@ jobs:
           "$hash  PDF-Masker.exe" | Out-File -Encoding ascii dist\SHA256SUMS.txt
           Write-Host "SHA-256: $hash"
 
-      - uses: actions/upload-artifact@v7
+      - name: 빌드 파일 올리기 (3일 보관)
+        if: github.event_name != 'pull_request'
+        # 빌드 파일(artifact)은 잠깐 받아 보는 용도 — 배포는 릴리스로 한다. GitHub Actions 저장 공간(무료 500MB)이 차지 않게
+        # PR 빌드는 올리지 않고 3일만 둔다.
+        uses: actions/upload-artifact@v7
         with:
           name: PDF-Masker
           path: |
             dist/PDF-Masker.exe
             dist/SHA256SUMS.txt
             pdf_masker/LICENSES.txt
+          retention-days: 3
 
       - name: 새 버전이면 릴리스 만들기
         if: github.ref == 'refs/heads/main'
