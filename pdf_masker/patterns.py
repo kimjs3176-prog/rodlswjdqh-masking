@@ -92,13 +92,38 @@ _SIDO = (
     r"|충청북|충청남|전라북|전라남|경상북|경상남)"
     r"(?:특별자치시|특별자치도|특별시|광역시|도|시)?"
 )
-_ADDRESS = re.compile(
-    rf"(?<![가-힣]){_SIDO}\s?(?:[가-힣]{{1,6}}[시군구]\s?){{1,2}}(?P<m>"
+_ROAD = (
     r"(?:[가-힣0-9]{1,10}[읍면동]\s?)?"
-    r"(?:[가-힣0-9.]{1,15}(?:로|길)\s?\d+(?:-\d+)?(?:\s?번길\s?\d+)?|[가-힣0-9]{1,10}[동리가]\s?\d+(?:-\d+)?(?:\s?번지)?)"
-    r"(?:\s?,?\s?\(?[가-힣0-9]*\)?\s?\d+동)?(?:\s?\d+호)?"
-    r")"
+    r"(?:[가-힣A-Za-z0-9.·]{1,15}(?:로|길)(?:\s?\d+(?:번)?길)?\s?(?:지하\s?)?\d+(?:-\d+)?"    # 테헤란로 152, 마곡중앙8로 7길 22, 중앙로 1275번길 38-10
+    r"|[가-힣0-9]{1,10}[동리가]\s?(?:산\s?)?\d+(?:-\d+)?(?:\s?번지)?)"                        # 역삼동 737-1번지, 양근리 산 12
+    r"(?!\d)"
 )
+# 번지 뒤의 상세주소: 건물명, 동·호·층, 괄호 안의 동 이름 (최대 4 덩어리)
+_BUILDING = (
+    r"아파트|빌딩|타워|빌라|맨션|오피스텔|센터|하이츠|캐슬|팰리스|자이|힐스테이트|푸르지오|래미안|e편한세상"
+    r"|프라자|플라자|상가|타운|마을|단지|주택|연립|대학교|학교|병원|회관|관"
+)
+_UNIT = r"(?:지하\s?)?[A-Za-z0-9가-힣]{0,10}\d+\s?(?:동|호실|호|층)(?!\d)"      # 101동, 1203호, 3층, B1층
+_DETAIL_PART = (
+    r"(?:\([^()\n]{1,20}\)"
+    rf"|{_UNIT}"
+    rf"|[가-힣A-Za-z0-9]{{1,15}}(?:{_BUILDING})\d*(?![가-힣0-9])"
+    r"|[A-Za-z]\s?동(?![가-힣0-9])"
+    rf"|(?:[가-힣A-Za-z0-9]{{1,15}}\s){{1,3}}{_UNIT})"      # 한양대 공학관 B동 201호
+)
+_DETAIL = rf"(?:\s?,?\s?{_DETAIL_PART}){{0,4}}"
+_ADDRESS = re.compile(
+    rf"(?<![가-힣]){_SIDO}\s?(?:[가-힣]{{1,6}}[시군구]\s?){{1,2}}(?P<m>{_ROAD}{_DETAIL})"
+)
+# '주소' 이름표 뒤에는 시·도가 없어도 주소로 본다 (주소: 강남구 테헤란로 152)
+_ADDRESS_LABEL = (
+    r"(?:주\s?소|도로명\s?주소|지번\s?주소|현\s?주소|자택\s?주소|거주지|주거지|실거주지|본\s?적|등록기준지|Address)"
+    r"(?:\s*[(\[][^)\]\n]{0,12}[)\]])?"
+)
+_ADDR_BODY = rf"(?:{_SIDO}\s?)?(?:[가-힣]{{1,6}}[시군구]\s?){{0,2}}(?P<m>{_ROAD}{_DETAIL})"
+_ADDRESS_LABELED = re.compile(rf"(?<![가-힣]){_ADDRESS_LABEL}\s*[:：]?\s*(?P<a>{_ADDR_BODY})", re.IGNORECASE)
+_ADDRESS_LABEL_ONLY = re.compile(rf"^\s*{_ADDRESS_LABEL}\s*[:：]?\s*$", re.IGNORECASE)
+_ADDRESS_ONLY = re.compile(rf"^\s*(?P<a>{_ADDR_BODY})")
 
 # ---- 생년월일: '생년월일', '생일', '출생' 이름표 앞뒤나 표의 옆 칸에 있는 날짜 ----
 _BIRTH_LABEL = (
@@ -271,6 +296,13 @@ def find_pii(
         if kind == "address":
             for m in _ADDRESS.finditer(text):
                 add(kind, m.start(), m.end(), m.start("m"), m.end())
+            for m in _ADDRESS_LABELED.finditer(text):
+                add(kind, m.start("a"), m.end("a"), m.start("m"), m.end("a"))
+            # 표에서 '주소' 칸 다음 칸에 시·도 없이 적힌 주소
+            if prev is not None and _ADDRESS_LABEL_ONLY.match(prev):
+                m = _ADDRESS_ONLY.match(text)
+                if m:
+                    add(kind, m.start("a"), m.end("a"), m.start("m"), m.end("a"))
             continue
         if kind == "birth":
             found_birth = [m for rx in (_BIRTH, _BIRTH_AFTER) for m in rx.finditer(text)]
