@@ -42,15 +42,28 @@ MANUAL_LABEL = "직접 지정한 영역"
 def kind_label(kind: str) -> str:
     return KINDS.get(kind) or {CUSTOM_KIND: CUSTOM_LABEL, MANUAL_KIND: MANUAL_LABEL}.get(kind, kind)
 
+_PHY = r"[-‐‑–—−ㅡ]"   # 전화번호 구분 기호 (한글 'ㅡ' 포함)
+# 국가번호(+82, (+82), +82(0)) 또는 0
+_CC = rf"(?:(?:\+\s?|\(\+?)82\)?\s?{_PHY}?\s?(?:\(0\)\s?)?|\(?0)"
+# 지역번호: 02, 031~064, 070, 050·0505 (안심번호)
+_AREA = r"(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70|50[2-8]?)"
+# '전화', '연락처' 이름표 뒤의 지역번호 없는 번호 (1588 같은 대표번호는 제외)
+_PHONE_LABELED = re.compile(
+    r"(?:전화|연락처|휴대폰|핸드폰|휴대전화|자택|직통|팩스|Tel|Phone|H\.?P|Fax|☎|📞)\s*(?:번호)?\s*[.:：)]?\s*"
+    rf"(?<!\d)(?!1[5-9]\d\d)(?P<m>\d{{3,4}})\s?{_PHY}\s?\d{{4}}(?![\d\-])",
+    re.IGNORECASE,
+)
+
 _PATTERNS: dict[str, re.Pattern[str]] = {
     "rrn": re.compile(
         rf"(?<!\d)(?<!\d{HY})(?P<a>\d{{6}})\s?{HY}?\s?(?P<m>[1-8]\d{{6}})(?!\d)(?!{HY}\d)"
     ),
     "mobile": re.compile(
-        rf"(?<!\d)01[016789][\s.]?{HY}?[\s.]?(?P<m>\d{{3,4}})[\s.]?{HY}?[\s.]?\d{{4}}(?!\d)"
+        rf"(?<![\d+]){_CC}1[016789](?:\)\s?|[\s.]?{_PHY}?[\s.]?)(?P<m>\d{{3,4}})[\s.]?{_PHY}?[\s.]?\d{{4}}(?!\d)"
     ),
     "phone": re.compile(
-        rf"(?<!\d)\(?0(?:2|[3-6]\d|70)\)?\s?(?:{HY}|\.|\s)\s?(?P<m>\d{{3,4}})\s?(?:{HY}|\.)\s?\d{{4}}(?!\d)"
+        rf"(?<![\d+]){_CC}{_AREA}\)?\s?(?:{_PHY}|\.|\s)?\s?(?P<m>\d{{3,4}})\s?(?:{_PHY}|\.|\s)\s?\d{{4}}(?!\d)"
+        rf"|(?<![\d+.\-])0{_AREA}(?P<m2>\d{{3,4}})\d{{4}}(?![\d.\-])"          # 붙여 쓴 번호: 0212345678
     ),
     "email": re.compile(
         r"(?P<m>[A-Za-z0-9._%+\-]+)\s?@\s?[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}"
@@ -194,7 +207,7 @@ _NOT_PII = [
     # "출원번호 ..." 처럼 이름표가 붙은 번호는 형식과 관계없이 제외
     re.compile(
         r"(?:출원\s?번호|공개\s?번호|공고\s?번호|특허\s?번호|특허\s?등록\s?번호|등록\s?특허"
-        r"|실용신안\s?등록|디자인\s?등록|상표\s?등록|국제\s?출원|우선권\s?주장|법인\s?(?:등록)?\s?번호"
+        r"|과제\s?(?:고유\s?)?번호|문서\s?번호|접수\s?번호|주문\s?번호|계약\s?번호|관리\s?번호|실용신안\s?등록|디자인\s?등록|상표\s?등록|국제\s?출원|우선권\s?주장|법인\s?(?:등록)?\s?번호"
         r"|(?:Application|Patent|Publication|Registration)\s?(?:No|Number))"
         rf"[\s.:：()\[\]제第호번]{{0,6}}(?:PCT/)?[A-Z]{{0,3}}\d+(?:\s?(?:{HY}|/)\s?\d+)*",
         re.IGNORECASE,
@@ -345,7 +358,12 @@ def find_pii(
             # 특허 출원번호 등은 주민등록번호·계좌번호와 모양이 비슷해도 가리지 않는다
             if kind != "email" and any(m.start() < e and s < m.end() for s, e in excluded):
                 continue
-            add(kind, m.start(), m.end(), m.start("m"), m.end("m"))
+            g = "m" if m.group("m") is not None or "m2" not in m.re.groupindex else "m2"
+            add(kind, m.start(), m.end(), m.start(g), m.end(g))
+        if kind == "phone":
+            for m in _PHONE_LABELED.finditer(text):
+                if not any(m.start("m") < e and s < m.end() for s, e in excluded):
+                    add(kind, m.start("m"), m.end(), m.start("m"), m.end("m"))
 
     # 예외 목록: 기관 대표번호처럼 가리지 않을 값
     skip = [_normalize(e) for e in exceptions if e and e.strip()]
