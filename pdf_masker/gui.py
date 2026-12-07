@@ -868,6 +868,8 @@ class App(tk.Frame):
             return "개인정보를 찾는 중…", MUTED
         if state == "queued":
             return "검사 대기", MUTED
+        if state == "awaiting_review":
+            return "검사 시작 대기", MUTED
         if state == "idle":
             return "가릴 항목을 골라 주세요", MUTED
         if state == "error":
@@ -1129,6 +1131,14 @@ class App(tk.Frame):
         if info.get("mask") is not None or info.get("mask_error"):
             self._mask_card(box, path, info)
 
+        if state == "awaiting_review":
+            card = Card(box, pad=(26, 24))
+            card.pack(fill="x", **pad)
+            label(card.body, "파일을 추가했어요. 아직 검사하지 않았어요.", "h2").pack(fill="x")
+            label(card.body, "파일을 확인한 뒤 검사를 시작하세요. 원본은 바뀌지 않아요.", "body", SUB, wrap=True).pack(fill="x", pady=(px(6), 0))
+            Button(card.body, "개인정보 검사", lambda: self.start(dry=True), "primary", height=40, radius=10).pack(
+                anchor="w", pady=(px(12), 0))
+            return
         if state in ("queued", "scanning") or (res is None and state not in ("error", "idle")):
             card = Card(box, pad=(26, 24))
             card.pack(fill="x", pady=(0, px(12)), **pad)
@@ -1536,7 +1546,7 @@ class App(tk.Frame):
             self._write(f"{added}개 추가, 지원하지 않는 형식 {skipped}개는 제외했습니다 (PDF·엑셀·한글 hwpx·워드·파워포인트만 가능. 옛 형식 .hwp/.doc/.ppt 는 새 형식으로 다시 저장하세요).")
             self.show_toast(f"지원하지 않는 파일 {skipped}개는 뺐어요")
 
-    def _add(self, paths) -> None:
+    def _add(self, paths, *, scan=True) -> None:
         new = []
         for p in map(Path, paths):
             if is_supported(p) and p not in self.files:
@@ -1544,9 +1554,13 @@ class App(tk.Frame):
                 new.append(p)
         if not new:
             return
-        opts = self.options()
-        for p in new:
-            self._queue_scan(p, opts)
+        if scan:
+            opts = self.options()
+            for p in new:
+                self._queue_scan(p, opts)
+        else:
+            for p in new:
+                self.info[p] = {"state": "awaiting_review"}
         if self.selected is None:
             self.selected = new[0]
         self.refresh()
@@ -1888,12 +1902,13 @@ class App(tk.Frame):
             self.after_cancel(self._rescan_after)
         self._rescan_after = self.after(700, self.rescan)
 
-    def rescan(self) -> None:
+    def rescan(self, *, include_pending=False) -> None:
         self._rescan_after = None
         self.scan_gen += 1
         opts = self.options()
         for path in self.files:
-            if self.info.get(path, {}).get("state") in ("masking",):
+            state = self.info.get(path, {}).get("state")
+            if state == "masking" or (state == "awaiting_review" and not include_pending):
                 continue
             self._queue_scan(path, opts)
         self.refresh()
@@ -1913,7 +1928,7 @@ class App(tk.Frame):
 
     def start(self, dry: bool = False) -> None:
         if dry:
-            self.rescan()
+            self.rescan(include_pending=True)
             return
         if self.busy:
             return
@@ -2075,9 +2090,13 @@ def make_root() -> tk.Tk:
         return tk.Tk()
 
 
-def run() -> None:
+def run(open_paths=None, *, open_error=False) -> None:
     root = make_root()
-    App(root)
+    app = App(root)
+    if open_paths:
+        app._add(open_paths, scan=False)
+    elif open_error:
+        root.after_idle(lambda: app.show_toast("선택한 파일을 가져오지 못했어요. 파일 추가로 다시 선택하세요."))
     root.mainloop()
     workers.shutdown()
 
