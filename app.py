@@ -100,7 +100,27 @@ def selftest() -> int:
 
     root = make_root()
     root.withdraw()
-    ok = App(root).dnd
+    ui = App(root)
+    ok = ui.dnd
+    # 통합 앱이 넘긴 합성 PDF는 목록에만 올라가고 사용자가 누를 때까지 검사하지 않는다.
+    import json
+    import uuid
+
+    from pdf_masker.open_request import take_paths
+
+    with tempfile.TemporaryDirectory() as folder:
+        sample = Path(folder) / "가상 문서.pdf"
+        sample.touch()
+        request = Path(tempfile.gettempdir()) / f"mask-open-{uuid.uuid4().hex}.json"
+        request.write_text(json.dumps({"version": 1, "files": [str(sample)]}), encoding="utf-8")
+        ui._add(take_paths(str(request)), scan=False)
+        if request.exists() or ui.files != [sample] or ui.info[sample]["state"] != "awaiting_review":
+            root.destroy()
+            return 24
+        ui.rescan()
+        if ui.info[sample]["state"] != "awaiting_review" or not ui.scan_jobs.empty():
+            root.destroy()
+            return 25
     root.destroy()
     if not ok:
         return 4
@@ -167,4 +187,13 @@ if __name__ == "__main__":
         sys.exit(selftest())
     from pdf_masker.gui import run
 
-    run()
+    if len(sys.argv) == 3 and sys.argv[1] == "--open-request":
+        from pdf_masker.open_request import take_paths
+
+        try:
+            paths = take_paths(sys.argv[2])
+        except (OSError, ValueError):
+            paths = []
+        run(paths, open_error=not paths)
+    else:
+        run()
