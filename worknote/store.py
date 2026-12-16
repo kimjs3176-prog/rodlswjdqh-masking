@@ -1,0 +1,292 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""자료 저장 (SQLite 파일 하나).
+
+이 컴퓨터의 사용자 폴더에만 저장한다 (Windows: %APPDATA%\\WorkNote\\worknote.db).
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import os
+import re
+import sqlite3
+import sys
+from datetime import datetime
+from pathlib import Path
+
+SCHEMA: dict[str, tuple[str, ...]] = {
+    "notes": ("title", "body", "pinned", "color"),
+    "contacts": ("name", "org", "dept", "position", "mobile", "phone", "email", "memo", "favorite"),
+    "meetings": ("title", "date", "place", "attendees", "agenda", "content", "decisions"),
+    "actions": ("meeting_id", "task", "owner", "due", "done"),
+    "stickies": ("body", "color"),
+}
+INT_COLUMNS = {"pinned", "favorite", "meeting_id", "done"}
+ORDER = {
+    "notes": "pinned DESC, updated DESC, id DESC",
+    "contacts": "favorite DESC, name, id",
+    "meetings": "date DESC, id DESC",
+    "actions": "id",
+    "stickies": "id",
+}
+
+# 연락처 CSV 의 열 이름. 가져올 때는 흔히 쓰는 다른 이름도 알아본다.
+CONTACT_CSV = [
+    ("name", "이름", ("성명", "성함", "name")),
+    ("org", "소속", ("회사", "기관", "회사명", "기관명", "company")),
+    ("dept", "부서", ("부서명", "팀", "department")),
+    ("position", "직위", ("직급", "직책", "title")),
+    ("mobile", "휴대전화", ("휴대폰", "핸드폰", "휴대전화번호", "mobile")),
+    ("phone", "사무실 전화", ("전화", "전화번호", "사무실", "사무실전화", "내선", "phone")),
+    ("email", "이메일", ("메일", "전자우편", "e-mail", "email")),
+    ("memo", "메모", ("비고", "참고", "note")),
+]
+
+_CHOSUNG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+
+
+def data_dir() -> Path:
+    """자료 폴더. 시험할 때는 WORKNOTE_HOME 으로 바꿀 수 있다."""
+    if os.environ.get("WORKNOTE_HOME"):
+        return Path(os.environ["WORKNOTE_HOME"])
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", Path.home())) / "WorkNote"
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "worknote"
+
+
+def now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def chosung(text: str) -> str:
+    """한글 글자를 첫소리로 바꾼다 (홍길동 → ㅎㄱㄷ). 다른 글자는 그대로."""
+    out = []
+    for ch in text:
+        code = ord(ch) - 0xAC00
+        out.append(_CHOSUNG[code // 588] if 0 <= code < 11172 else ch)
+    return "".join(out)
+
+
+def format_phone(text: str) -> str:
+    """숫자만 적은 전화번호에 줄표를 넣는다. 모르는 모양은 그대로 둔다."""
+    raw = text.strip()
+    if not re.fullmatch(r"[\d\s\-.()]+", raw):
+        return raw
+    d = re.sub(r"\D", "", raw)
+    if d.startswith("050"):
+        return raw
+    if d.startswith("02") and len(d) in (9, 10):
+        return f"02-{d[2:-4]}-{d[-4:]}"
+    if d.startswith("0") and len(d) in (10, 11):
+        return f"{d[:3]}-{d[3:-4]}-{d[-4:]}"
+    if d.startswith("1") and len(d) == 8:
+        return f"{d[:4]}-{d[4:]}"
+    return raw
+
+
+def matches(row: dict, query: str) -> bool:
+    """찾을 말(띄어 쓴 낱말 모두)이 이 줄에 들어 있는지. 첫소리(ㅎㄱㄷ)와 줄표 없는 전화번호로도 찾는다."""
+    words = query.casefold().split()
+    if not words:
+        return True
+    text = " ".join(str(v) for k, v in row.items() if isinstance(v, str) and k not in ("created", "updated")).casefold()
+    initials = digits = None
+    for word in words:
+        if word in text:
+            continue
+        if all(ch in _CHOSUNG for ch in word):
+            initials = initials if initials is not None else chosung(text)
+            if word in initials:
+                continue
+        number = re.sub(r"[\s\-]", "", word)
+        if number.isdigit() and len(number) >= 3:
+            digits = digits if digits is not None else re.sub(r"[\s\-.()]", "", text)
+            if number in digits:
+                continue
+        return False
+    return True
+
+
+class Store:
+    def __init__(self, path: str | Path | None = None):
+        if path is None:
+            folder = data_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / "worknote.db"
+        self.path = Path(path) if str(path) != ":memory:" else None
+        # 화면(웹 서버)의 여러 스레드가 함께 쓴다. 한 번에 하나씩만 쓰도록 부르는 쪽(server.Api)이 잠근다.
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        with self.db:
+            for table, cols in SCHEMA.items():
+                defs = ", ".join(
+                    f"{c} INTEGER NOT NULL DEFAULT 0" if c in INT_COLUMNS else f"{c} TEXT NOT NULL DEFAULT ''" for c in cols
+                )
+                self.db.execute(
+                    f"CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY AUTOINCREMENT, {defs}, "
+                    "created TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL DEFAULT '')"
+                )
+            self.db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+
+    def close(self) -> None:
+        self.db.close()
+
+    # ------------------------------------------------------------ 기본 동작
+
+    @staticmethod
+    def _check(table: str, values: dict) -> None:
+        unknown = set(values) - set(SCHEMA[table])
+        if unknown:
+            raise KeyError(f"{table}: {sorted(unknown)}")
+
+    def add(self, table: str, **values) -> int:
+        self._check(table, values)
+        stamp = now()
+        cols = [*values, "created", "updated"]
+        with self.db:
+            cur = self.db.execute(
+                f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                [*values.values(), stamp, stamp],
+            )
+        return cur.lastrowid
+
+    def update(self, table: str, row_id: int, **values) -> None:
+        self._check(table, values)
+        sets = ", ".join(f"{c} = ?" for c in [*values, "updated"])
+        with self.db:
+            self.db.execute(f"UPDATE {table} SET {sets} WHERE id = ?", [*values.values(), now(), row_id])
+
+    def delete(self, table: str, row_id: int) -> None:
+        self._check(table, {})
+        with self.db:
+            if table == "meetings":
+                self.db.execute("DELETE FROM actions WHERE meeting_id = ?", [row_id])
+            self.db.execute(f"DELETE FROM {table} WHERE id = ?", [row_id])
+
+    def get(self, table: str, row_id: int) -> dict | None:
+        self._check(table, {})
+        row = self.db.execute(f"SELECT * FROM {table} WHERE id = ?", [row_id]).fetchone()
+        return dict(row) if row else None
+
+    def all(self, table: str, query: str = "") -> list[dict]:
+        self._check(table, {})
+        rows = [dict(r) for r in self.db.execute(f"SELECT * FROM {table} ORDER BY {ORDER[table]}")]
+        return [r for r in rows if matches(r, query)] if query.strip() else rows
+
+    def purge_empty(self) -> None:
+        """'새로 만들기'만 누르고 아무것도 적지 않은 빈 항목을 지운다."""
+        with self.db:
+            self.db.execute("DELETE FROM notes WHERE trim(title) = '' AND trim(body) = ''")
+            self.db.execute(
+                "DELETE FROM contacts WHERE trim(name || org || dept || position || mobile || phone || email || memo) = ''"
+            )
+            self.db.execute(
+                "DELETE FROM meetings WHERE trim(title || place || attendees || agenda || content || decisions) = '' "
+                "AND id NOT IN (SELECT meeting_id FROM actions)"
+            )
+            self.db.execute("DELETE FROM stickies WHERE trim(body) = ''")
+
+    # ------------------------------------------------------------ 설정
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        row = self.db.execute("SELECT value FROM settings WHERE key = ?", [key]).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", [key, value])
+
+    # ------------------------------------------------------------ 회의록
+
+    def actions(self, meeting_id: int) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM actions WHERE meeting_id = ? ORDER BY id", [meeting_id])
+        return [dict(r) for r in rows]
+
+    def open_action_count(self, meeting_id: int) -> int:
+        return self.db.execute(
+            "SELECT count(*) FROM actions WHERE meeting_id = ? AND done = 0", [meeting_id]
+        ).fetchone()[0]
+
+    def meeting_text(self, meeting_id: int) -> str:
+        """회의록을 메일·메신저에 붙여 넣기 좋은 글로 만든다."""
+        m = self.get("meetings", meeting_id)
+        if m is None:
+            return ""
+        lines = [f"[회의록] {m['title'] or '(제목 없음)'}", ""]
+        for label, key in (("일시", "date"), ("장소", "place"), ("참석자", "attendees")):
+            if m[key].strip():
+                lines.append(f"■ {label}: {m[key].strip()}")
+        for label, key in (("안건", "agenda"), ("회의 내용", "content"), ("결정 사항", "decisions")):
+            if m[key].strip():
+                lines += ["", f"■ {label}", m[key].strip()]
+        todo = self.actions(meeting_id)
+        if todo:
+            lines += ["", "■ 할 일"]
+            for a in todo:
+                extra = ", ".join(x for x in (a["owner"], f"{a['due']}까지" if a["due"] else "") if x)
+                lines.append(f"  {'[완료]' if a['done'] else '[ ]'} {a['task']}" + (f" ({extra})" if extra else ""))
+        return "\n".join(lines) + "\n"
+
+    # ------------------------------------------------------------ 연락처 CSV
+
+    def contacts_csv(self) -> bytes:
+        """연락처 전체를 CSV 로. utf-8-sig 라서 엑셀에서 바로 열어도 한글이 깨지지 않는다."""
+        out = io.StringIO(newline="")
+        writer = csv.writer(out)
+        writer.writerow([label for _, label, _ in CONTACT_CSV])
+        for r in self.all("contacts"):
+            writer.writerow([r[key] for key, _, _ in CONTACT_CSV])
+        return out.getvalue().encode("utf-8-sig")
+
+    def export_contacts(self, path: str | Path) -> int:
+        Path(path).write_bytes(self.contacts_csv())
+        return len(self.all("contacts"))
+
+    def import_contacts(self, source: str | Path | bytes) -> tuple[int, int]:
+        """CSV 파일(경로나 내용)에서 연락처를 가져온다. (새로 넣은 수, 이미 있어 건너뛴 수)를 돌려준다."""
+        data = source if isinstance(source, bytes) else Path(source).read_bytes()
+        for encoding in ("utf-8-sig", "cp949", "utf-16"):
+            try:
+                text = data.decode(encoding)
+                break
+            except UnicodeError:
+                continue
+        else:
+            raise ValueError("파일의 글자를 읽을 수 없습니다. CSV(UTF-8) 형식으로 저장해 주세요.")
+        rows = [r for r in csv.reader(io.StringIO(text, newline="")) if r]
+        if not rows:
+            return 0, 0
+        names = {}
+        for key, label, others in CONTACT_CSV:
+            for alias in (label, *others):
+                names[alias.replace(" ", "").casefold()] = key
+        header = [names.get(h.replace(" ", "").casefold()) for h in rows[0]]
+        if "name" not in header:
+            raise ValueError("첫 줄에 '이름' 열이 있어야 합니다. (이름, 소속, 부서, 직위, 휴대전화, 사무실 전화, 이메일, 메모)")
+        seen = {(r["name"], r["mobile"], r["email"]) for r in self.all("contacts")}
+        added = skipped = 0
+        for row in rows[1:]:
+            values = {key: cell.strip() for key, cell in zip(header, row) if key}
+            if not values.get("name"):
+                continue
+            for key in ("mobile", "phone"):
+                if values.get(key):
+                    values[key] = format_phone(values[key])
+            ident = (values["name"], values.get("mobile", ""), values.get("email", ""))
+            if ident in seen:
+                skipped += 1
+                continue
+            seen.add(ident)
+            self.add("contacts", **values)
+            added += 1
+        return added, skipped
+
+    # ------------------------------------------------------------ 백업
+
+    def backup(self, dest: str | Path) -> None:
+        target = sqlite3.connect(str(dest))
+        try:
+            self.db.backup(target)
+        finally:
+            target.close()

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="__TOKEN__">
+<meta name="color-scheme" content="light dark">
+<title>업무수첩</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app" class="app">
+  <aside class="rail">
+    <a class="brand" href="#/home">업무수첩</a>
+    <button class="search-open" id="palette-open" type="button"><span>검색</span><kbd>Ctrl K</kbd></button>
+    <nav id="nav" aria-label="기능"></nav>
+    <div class="rail-foot">
+      <button type="button" id="theme" class="quiet"></button>
+      <a class="quiet" id="backup" download>자료 백업</a>
+      <p class="fine" id="about"></p>
+    </div>
+  </aside>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div id="layer"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

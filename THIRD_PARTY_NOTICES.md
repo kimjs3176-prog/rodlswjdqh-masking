@@ -56,3 +56,11 @@ PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브�
 | 자료 | 용도 | 저작권자 | 라이선스 | 출처 |
 |---|---|---|---|---|
 | frontend-design 스킬 (`.claude/skills/frontend-design/`) | Claude Code 로 화면을 고칠 때 따르는 디자인 지침 | Anthropic, PBC | Apache-2.0 (`.claude/skills/frontend-design/LICENSE.txt`) | https://github.com/anthropics/skills (커밋 e4bb5d9) |
+
+## 업무수첩 (`WorkNote.exe`)
+
+업무수첩에는 위 표의 Python·PyInstaller 부트로더와 PyMuPDF / MuPDF(파일 찾기에서 PDF 글자를 읽는 데 사용, AGPL-3.0, 아래 「MuPDF 내부 구성 요소」 포함) 외에 아래 구성 요소가 포함되어 있습니다. 한글(.hwp) 읽기는 직접 만든 코드(`worknote/hwp.py`)로 합니다.
+
+| 구성 요소 | 용도 | 저작권자 | 라이선스 | 전문 | 소스 |
+|---|---|---|---|---|---|
+| Pretendard 1.3.9 | 화면 글꼴 (`worknote/web/fonts`) | Kil Hyung-jin | SIL Open Font License 1.1 | [worknote/web/fonts/OFL.txt](worknote/web/fonts/OFL.txt) | https://github.com/orioncactus/pretendard |
