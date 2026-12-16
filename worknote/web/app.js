@@ -1,0 +1,710 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// 업무수첩 화면. 자료는 켤 때 한 번 모두 받아 와 화면에서 바로 찾고, 고칠 때마다 조금 뒤 자동으로 저장한다.
+'use strict';
+
+const TOKEN = document.querySelector('meta[name=token]').content;
+const $ = (sel, root = document) => root.querySelector(sel);
+const main = $('#main');
+let S = null;                                   // 받아 온 자료 전체
+const V = {                                     // 화면마다 기억할 것 (찾을 말, 고른 태그 등)
+  notes: { q: '', tag: '' }, contacts: { q: '' }, meetings: { q: '' }, capture: 'notes',
+  files: { text: '', type: '모든 파일', period: '', content: false, recursive: true, sort: '', hits: [], status: '', running: false, job: null },
+};
+
+const ICONS = {
+  home: '<path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/>',
+  notes: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M9 12h7M9 16h5"/>',
+  contacts: '<circle cx="12" cy="9" r="3.5"/><path d="M5 20c.8-3.5 3.6-5 7-5s6.2 1.500 7 5"/>',
+  meetings: '<rect x="4" y="5.500" width="16" height="14.500" rx="1.500"/><path d="M8 3.500v4M16 3.500v4M4 10.500h16"/>',
+  stickies: '<path d="M5 5h14v9l-5 5H5z"/><path d="M19 14h-5v5"/>',
+  files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
+};
+const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['files', '파일 찾기']];
+const COLORS = ['yellow', 'pink', 'green', 'blue', 'lilac'];
+const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', lilac: '보라' };
+const TEMPLATES = [
+  { name: '빈 회의록', hint: '처음부터 적기', values: {} },
+  { name: '주간 회의', hint: '지난주 · 이번 주 · 이슈', values: { title: '주간 회의', agenda: '1. 지난주 한 일\n2. 이번 주 할 일\n3. 이슈·건의' } },
+  { name: '거래처 미팅', hint: '요청 사항과 후속 조치', values: { title: '거래처 미팅', agenda: '1. 현황 공유\n2. 요청·협의 사항\n3. 일정', content: '■ 상대측 요청\n\n■ 우리측 답변\n' } },
+  { name: '1:1 면담', hint: '근황 · 어려운 점 · 지원', values: { title: '1:1 면담', agenda: '1. 근황\n2. 어려운 점\n3. 필요한 지원' } },
+];
+
+// ====================================================================== 도구
+
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = v;
+    else if (k === 'html') el.innerHTML = v;                 // 이 파일에 적어 둔 아이콘에만 쓴다
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+const icon = (name) => h('span', { html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`, style: 'display:contents' });
+
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const nowStamp = () => { const d = new Date(); return `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const DAYS = '일월화수목금토';
+function when(stamp) {                           // 오늘이면 시각, 올해면 'M월 D일', 아니면 연도까지
+  if (!stamp) return '';
+  const today = ymd(new Date());
+  if (stamp.slice(0, 10) === today) return stamp.slice(11, 16) || '오늘';
+  const [y, m, d] = stamp.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return stamp;
+  return y === new Date().getFullYear() ? `${m}월 ${d}일` : `${y}. ${m}. ${d}.`;
+}
+function dayLabel(stamp) {
+  const [y, m, d] = stamp.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return stamp || '날짜 없음';
+  return `${m}월 ${d}일 (${DAYS[new Date(y, m - 1, d).getDay()]})`;
+}
+const firstLine = (text, empty = '') => (text.split('\n').find((l) => l.trim()) || empty).trim();
+const noteTitle = (n) => n.title.trim() || firstLine(n.body, '제목 없는 메모');
+const tagsOf = (n) => [...new Set((`${n.title}\n${n.body}`.match(/#[0-9A-Za-z가-힣_]+/g) || []).map((t) => t.slice(1)))];
+
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+const chosung = (text) => [...text].map((ch) => { const c = ch.charCodeAt(0) - 0xAC00; return c >= 0 && c < 11172 ? CHO[Math.floor(c / 588)] : ch; }).join('');
+function matches(text, query) {                  // 띄어 쓴 낱말이 모두 들어 있는지. 첫소리(ㅎㄱㄷ)·줄표 없는 전화번호로도 찾는다
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const low = text.toLowerCase();
+  let initials = null, digits = null;
+  return words.every((w) => {
+    if (low.includes(w)) return true;
+    if ([...w].every((ch) => CHO.includes(ch))) { initials ??= chosung(low); if (initials.includes(w)) return true; }
+    const num = w.replace(/[\s-]/g, '');
+    if (/^\d{3,}$/.test(num)) { digits ??= low.replace(/[\s\-.()]/g, ''); if (digits.includes(num)) return true; }
+    return false;
+  });
+}
+const textOf = (rec, keys) => keys.map((k) => rec[k] || '').join(' ');
+function formatPhone(text) {
+  const raw = text.trim();
+  if (!/^[\d\s\-.()]+$/.test(raw)) return raw;
+  const d = raw.replace(/\D/g, '');
+  if (d.startsWith('050')) return raw;
+  if (d.startsWith('02') && (d.length === 9 || d.length === 10)) return `02-${d.slice(2, -4)}-${d.slice(-4)}`;
+  if (d.startsWith('0') && (d.length === 10 || d.length === 11)) return `${d.slice(0, 3)}-${d.slice(3, -4)}-${d.slice(-4)}`;
+  if (d.startsWith('1') && d.length === 8) return `${d.slice(0, 4)}-${d.slice(4)}`;
+  return raw;
+}
+function highlight(text, query) {                // 찾은 말을 형광펜으로
+  const words = query.toLowerCase().split(/\s+/).map((w) => w.replace(/[*?]/g, '')).filter(Boolean);
+  if (!words.length) return [text];
+  const low = text.toLowerCase();
+  const out = [];
+  let i = 0;
+  while (i < text.length) {
+    let best = -1, len = 0;
+    for (const w of words) { const at = low.indexOf(w, i); if (at >= 0 && (best < 0 || at < best)) { best = at; len = w.length; } }
+    if (best < 0) break;
+    if (best > i) out.push(text.slice(i, best));
+    out.push(h('mark', null, text.slice(best, best + len)));
+    i = best + len;
+  }
+  out.push(text.slice(i));
+  return out;
+}
+function autosize(el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight + 2}px`; }
+const growing = (el) => { el.addEventListener('input', () => autosize(el)); requestAnimationFrame(() => autosize(el)); return el; };
+
+// ====================================================================== 서버와 주고받기
+
+async function api(name, body, raw) {
+  let response;
+  try {
+    response = await fetch(`/api/${name}`, {
+      method: 'POST', keepalive: true,
+      headers: raw ? { 'X-Token': TOKEN } : { 'X-Token': TOKEN, 'Content-Type': 'application/json' },
+      body: raw || JSON.stringify(body || {}),
+    });
+  } catch (e) {
+    offline(true);
+    throw e;
+  }
+  offline(false);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || '처리하지 못했습니다.');
+  return data;
+}
+function offline(on) {
+  const bar = $('.offline');
+  if (on && !bar) document.body.append(h('div', { class: 'offline' }, '프로그램과 연결이 끊겼습니다. 업무수첩을 다시 실행해 주세요.'));
+  if (!on && bar) bar.remove();
+}
+
+const pending = new Map();                       // 아직 저장하지 않은 고침
+let savedLabel = null;
+function edit(table, rec, values) {              // 화면의 자료를 바로 고치고, 조금 뒤 저장한다
+  Object.assign(rec, values, { updated: nowStamp() });
+  const key = `${table}:${rec.id}`;
+  const job = pending.get(key) || { table, rec, values: {} };
+  Object.assign(job.values, values);
+  clearTimeout(job.timer);
+  job.timer = setTimeout(() => flush(key), 450);
+  pending.set(key, job);
+  if (savedLabel) savedLabel.textContent = '저장 중…';
+  drawNav();
+}
+async function flush(key) {
+  const job = pending.get(key);
+  if (!job) return;
+  pending.delete(key);
+  clearTimeout(job.timer);
+  try {
+    await api('update', { table: job.table, id: job.rec.id, values: job.values });
+    if (savedLabel && !pending.size) savedLabel.textContent = '저장됨';
+  } catch (e) {
+    toast(`저장하지 못했습니다. ${e.message}`);
+  }
+}
+const flushAll = () => Promise.all([...pending.keys()].map(flush));
+
+async function create(table, values = {}) {
+  const rec = await api('add', { table, values });
+  S[table].push(rec);
+  drawNav();
+  return rec;
+}
+async function remove(table, rec, label) {       // 바로 지우고, 되돌릴 기회를 준다
+  await flushAll();
+  const actions = table === 'meetings' ? S.actions.filter((a) => a.meeting_id === rec.id) : [];
+  await api('delete', { table, id: rec.id });
+  S[table] = S[table].filter((r) => r !== rec);
+  S.actions = S.actions.filter((a) => !actions.includes(a));
+  render();
+  toast(`${label} 지웠습니다`, '되돌리기', async () => {
+    const { id, created, updated, ...values } = rec;
+    const back = await create(table, values);
+    for (const a of actions) { const { id: _i, created: _c, updated: _u, ...v } = a; await create('actions', { ...v, meeting_id: back.id }); }
+    if (['notes', 'contacts', 'meetings'].includes(table)) go(table, back.id); else render();
+  });
+}
+function setting(key, value) { S.settings[key] = value; return api('setting', { key, value }); }
+
+function toast(message, action, fn) {
+  const el = h('div', { class: 'toast' }, message, action && h('button', { type: 'button', onclick: () => { el.remove(); fn(); } }, action));
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), action ? 7000 : 2600);
+}
+async function copy(text, what = '') {
+  try { await navigator.clipboard.writeText(text); } catch {
+    const t = h('textarea', { value: text }); document.body.append(t); t.select(); document.execCommand('copy'); t.remove();
+  }
+  toast(`${what} 복사했습니다`.trim());
+}
+
+// ====================================================================== 길 찾기
+
+function route() {
+  const [, page = 'home', id] = location.hash.split('/');
+  return { page: PAGES.some(([p]) => p === page) ? page : 'home', id: id ? Number(id) : null };
+}
+function go(page, id) {
+  const hash = `#/${page}${id ? `/${id}` : ''}`;
+  if (location.hash === hash) render(); else location.hash = hash;
+}
+window.addEventListener('hashchange', () => { flushAll(); render(); });
+
+const sorted = {
+  notes: () => [...S.notes].sort((a, b) => b.pinned - a.pinned || b.updated.localeCompare(a.updated) || b.id - a.id),
+  contacts: () => [...S.contacts].sort((a, b) => b.favorite - a.favorite || a.name.localeCompare(b.name, 'ko') || a.id - b.id),
+  meetings: () => [...S.meetings].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id),
+};
+const openTasks = () => S.actions.filter((a) => !a.done);
+
+function drawNav() {
+  const { page } = route();
+  const counts = { notes: S.notes.length, contacts: S.contacts.length, meetings: openTasks().length, stickies: S.stickies.length };
+  $('#nav').replaceChildren(...PAGES.map(([key, label]) => h('a', { href: `#/${key}`, 'aria-current': key === page ? 'page' : null, title: key === 'meetings' ? '숫자는 남은 할 일' : null },
+    icon(key), h('span', { class: 'label' }, label), counts[key] ? h('span', { class: 'count' }, counts[key]) : null)));
+}
+function render() {
+  const { page, id } = route();
+  savedLabel = null;
+  closeLayer();
+  drawNav();
+  document.title = `${PAGES.find(([p]) => p === page)[1]} · 업무수첩`;
+  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, stickies: stickiesPage, files: filesPage })[page](id);
+}
+
+// 목록 + 편집 화면의 틀
+function split({ title, addLabel, onAdd, view, placeholder, chips, items, current, empty, detail }) {
+  const list = h('div', { class: 'list' });
+  const chipBox = chips ? h('div', { class: 'chips' }) : null;
+  const draw = () => {
+    if (chipBox) chipBox.replaceChildren(...chips());
+    const rows = items();
+    list.replaceChildren(...(rows.length ? rows : [h('p', { class: 'empty' }, view.q || view.tag ? '찾는 것이 없습니다.' : empty)]));
+  };
+  const filter = h('input', { class: 'input filter', type: 'search', placeholder, value: view.q, oninput: (e) => { view.q = e.target.value; draw(); } });
+  draw();
+  main.replaceChildren(h('div', { class: 'split' },
+    h('section', { class: 'pane' },
+      h('div', { class: 'pane-head' }, h('h1', null, h('span', { class: 'hl' }, title)), h('button', { class: 'btn primary', type: 'button', onclick: onAdd }, addLabel)),
+      filter, chipBox, list),
+    h('section', { class: 'detail' }, current ? detail(current, draw) : h('div', { class: 'empty' }, h('strong', null, empty), '왼쪽 위 버튼으로 새로 만드세요.'))));
+  $('.item[aria-current]')?.scrollIntoView({ block: 'nearest' });
+  return draw;
+}
+function sheetBar(...kids) {
+  savedLabel = h('span', { class: 'saved' });
+  return h('div', { class: 'sheet-bar' }, ...kids.slice(0, -1), h('span', { class: 'grow' }), savedLabel, kids.at(-1));
+}
+const field = (label, input, cls = '') => h('label', { class: `field ${cls}` }, h('span', null, label), input);
+
+// ====================================================================== 홈
+
+function homePage() {
+  const now = new Date();
+  const tasks = openTasks().sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+  const today = ymd(now);
+  const late = tasks.filter((t) => /^\d{4}-\d\d-\d\d$/.test(t.due) && t.due < today).length;
+  const pinned = sorted.notes().filter((n) => n.pinned);
+  const notes = (pinned.length ? pinned : sorted.notes()).slice(0, 6);
+  const input = h('textarea', { rows: 2, placeholder: '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모' });
+  const save = async () => {
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    if (V.capture === 'stickies') await create('stickies', { body: text, color: 'yellow' });
+    else { const [title, ...rest] = text.split('\n'); await create('notes', { title: rest.length ? title : '', body: rest.length ? rest.join('\n') : text }); }
+    toast(V.capture === 'stickies' ? '쪽지로 붙였습니다' : '메모로 저장했습니다');
+    homePage();
+    $('.capture textarea').focus();
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); save(); } });
+  const target = (key, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(V.capture === key), onclick: () => { V.capture = key; homePage(); $('.capture textarea').focus(); } }, label);
+  const summary = tasks.length ? `남은 할 일 ${tasks.length}건${late ? `, 그중 ${late}건은 기한이 지났습니다` : ''}` : '남은 할 일이 없습니다';
+
+  main.replaceChildren(h('div', { class: 'page' },
+    h('div', { class: 'page-head' }, h('div', null,
+      h('h1', null, h('span', { class: 'hl' }, `${now.getMonth() + 1}월 ${now.getDate()}일 ${DAYS[now.getDay()]}요일`)),
+      h('p', { class: 'sub', style: 'margin:6px 0 0' }, summary))),
+    h('div', { class: 'home' },
+      h('div', null,
+        h('div', { class: 'capture' }, input,
+          h('div', { class: 'capture-foot' }, target('notes', '메모로'), target('stickies', '쪽지로'), h('span', { class: 'grow' }), h('button', { class: 'btn primary', type: 'button', onclick: save }, '저장'))),
+        h('section', { class: 'block' }, h('h2', null, '할 일', h('small', null, '회의록에서 정한 일')),
+          tasks.length ? tasks.map((t) => taskLine(t, today)) : h('p', { class: 'sub' }, '회의록에 할 일을 적으면 여기에 모입니다.'))),
+      h('div', null,
+        h('section', { class: 'block', style: 'margin-top:0' }, h('h2', null, pinned.length ? '고정한 메모' : '최근 메모'),
+          notes.length ? h('div', { class: 'cards' }, notes.map((n) => h('a', { class: 'card', href: `#/notes/${n.id}` }, h('div', { class: 't' }, noteTitle(n)), h('div', { class: 'd' }, n.title.trim() ? n.body : n.body.split('\n').slice(1).join('\n')))))
+            : h('p', { class: 'sub' }, '아직 메모가 없습니다. 위 칸에 적어 보세요.')),
+        favoritesBlock(), recentMeetingsBlock()))));
+}
+function taskLine(t, today) {
+  const meeting = S.meetings.find((m) => m.id === t.meeting_id);
+  const iso = /^\d{4}-\d\d-\d\d$/.test(t.due);
+  const box = h('input', { type: 'checkbox', class: 'check', 'aria-label': `${t.task} 완료`, onchange: () => { edit('actions', t, { done: 1 }); toast('완료로 표시했습니다', '되돌리기', () => { edit('actions', t, { done: 0 }); render(); }); setTimeout(render, 350); } });
+  return h('div', { class: 'task-line' }, box,
+    h('div', { class: 'what' }, t.task, t.owner ? h('span', { class: 'sub' }, `  ${t.owner}`) : null,
+      meeting ? h('a', { class: 'from', href: `#/meetings/${meeting.id}` }, `${meeting.title || '제목 없는 회의'} · ${when(meeting.date)}`) : null),
+    t.due ? h('span', { class: `due ${iso && t.due < today ? 'late' : ''}` }, iso ? `${when(t.due)}까지` : t.due) : null);
+}
+function favoritesBlock() {
+  const people = sorted.contacts().filter((c) => c.favorite).slice(0, 5);
+  if (!people.length) return null;
+  return h('section', { class: 'block' }, h('h2', null, '즐겨찾는 연락처'), people.map((c) => h('a', { class: 'row-link person', href: `#/contacts/${c.id}` }, avatar(c),
+    h('span', { class: 'who' }, h('strong', null, c.name), h('span', { class: 'sub' }, `  ${[c.org, c.position].filter(Boolean).join(' ')}`)), h('span', { class: 'due' }, c.mobile || c.phone))));
+}
+function recentMeetingsBlock() {
+  const recent = sorted.meetings().slice(0, 4);
+  if (!recent.length) return null;
+  return h('section', { class: 'block' }, h('h2', null, '최근 회의'), recent.map((m) => h('a', { class: 'row-link', href: `#/meetings/${m.id}` },
+    h('span', { class: 'due', style: 'width:92px' }, dayLabel(m.date)), h('strong', null, m.title || '제목 없는 회의'))));
+}
+
+// ====================================================================== 메모
+
+function notesPage(id) {
+  const view = V.notes;
+  const visible = () => sorted.notes().filter((n) => (!view.tag || tagsOf(n).includes(view.tag)) && matches(textOf(n, ['title', 'body']), view.q));
+  const current = S.notes.find((n) => n.id === id) || visible()[0];
+  split({
+    title: '메모', addLabel: '새 메모', view, placeholder: '메모에서 찾기', empty: '아직 메모가 없습니다',
+    onAdd: async () => { view.q = ''; view.tag = ''; go('notes', (await create('notes')).id); requestAnimationFrame(() => $('.title-input')?.focus()); },
+    chips: () => {
+      const count = new Map();
+      S.notes.forEach((n) => tagsOf(n).forEach((t) => count.set(t, (count.get(t) || 0) + 1)));
+      if (view.tag && !count.has(view.tag)) view.tag = '';
+      return [...count].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([t]) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.tag === t), onclick: () => { view.tag = view.tag === t ? '' : t; render(); } }, `#${t}`));
+    },
+    items: () => visible().map((n) => h('a', { class: 'item', href: `#/notes/${n.id}`, 'aria-current': n === current ? 'true' : null },
+      n.color ? h('span', { class: 'bar', style: `background:var(--sticky-${n.color})` }) : null,
+      h('div', { class: 't' }, h('span', null, highlight(noteTitle(n), view.q)), n.pinned ? h('span', { class: 'pin' }, '고정') : null),
+      h('div', { class: 'd' }, n.title.trim() ? firstLine(n.body) : firstLine(n.body.split('\n').slice(1).join('\n'))),
+      h('div', { class: 'm' }, when(n.updated)))),
+    current,
+    detail: (n, draw) => h('div', { class: 'sheet' },
+      sheetBar(
+        h('span', { class: 'dots', role: 'group', 'aria-label': '색 라벨' }, ['', ...COLORS].map((c) => h('button', { class: 'dot', type: 'button', title: c ? COLOR_NAMES[c] : '색 없음', 'aria-pressed': String((n.color || '') === c), style: `background:${c ? `var(--sticky-${c})` : 'var(--surface)'}`, onclick: () => { edit('notes', n, { color: c }); render(); } }))),
+        h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(!!n.pinned), onclick: () => { edit('notes', n, { pinned: n.pinned ? 0 : 1 }); render(); } }, n.pinned ? '고정됨' : '맨 위에 고정'),
+        h('button', { class: 'btn ghost', type: 'button', onclick: async () => { await create('stickies', { body: [n.title.trim(), n.body.trim()].filter(Boolean).join('\n'), color: n.color || 'yellow' }); toast('쪽지로 붙였습니다', '쪽지 보기', () => go('stickies')); } }, '쪽지로 붙이기'),
+        h('button', { class: 'btn ghost danger', type: 'button', onclick: () => remove('notes', n, '메모를') }, '삭제')),
+      h('input', { class: 'title-input', placeholder: '제목', value: n.title, 'aria-label': '제목', oninput: (e) => { edit('notes', n, { title: e.target.value }); draw(); } }),
+      h('textarea', { class: 'body-input', placeholder: '내용을 적으세요. #태그 를 붙이면 왼쪽에서 모아 볼 수 있습니다.', value: n.body, 'aria-label': '내용', oninput: (e) => { edit('notes', n, { body: e.target.value }); draw(); } })),
+  });
+}
+
+// ====================================================================== 연락처
+
+const AVATAR_COLORS = ['#FFE08A', '#FFC9D4', '#BFEBC4', '#BFDcff', '#DCCBFF', '#FFD2B0'];
+function avatar(c, big) {
+  let sum = 0;
+  for (const ch of c.name || '?') sum += ch.charCodeAt(0);
+  return h('span', { class: `avatar ${big ? 'big' : ''}`, style: `background:${AVATAR_COLORS[sum % AVATAR_COLORS.length]}`, 'aria-hidden': 'true' }, (c.name || '?').trim().slice(0, 1) || '?');
+}
+function contactsPage(id) {
+  const view = V.contacts;
+  const keys = ['name', 'org', 'dept', 'position', 'mobile', 'phone', 'email', 'memo'];
+  const visible = () => sorted.contacts().filter((c) => matches(textOf(c, keys), view.q));
+  const current = S.contacts.find((c) => c.id === id) || visible()[0];
+  const picker = h('input', { type: 'file', accept: '.csv,text/csv', hidden: true, onchange: async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const r = await api('import_contacts', null, await file.arrayBuffer());
+      S.contacts = r.contacts;
+      toast(`${r.added}명을 넣었습니다${r.skipped ? `. 이미 있는 ${r.skipped}명은 건너뛰었습니다` : ''}`);
+      render();
+    } catch (err) { toast(err.message); }
+  } });
+  split({
+    title: '연락처', addLabel: '새 연락처', view, placeholder: '이름·소속·전화번호·첫소리(ㅎㄱㄷ)', empty: '아직 연락처가 없습니다',
+    onAdd: async () => { view.q = ''; go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); },
+    chips: () => [h('button', { class: 'chip', type: 'button', onclick: () => picker.click() }, 'CSV 가져오기'),
+      h('a', { class: 'chip', href: `/download/contacts.csv?t=${TOKEN}`, download: '', onclick: () => flushAll() }, '엑셀용 CSV 내보내기'), picker],
+    items: () => {
+      const rows = [];
+      let group = null;
+      for (const c of visible()) {
+        const first = chosung((c.name || '').trim().slice(0, 1)).toUpperCase();
+        const g = c.favorite ? '즐겨찾기' : (first || '이름 없음');
+        if (g !== group) rows.push(h('div', { class: 'group' }, group = g));
+        rows.push(h('a', { class: 'item person', href: `#/contacts/${c.id}`, 'aria-current': c === current ? 'true' : null }, avatar(c),
+          h('span', { class: 'who' }, h('div', { class: 't' }, h('span', null, highlight(c.name || '이름 없음', view.q))),
+            h('div', { class: 'd', style: '-webkit-line-clamp:1' }, [c.org, c.dept, c.position].filter(Boolean).join(' ') || c.mobile || c.phone || c.email))));
+      }
+      return rows;
+    },
+    current,
+    detail: (c, draw) => {
+      const text = (key, label, opts = {}) => {
+        const input = h('input', { type: opts.type || 'text', value: c[key], autocomplete: 'off', inputmode: opts.inputmode, oninput: (e) => { edit('contacts', c, { [key]: e.target.value }); draw(); } });
+        if (opts.phone) input.addEventListener('blur', () => { const f = formatPhone(input.value); if (f !== input.value) { input.value = f; edit('contacts', c, { [key]: f }); draw(); } });
+        const wrap = opts.copy ? h('div', { class: 'with-copy' }, input, h('button', { type: 'button', tabindex: -1, onclick: () => (input.value.trim() ? copy(input.value.trim(), label + '를') : toast('비어 있습니다')) }, '복사')) : input;
+        return field(label, wrap, opts.cls);
+      };
+      const head = h('div', { class: 'person' }, avatar(c, true),
+        h('input', { class: 'title-input', placeholder: '이름', value: c.name, 'aria-label': '이름', oninput: (e) => { edit('contacts', c, { name: e.target.value }); draw(); head.firstChild.replaceWith(avatar(c, true)); } }));
+      return h('div', { class: 'sheet' },
+        sheetBar(
+          h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(!!c.favorite), onclick: () => { edit('contacts', c, { favorite: c.favorite ? 0 : 1 }); render(); } }, c.favorite ? '★ 즐겨찾는 사람' : '☆ 즐겨찾기'),
+          h('button', { class: 'btn ghost', type: 'button', onclick: () => (c.email.trim() ? (location.href = `mailto:${c.email.trim()}`) : toast('이메일 주소가 비어 있습니다')) }, '메일 쓰기'),
+          h('button', { class: 'btn ghost danger', type: 'button', onclick: () => remove('contacts', c, '연락처를') }, '삭제')),
+        head,
+        h('div', { class: 'grid2' }, text('org', '소속'), text('dept', '부서'), text('position', '직위'), h('span'),
+          text('mobile', '휴대전화', { phone: true, copy: true, inputmode: 'tel' }), text('phone', '사무실 전화', { phone: true, copy: true, inputmode: 'tel' }),
+          text('email', '이메일', { copy: true, cls: 'wide', inputmode: 'email' }),
+          field('메모', growing(h('textarea', { rows: 3, value: c.memo, placeholder: '만난 자리, 담당 업무, 기억할 것', oninput: (e) => { edit('contacts', c, { memo: e.target.value }); } })), 'wide')));
+    },
+  });
+}
+
+// ====================================================================== 회의록
+
+function meetingsPage(id) {
+  const view = V.meetings;
+  const todoOf = (m) => S.actions.filter((a) => a.meeting_id === m.id);
+  const visible = () => sorted.meetings().filter((m) => matches(`${textOf(m, ['title', 'date', 'place', 'attendees', 'agenda', 'content', 'decisions'])} ${todoOf(m).map((a) => `${a.task} ${a.owner}`).join(' ')}`, view.q));
+  const current = S.meetings.find((m) => m.id === id) || visible()[0];
+  const add = (e) => openMenu(e.currentTarget, TEMPLATES.map((t) => ({ label: t.name, hint: t.hint, run: async () => {
+    view.q = '';
+    const d = new Date();
+    const rec = await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`, ...t.values });
+    go('meetings', rec.id);
+    requestAnimationFrame(() => { const el = $('.title-input'); el?.focus(); el?.select(); });
+  } })));
+  split({
+    title: '회의록', addLabel: '새 회의록', view, placeholder: '회의 이름·내용·담당자', empty: '아직 회의록이 없습니다', onAdd: add,
+    items: () => visible().map((m) => {
+      const left = todoOf(m).filter((a) => !a.done).length;
+      return h('a', { class: 'item', href: `#/meetings/${m.id}`, 'aria-current': m === current ? 'true' : null },
+        h('div', { class: 't' }, h('span', null, highlight(m.title || '제목 없는 회의', view.q))),
+        h('div', { class: 'm' }, h('span', { class: 'when' }, dayLabel(m.date)), left ? h('span', null, `남은 일 ${left}`) : null));
+    }),
+    current,
+    detail: (m, draw) => {
+      const area = (key, label, placeholder) => field(label, growing(h('textarea', { rows: 2, value: m[key], placeholder, oninput: (e) => edit('meetings', m, { [key]: e.target.value }) })));
+      const todo = h('div', { class: 'todo' });
+      const drawTodo = () => {
+        todo.replaceChildren(...todoOf(m).map((a) => {
+          const row = h('div', { class: `todo-row ${a.done ? 'done' : ''}` },
+            h('input', { type: 'checkbox', class: 'check', checked: !!a.done, 'aria-label': '완료', onchange: (e) => { edit('actions', a, { done: e.target.checked ? 1 : 0 }); row.classList.toggle('done', e.target.checked); draw(); } }),
+            h('input', { type: 'text', class: 'task', value: a.task, 'aria-label': '할 일', oninput: (e) => edit('actions', a, { task: e.target.value }) }),
+            h('input', { type: 'text', value: a.owner, placeholder: '담당', 'aria-label': '담당', oninput: (e) => edit('actions', a, { owner: e.target.value }) }),
+            h('input', { type: /^(\d{4}-\d\d-\d\d)?$/.test(a.due) ? 'date' : 'text', value: a.due, 'aria-label': '기한', oninput: (e) => edit('actions', a, { due: e.target.value }) }),
+            h('button', { class: 'del', type: 'button', 'aria-label': '할 일 지우기', onclick: async () => { await flushAll(); await api('delete', { table: 'actions', id: a.id }); S.actions = S.actions.filter((x) => x !== a); drawTodo(); draw(); drawNav(); } }, '✕'));
+          return row;
+        }));
+      };
+      drawTodo();
+      const adder = h('input', { class: 'input', placeholder: '할 일을 적고 Enter (담당·기한은 추가한 뒤 적습니다)', 'aria-label': '새 할 일', onkeydown: async (e) => {
+        if (e.key !== 'Enter' || e.isComposing || !adder.value.trim()) return;
+        const task = adder.value.trim();
+        adder.value = '';
+        await create('actions', { meeting_id: m.id, task });
+        drawTodo(); draw();
+      } });
+      const local = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(m.date) ? m.date.slice(0, 16).replace(' ', 'T') : '';
+      return h('div', { class: 'sheet' },
+        sheetBar(
+          h('button', { class: 'btn', type: 'button', onclick: async () => { await flushAll(); copy((await api('meeting_text', { id: m.id })).text, '회의록을'); } }, '글로 복사'),
+          h('button', { class: 'btn ghost danger', type: 'button', onclick: () => remove('meetings', m, '회의록을') }, '삭제')),
+        h('input', { class: 'title-input', placeholder: '회의 이름', value: m.title, 'aria-label': '회의 이름', oninput: (e) => { edit('meetings', m, { title: e.target.value }); draw(); } }),
+        h('div', { class: 'grid2' },
+          field('일시', h('input', { type: 'datetime-local', value: local, oninput: (e) => { edit('meetings', m, { date: e.target.value.replace('T', ' ') }); draw(); } })),
+          field('장소', h('input', { type: 'text', value: m.place, oninput: (e) => edit('meetings', m, { place: e.target.value }) })),
+          field('참석자', h('input', { type: 'text', value: m.attendees, placeholder: '쉼표로 나눠 적기', oninput: (e) => edit('meetings', m, { attendees: e.target.value }) }), 'wide')),
+        area('agenda', '안건', '무엇을 이야기하나요'), area('content', '회의 내용', '오간 이야기'), area('decisions', '결정 사항', '정해진 것'),
+        h('div', { class: 'section-label' }, '할 일'), todo, adder);
+    },
+  });
+}
+
+function openMenu(anchor, entries) {
+  closeLayer();
+  const box = anchor.getBoundingClientRect();
+  const menu = h('div', { class: 'menu', role: 'menu', style: `left:${box.left}px;top:${box.bottom + 6}px` },
+    entries.map((e) => h('button', { type: 'button', role: 'menuitem', onclick: () => { closeLayer(); e.run(); } }, e.label, e.hint ? h('small', null, e.hint) : null)));
+  $('#layer').append(menu);
+  menu.firstChild.focus();
+  setTimeout(() => document.addEventListener('click', closeLayer, { once: true }));
+}
+function closeLayer() { $('#layer').replaceChildren(); }
+
+// ====================================================================== 쪽지
+
+const stickySync = new Map();              // 떠 있는 창에서 고친 글을 보드의 쪽지에도 보여 준다
+function stickiesPage() {
+  const canFloat = 'documentPictureInPicture' in window;
+  const card = (s) => {
+    const area = h('textarea', { value: s.body, placeholder: '적어 두세요', 'aria-label': '쪽지 내용', oninput: (e) => edit('stickies', s, { body: e.target.value }) });
+    stickySync.set(s.id, (text) => { area.value = text; });
+    const el = h('div', { class: 'sticky', style: `background:var(--sticky-${s.color || 'yellow'})` }, area,
+      h('div', { class: 'sticky-foot' },
+        h('span', { class: 'dots', role: 'group', 'aria-label': '쪽지 색' }, COLORS.map((c) => h('button', { class: 'dot', type: 'button', title: COLOR_NAMES[c], style: `background:var(--sticky-${c})`, onclick: () => { edit('stickies', s, { color: c }); el.style.background = `var(--sticky-${c})`; } }))),
+        h('span', { class: 'grow' }),
+        canFloat ? h('button', { class: 'link', type: 'button', title: '다른 창 위에 늘 떠 있는 작은 창으로 띄웁니다', onclick: () => floatSticky(s) }, '항상 위에') : null,
+        h('button', { class: 'link', type: 'button', onclick: () => remove('stickies', s, '쪽지를') }, '삭제')));
+    return el;
+  };
+  const add = async () => { await create('stickies', { color: COLORS[S.stickies.length % COLORS.length] }); stickiesPage(); $('.sticky textarea').focus(); };
+  main.replaceChildren(h('div', { class: 'page', style: 'max-width:none' },
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '쪽지')),
+      h('p', { class: 'sub', style: 'margin:6px 0 0' }, canFloat ? '잠깐 붙여 두는 메모지입니다. ‘항상 위에’를 누르면 다른 창 위에 떠 있습니다.' : '잠깐 붙여 두는 메모지입니다.')),
+      h('button', { class: 'btn primary', type: 'button', onclick: add }, '새 쪽지')),
+    h('div', { class: 'board' }, [...S.stickies].reverse().map(card), h('button', { class: 'sticky new', type: 'button', onclick: add }, '+ 새 쪽지'))));
+}
+async function floatSticky(s) {                  // 항상 위에 떠 있는 작은 창 (Edge·Chrome 의 문서 PIP)
+  try {
+    const win = await window.documentPictureInPicture.requestWindow({ width: 280, height: 240 });
+    win.document.head.append(h('link', { rel: 'stylesheet', href: `${location.origin}/app.css` }));
+    win.document.documentElement.dataset.theme = document.documentElement.dataset.theme || '';
+    win.document.title = '쪽지';
+    const area = h('textarea', { value: s.body, placeholder: '적어 두세요', oninput: (e) => { edit('stickies', s, { body: e.target.value }); stickySync.get(s.id)?.(e.target.value); } });
+    win.document.body.append(h('div', { class: 'sticky', style: `background:var(--sticky-${s.color || 'yellow'});height:100vh;border-radius:0;transform:none` }, area));
+    area.focus();
+  } catch { toast('이 창에서는 띄울 수 없습니다'); }
+}
+
+// ====================================================================== 파일 찾기
+
+const EXT_KIND = { hwp: 'doc', hwpx: 'doc', doc: 'doc', docx: 'doc', txt: 'doc', md: 'doc', rtf: 'doc', xls: 'sheet', xlsx: 'sheet', xlsm: 'sheet', csv: 'sheet',
+  ppt: 'slide', pptx: 'slide', pdf: 'pdf', png: 'img', jpg: 'img', jpeg: 'img', gif: 'img', bmp: 'img', webp: 'img', tif: 'img', tiff: 'img' };
+const PERIODS = [['', '전체'], ['today', '오늘'], ['week', '1주일'], ['month', '1달'], ['year', '1년']];
+const folders = () => (S.settings.file_folders || '').split('\n').filter(Boolean);
+const recentSearches = () => { try { return JSON.parse(S.settings.file_recent || '[]'); } catch { return []; } };
+function size(n) { if (n < 1024) return `${n} B`; let v = n / 1024; for (const u of ['KB', 'MB']) { if (v < 1024) return `${v.toFixed(1)} ${u}`; v /= 1024; } return `${v.toFixed(1)} GB`; }
+
+function filesPage() {
+  const view = V.files;
+  const status = h('p', { class: 'status', 'aria-live': 'polite' }, view.status);
+  const list = h('div', { class: 'files' });
+  const button = h('button', { class: 'btn primary', type: 'button' }, view.running ? '중지' : '찾기');
+  const input = h('input', { class: 'input', type: 'search', placeholder: '파일 이름에 들어 있는 말 (예: 출장 보고서, *.hwp)', value: view.text, 'aria-label': '찾을 말', oninput: (e) => { view.text = e.target.value; } });
+  const row = (f) => {
+    const ext = (f.name.includes('.') ? f.name.split('.').pop() : '').toLowerCase();
+    const open = () => api('open', { path: f.path }).catch((e) => toast(e.message));
+    return h('div', { class: 'file', ondblclick: open },
+      h('span', { class: `ext ${EXT_KIND[ext] || ''}`, 'aria-hidden': 'true' }, ext.slice(0, 5).toUpperCase() || '파일'),
+      h('div', { style: 'min-width:0' }, h('div', { class: 'n' }, highlight(f.name, view.text), f.where === '내용' ? h('span', { class: 'badge' }, '내용에 있음') : null), h('div', { class: 'p', title: f.folder }, f.folder)),
+      h('div', { class: 'acts' }, h('span', { class: 'meta' }, `${when(stampOf(f.mtime))}`, h('br'), size(f.size)),
+        h('button', { class: 'btn', type: 'button', onclick: open }, '열기'),
+        h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
+        h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사')));
+  };
+  const ordered = () => (view.sort === 'new' ? [...view.hits].sort((a, b) => b.mtime - a.mtime) : view.sort === 'name' ? [...view.hits].sort((a, b) => a.name.localeCompare(b.name, 'ko')) : view.hits);
+  const drawList = () => {
+    if (view.hits.length) return list.replaceChildren(...ordered().map(row));
+    const recent = recentSearches();
+    list.replaceChildren(view.running || view.status ? '' : h('div', { class: 'empty' }, h('strong', null, '이름이 기억나는 만큼만 적어 보세요'),
+      '띄어 쓴 낱말이 모두 들어 있는 파일을 찾습니다. ‘내용에서도’를 켜면 글·워드·엑셀·파워포인트·한글(hwpx) 속 글자까지 찾습니다.',
+      recent.length ? h('div', { class: 'chips', style: 'justify-content:center;margin-top:16px' }, recent.map((r) => h('button', { class: 'chip', type: 'button', onclick: () => { view.text = r; input.value = r; start(); } }, r))) : null));
+  };
+  const say = (text) => { view.status = text; status.textContent = text; };
+
+  async function start() {
+    const text = view.text.trim();
+    if (!text && view.type === '모든 파일' && !view.period) { say('찾을 말을 적거나 종류·기간을 고르세요.'); input.focus(); return; }
+    view.hits = []; view.running = true; button.textContent = '중지'; drawList(); say('찾는 중…');
+    if (text) setting('file_recent', JSON.stringify([text, ...recentSearches().filter((r) => r !== text)].slice(0, 6)));
+    let job;
+    try {
+      ({ job } = await api('search', { folders: folders(), text, exts: S.file_types[view.type], period: view.period, content: view.content, recursive: view.recursive }));
+    } catch (e) { view.running = false; button.textContent = '찾기'; say(e.message); return; }
+    view.job = job;
+    while (view.job === job) {
+      let r;
+      try { r = await api('poll', { job, from: view.hits.length }); } catch { break; }
+      if (r.stale) return;
+      view.hits.push(...r.hits);
+      const onScreen = route().page === 'files' && list.isConnected;
+      if (onScreen && r.hits.length) { if (view.sort) drawList(); else list.append(...r.hits.map(row)); }
+      const counts = `${view.hits.length.toLocaleString()}개 찾음, 살펴본 파일 ${r.scanned.toLocaleString()}개`;
+      if (r.done) {
+        view.running = false; button.textContent = '찾기';
+        say(r.truncated ? `너무 많아 ${r.limit.toLocaleString()}개까지만 보여 줍니다. 찾을 말을 더 적어 보세요.` : r.stopped ? `멈췄습니다. ${counts}` : view.hits.length ? counts : `찾은 파일이 없습니다. 살펴본 파일 ${r.scanned.toLocaleString()}개`);
+        if (!view.hits.length) drawList();
+        return;
+      }
+      say(`찾는 중… ${counts}`);
+      await new Promise((ok) => setTimeout(ok, 220));
+    }
+  }
+  button.addEventListener('click', () => (view.running ? api('stop') : start()));
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) start(); });
+  const choice = (key, value, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key] === value), onclick: () => { view[key] = value; filesPage(); } }, label);
+  const toggle = (key, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key]), onclick: () => { view[key] = !view[key]; filesPage(); } }, label);
+
+  main.replaceChildren(h('div', { class: 'page' },
+    h('div', { class: 'page-head' }, h('h1', null, h('span', { class: 'hl' }, '파일 찾기'))),
+    h('div', { class: 'finder' }, input, button),
+    h('div', { class: 'options' },
+      h('div', { class: 'line' }, h('span', null, '찾을 곳'), h('div', { class: 'chips' },
+        folders().map((f) => h('span', { class: 'chip', title: f }, f.split(/[\\/]/).filter(Boolean).pop() || f,
+          h('button', { class: 'x quiet', type: 'button', style: 'padding:0 2px', 'aria-label': `${f} 빼기`, onclick: async () => { await setting('file_folders', folders().filter((x) => x !== f).join('\n')); filesPage(); } }, '✕'))),
+        h('button', { class: 'chip', type: 'button', onclick: () => pickFolder(async (path) => { await setting('file_folders', [...new Set([...folders(), path])].join('\n')); filesPage(); }) }, '+ 폴더 추가'))),
+      h('div', { class: 'line' }, h('span', null, '종류'), h('div', { class: 'chips' }, Object.keys(S.file_types).map((t) => choice('type', t, t.replace(/ \(.*/, ''))))),
+      h('div', { class: 'line' }, h('span', null, '고친 때'), h('div', { class: 'chips' }, PERIODS.map(([v, l]) => choice('period', v, l)), h('span', { style: 'width:10px' }), toggle('content', '내용에서도 찾기'), toggle('recursive', '하위 폴더까지')))),
+    h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px' }, status,
+      view.hits.length > 1 ? h('div', { class: 'chips' }, choice('sort', '', '찾은 순'), choice('sort', 'new', '최근 고친 순'), choice('sort', 'name', '이름순')) : null),
+    list));
+  drawList();
+  if (!view.hits.length) input.focus();
+}
+const stampOf = (sec) => { const d = new Date(sec * 1000); return `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+
+function pickFolder(done) {
+  const body = h('div', { class: 'dialog', role: 'dialog', 'aria-label': '찾을 폴더 고르기' });
+  const scrim = h('div', { class: 'scrim', onclick: (e) => { if (e.target === scrim) scrim.remove(); } }, body);
+  const show = async (path) => {
+    let r;
+    try { r = await api('dirs', { path }); } catch (e) { toast(e.message); return; }
+    body.replaceChildren(h('h2', null, '찾을 폴더 고르기'), h('div', { class: 'path' }, r.path || '자주 쓰는 폴더와 드라이브'),
+      h('div', { class: 'dirs' }, r.parent != null ? h('button', { type: 'button', onclick: () => show(r.parent) }, '‹ 위 폴더로') : null,
+        r.dirs.length ? r.dirs.map((d) => h('button', { type: 'button', onclick: () => show(d.path) }, d.name)) : h('p', { class: 'sub', style: 'margin:8px 10px' }, '하위 폴더가 없습니다.')),
+      h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: () => scrim.remove() }, '취소'),
+        h('button', { class: 'btn primary', type: 'button', disabled: !r.path, onclick: () => { scrim.remove(); done(r.path); } }, '이 폴더에서 찾기')));
+  };
+  $('#layer').append(scrim);
+  show('');
+}
+
+// ====================================================================== 통합 검색 (Ctrl+K)
+
+function openPalette() {
+  if ($('.palette')) return;
+  flushAll();
+  const commands = [
+    ...PAGES.map(([key, label]) => ({ kind: '이동', title: label, run: () => go(key) })),
+    { kind: '만들기', title: '새 메모', run: async () => { go('notes', (await create('notes')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
+    { kind: '만들기', title: '새 연락처', run: async () => { go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
+    { kind: '만들기', title: '새 쪽지', run: async () => { await create('stickies', { color: 'yellow' }); go('stickies'); } },
+    { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
+  ];
+  const find = (q) => {
+    if (!q.trim()) return commands;
+    const out = commands.filter((c) => matches(c.title, q));
+    for (const n of sorted.notes()) if (matches(textOf(n, ['title', 'body']), q)) out.push({ kind: '메모', title: noteTitle(n), desc: firstLine(n.body), run: () => go('notes', n.id) });
+    for (const c of sorted.contacts()) if (matches(textOf(c, ['name', 'org', 'dept', 'position', 'mobile', 'phone', 'email', 'memo']), q)) out.push({ kind: '연락처', title: c.name || '이름 없음', desc: [c.org, c.dept, c.mobile || c.phone].filter(Boolean).join(' · '), run: () => go('contacts', c.id) });
+    for (const m of sorted.meetings()) if (matches(textOf(m, ['title', 'date', 'place', 'attendees', 'agenda', 'content', 'decisions']), q)) out.push({ kind: '회의록', title: m.title || '제목 없는 회의', desc: dayLabel(m.date), run: () => go('meetings', m.id) });
+    for (const a of S.actions) if (matches(`${a.task} ${a.owner}`, q)) out.push({ kind: '할 일', title: a.task, desc: [a.owner, a.done ? '완료' : ''].filter(Boolean).join(' · '), run: () => go('meetings', a.meeting_id) });
+    for (const s of S.stickies) if (matches(s.body, q)) out.push({ kind: '쪽지', title: firstLine(s.body, '빈 쪽지'), run: () => go('stickies') });
+    out.sort((x, y) => matches(y.title, q) - matches(x.title, q));      // 이름·제목에 맞는 것을 먼저 (나머지 순서는 그대로)
+    out.push({ kind: '파일', title: `‘${q.trim()}’ 파일 찾기`, desc: '내 PC 에서', run: () => { V.files.text = q.trim(); V.files.hits = []; V.files.status = ''; go('files'); requestAnimationFrame(() => $('.finder .btn')?.click()); } });
+    return out.slice(0, 40);
+  };
+  let found = [], at = 0;
+  const results = h('div', { class: 'results', role: 'listbox' });
+  const input = h('input', { type: 'text', placeholder: '메모·연락처·회의록·쪽지·파일을 한 번에 찾기', 'aria-label': '통합 검색' });
+  const close = () => scrim.remove();
+  const pick = (i) => { const item = found[i]; if (item) { close(); item.run(); } };
+  const draw = () => {
+    results.replaceChildren(...found.map((r, i) => h('button', { class: 'result', type: 'button', role: 'option', 'aria-selected': String(i === at), onclick: () => pick(i), onmousemove: () => { if (at !== i) { at = i; draw(); } } },
+      h('span', { class: 'kind' }, r.kind), h('span', { class: 't' }, highlight(r.title, input.value)), h('span', { class: 'd' }, r.desc || ''))));
+    results.children[at]?.scrollIntoView({ block: 'nearest' });
+  };
+  input.addEventListener('input', () => { found = find(input.value); at = 0; draw(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'ArrowDown') { at = Math.min(at + 1, found.length - 1); draw(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { at = Math.max(at - 1, 0); draw(); e.preventDefault(); }
+    else if (e.key === 'Enter') pick(at);
+    else if (e.key === 'Escape') close();
+  });
+  const scrim = h('div', { class: 'scrim', onclick: (e) => { if (e.target === scrim) close(); } }, h('div', { class: 'palette', role: 'dialog', 'aria-label': '통합 검색' }, input, results));
+  $('#layer').append(scrim);
+  found = find('');
+  draw();
+  input.focus();
+}
+
+// ====================================================================== 시작
+
+function applyTheme() {
+  const dark = (S.settings.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('#theme').textContent = dark ? '밝은 화면으로' : '어두운 화면으로';
+}
+function toggleTheme() { setting('theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); applyTheme(); }
+
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
+  else if (e.key === 'Escape') { $('.scrim')?.remove(); closeLayer(); }
+});
+$('#palette-open').addEventListener('click', openPalette);
+$('#theme').addEventListener('click', toggleTheme);
+$('#backup').addEventListener('click', () => { flushAll(); toast('백업 파일을 내려받습니다'); });
+window.addEventListener('pagehide', () => { flushAll(); navigator.sendBeacon(`/api/bye?t=${TOKEN}`, '{}'); });
+setInterval(() => api('ping').catch(() => {}), 20000);
+
+(async function boot() {
+  try {
+    S = await api('boot');
+  } catch (e) {
+    main.replaceChildren(h('div', { class: 'empty' }, h('strong', null, '자료를 불러오지 못했습니다'), '업무수첩을 다시 실행해 주세요.'));
+    return;
+  }
+  $('#backup').href = `/download/backup.db?t=${TOKEN}`;
+  $('#about').textContent = `v${S.version} · 이 PC 에만 저장`;
+  applyTheme();
+  render();
+})();

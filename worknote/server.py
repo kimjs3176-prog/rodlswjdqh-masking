@@ -1,0 +1,333 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""화면(웹 페이지)과 자료 사이를 잇는 작은 서버.
+
+이 컴퓨터 안(127.0.0.1)에서만 열리고, 실행할 때마다 새로 만드는 암호(token)를 아는 창만 쓸 수 있다.
+다른 웹사이트나 같은 네트워크의 다른 PC 에서는 자료를 읽거나 파일을 열 수 없다.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import secrets
+import string
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import date, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from . import __version__, filesearch
+from .store import SCHEMA, Store, format_phone
+
+WEB = Path(__file__).parent / "web"
+MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+        ".woff2": "font/woff2", ".svg": "image/svg+xml", ".txt": "text/plain; charset=utf-8"}
+MAX_BODY = 20 * 1024 * 1024
+PERIOD_DAYS = {"today": 1, "week": 7, "month": 31, "year": 366}
+
+
+class ApiError(Exception):
+    """화면에 그대로 보여 줄 오류."""
+
+
+def open_path(path: str) -> None:
+    """파일이나 폴더를 연결된 프로그램으로 연다."""
+    if sys.platform == "win32":
+        os.startfile(path)                               # noqa: S606
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def reveal(path: str) -> None:
+    """탐색기에서 그 파일이 있는 폴더를 열고 파일을 골라 둔다."""
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+    else:
+        open_path(os.path.dirname(path))
+
+
+class Api:
+    def __init__(self, store: Store, token: str | None = None):
+        self.store = store
+        self.token = token or secrets.token_urlsafe(24)
+        self.lock = threading.Lock()
+        self.job: dict | None = None
+        self.last_seen = time.monotonic()
+        self.bye_at: float | None = None       # 창이 닫히며 알려 온 시각
+        self.opener, self.revealer = open_path, reveal      # 시험할 때 바꿔 끼운다
+
+    # ------------------------------------------------------------ 자료
+
+    def do_boot(self, _):
+        with self.lock:
+            data = {t: self.store.all(t) for t in SCHEMA}
+            data["settings"] = {r["key"]: r["value"] for r in self.store.db.execute("SELECT key, value FROM settings")}
+        if not data["settings"].get("file_folders"):
+            data["settings"]["file_folders"] = "\n".join(filesearch.default_folders())
+        data["version"] = __version__
+        data["today"] = date.today().isoformat()
+        data["file_types"] = {k: list(v) for k, v in filesearch.TYPES.items()}
+        data["data_path"] = str(self.store.path or "")
+        return data
+
+    def _table(self, body) -> str:
+        table = body.get("table")
+        if table not in SCHEMA:
+            raise ApiError("알 수 없는 자료입니다.")
+        return table
+
+    def _values(self, table: str, body) -> dict:
+        values = body.get("values") or {}
+        if not isinstance(values, dict) or set(values) - set(SCHEMA[table]):
+            raise ApiError("알 수 없는 항목입니다.")
+        if table == "contacts":
+            for key in ("mobile", "phone"):
+                if isinstance(values.get(key), str):
+                    values[key] = format_phone(values[key])
+        return values
+
+    def do_add(self, body):
+        table = self._table(body)
+        with self.lock:
+            return self.store.get(table, self.store.add(table, **self._values(table, body)))
+
+    def do_update(self, body):
+        table = self._table(body)
+        with self.lock:
+            if self.store.get(table, int(body["id"])) is None:
+                raise ApiError("이미 지워진 항목입니다.")
+            self.store.update(table, int(body["id"]), **self._values(table, body))
+            return self.store.get(table, int(body["id"]))
+
+    def do_delete(self, body):
+        table = self._table(body)
+        with self.lock:
+            self.store.delete(table, int(body["id"]))
+        return {}
+
+    def do_setting(self, body):
+        with self.lock:
+            self.store.set_setting(str(body["key"]), str(body["value"]))
+        return {}
+
+    def do_meeting_text(self, body):
+        with self.lock:
+            return {"text": self.store.meeting_text(int(body["id"]))}
+
+    def do_import_contacts(self, raw: bytes):
+        with self.lock:
+            try:
+                added, skipped = self.store.import_contacts(raw)
+            except ValueError as e:
+                raise ApiError(str(e)) from None
+            return {"added": added, "skipped": skipped, "contacts": self.store.all("contacts")}
+
+    # ------------------------------------------------------------ 파일 찾기
+
+    def do_search(self, body):
+        folders = [f for f in body.get("folders", []) if isinstance(f, str) and os.path.isdir(f)]
+        if not folders:
+            raise ApiError("찾을 폴더가 없습니다. 폴더를 먼저 추가하세요.")
+        since = None
+        days = PERIOD_DAYS.get(body.get("period"))
+        if days == 1:
+            since = datetime.combine(date.today(), datetime.min.time()).timestamp()
+        elif days:
+            since = time.time() - days * 86400
+        self.do_stop(None)
+        job = self.job = {"id": secrets.token_hex(6), "hits": [], "done": False, "progress": filesearch.Progress()}
+
+        def work():
+            try:
+                for hit in filesearch.search(folders, text=str(body.get("text", "")), exts=tuple(body.get("exts") or ()),
+                                             since=since, content=bool(body.get("content")),
+                                             recursive=body.get("recursive", True), progress=job["progress"]):
+                    job["hits"].append({"path": hit.path, "name": hit.name, "folder": hit.folder, "size": hit.size,
+                                        "mtime": hit.mtime, "where": hit.where})
+            finally:
+                job["done"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+        return {"job": job["id"]}
+
+    def do_poll(self, body):
+        job = self.job
+        if not job or job["id"] != body.get("job"):
+            return {"hits": [], "done": True, "scanned": 0, "stale": True}
+        done = job["done"]                      # 먼저 읽어야 끝난 뒤 들어온 결과를 놓치지 않는다
+        hits = job["hits"][int(body.get("from", 0)):]
+        progress = job["progress"]
+        return {"hits": hits, "done": done, "scanned": progress.scanned, "truncated": progress.truncated,
+                "stopped": progress.stop.is_set(), "limit": filesearch.MAX_HITS}
+
+    def do_stop(self, _):
+        if self.job:
+            self.job["progress"].stop.set()
+        return {}
+
+    def _existing(self, body) -> str:
+        path = str(body.get("path", ""))
+        if not path or not os.path.exists(path):
+            raise ApiError("파일을 찾을 수 없습니다. 옮기거나 지운 것 같습니다.")
+        return path
+
+    def do_open(self, body):
+        try:
+            self.opener(self._existing(body))
+        except OSError as e:
+            raise ApiError(f"열 수 없습니다. {e}") from None
+        return {}
+
+    def do_reveal(self, body):
+        self.revealer(self._existing(body))
+        return {}
+
+    def do_dirs(self, body):
+        """폴더 고르기 창에 보여 줄 하위 폴더 목록. path 가 비면 시작 자리(드라이브·자주 쓰는 폴더)."""
+        path = str(body.get("path") or "")
+        if not path:
+            roots = [f"{d}:\\" for d in string.ascii_uppercase if os.path.isdir(f"{d}:\\")] if sys.platform == "win32" else ["/"]
+            places = [str(Path.home()), *filesearch.default_folders()]
+            return {"path": "", "parent": None, "dirs": [{"name": p, "path": p} for p in dict.fromkeys(places + roots)]}
+        if not os.path.isdir(path):
+            raise ApiError("폴더를 찾을 수 없습니다.")
+        dirs = []
+        try:
+            for entry in sorted(os.scandir(path), key=lambda e: e.name.casefold()):
+                try:
+                    if entry.is_dir() and not filesearch._is_hidden(entry):
+                        dirs.append({"name": entry.name, "path": entry.path})
+                except OSError:
+                    continue
+        except OSError:
+            raise ApiError("이 폴더는 열 권한이 없습니다.") from None
+        stripped = path.rstrip("\\/")
+        parent = os.path.dirname(stripped)
+        if not stripped or parent == stripped or not os.path.splitdrive(stripped)[1]:      # 맨 위(/ 또는 C:\)
+            parent = ""
+        return {"path": os.path.normpath(path), "parent": parent, "dirs": dirs}
+
+    # ------------------------------------------------------------ 창이 살아 있는지
+
+    def do_ping(self, _):
+        self.last_seen = time.monotonic()
+        self.bye_at = None
+        return {"version": __version__}
+
+    def do_bye(self, _):
+        self.bye_at = time.monotonic()
+        return {}
+
+    # ------------------------------------------------------------ 내려받기
+
+    def download(self, name: str) -> tuple[str, bytes]:
+        with self.lock:
+            if name == "contacts.csv":
+                return f"연락처_{date.today():%Y%m%d}.csv", self.store.contacts_csv()
+            if name == "backup.db":
+                with tempfile.TemporaryDirectory() as tmp:
+                    target = Path(tmp) / "b.db"
+                    self.store.backup(target)
+                    return f"업무수첩_백업_{date.today():%Y%m%d}.db", target.read_bytes()
+        raise ApiError("없는 파일입니다.")
+
+
+class Handler(BaseHTTPRequestHandler):
+    api: Api
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):                  # 창 없는 exe 에서는 적을 곳이 없다
+        pass
+
+    def _send(self, status: int, body: bytes, mime: str, headers: dict | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, data, status: int = 200) -> None:
+        self._send(status, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _allowed(self, token: str) -> bool:
+        """이 서버 주소로 직접 온 요청이고 암호가 맞는지. (다른 사이트가 주소를 속여 부르는 것을 막는다)"""
+        host = self.headers.get("Host", "")
+        port = self.server.server_address[1]
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return False
+        origin = self.headers.get("Origin")
+        if origin and origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+            return False
+        return hmac.compare_digest(token.encode(), self.api.token.encode())
+
+    def do_GET(self):                           # noqa: N802
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        token = (query.get("t") or [""])[0]
+        if url.path == "/":
+            if not self._allowed(token):
+                return self._send(403, "업무수첩 프로그램을 실행해서 열어 주세요.".encode(), MIME[".txt"])
+            page = (WEB / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", self.api.token)
+            return self._send(200, page.encode("utf-8"), MIME[".html"], {
+                "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"})
+        if url.path.startswith("/download/"):
+            if not self._allowed(token):
+                return self._send(403, b"", MIME[".txt"])
+            try:
+                name, data = self.api.download(url.path.rsplit("/", 1)[1])
+            except ApiError:
+                return self._send(404, b"", MIME[".txt"])
+            from urllib.parse import quote
+
+            return self._send(200, data, "application/octet-stream",
+                              {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+        target = (WEB / url.path.lstrip("/")).resolve()
+        if WEB.resolve() in target.parents and target.is_file() and target.suffix in MIME:
+            return self._send(200, target.read_bytes(), MIME[target.suffix])
+        self._send(404, b"", MIME[".txt"])
+
+    def do_POST(self):                          # noqa: N802
+        url = urlsplit(self.path)
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            return self._json({"error": "파일이 너무 큽니다."}, 413)
+        raw = self.rfile.read(length)
+        # 창이 닫힐 때 보내는 신호(sendBeacon)는 머리글을 붙일 수 없어 주소로 암호를 받는다
+        token = self.headers.get("X-Token") or (parse_qs(url.query).get("t") or [""])[0]
+        if not self._allowed(token):
+            return self._json({"error": "허용되지 않은 요청입니다."}, 403)
+        name = url.path.removeprefix("/api/")
+        method = getattr(self.api, f"do_{name}", None) if url.path.startswith("/api/") and name.isidentifier() else None
+        if method is None:
+            return self._json({"error": "없는 기능입니다."}, 404)
+        try:
+            if name == "import_contacts":
+                result = method(raw)
+            else:
+                body = json.loads(raw or b"{}")
+                result = method(body if isinstance(body, dict) else {})
+        except ApiError as e:
+            return self._json({"error": str(e)}, 400)
+        except (KeyError, TypeError, ValueError):
+            return self._json({"error": "요청을 처리할 수 없습니다."}, 400)
+        self._json(result)
+
+
+def make_server(store: Store, port: int = 0, token: str | None = None) -> tuple[ThreadingHTTPServer, Api]:
+    api = Api(store, token)
+    handler = type("BoundHandler", (Handler,), {"api": api})
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    server.daemon_threads = True
+    return server, api
