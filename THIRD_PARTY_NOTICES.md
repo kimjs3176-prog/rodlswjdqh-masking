@@ -59,7 +59,7 @@ PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브�
 
 ## 업무수첩 (`WorkNote.exe`)
 
-업무수첩은 Python 기본 기능만으로 동작하며, 위 표의 Python·PyInstaller 부트로더 외에 아래 구성 요소가 포함되어 있습니다.
+업무수첩에는 위 표의 Python·PyInstaller 부트로더와 PyMuPDF / MuPDF(파일 찾기에서 PDF 글자를 읽는 데 사용, AGPL-3.0, 아래 「MuPDF 내부 구성 요소」 포함) 외에 아래 구성 요소가 포함되어 있습니다. 한글(.hwp) 읽기는 직접 만든 코드(`worknote/hwp.py`)로 합니다.
 
 | 구성 요소 | 용도 | 저작권자 | 라이선스 | 전문 | 소스 |
 |---|---|---|---|---|---|

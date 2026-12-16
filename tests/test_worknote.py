@@ -395,3 +395,146 @@ def test_window_alive_signals(web):
     assert get_status == 200 and web.api.bye_at is not None
     web("ping")
     assert web.api.bye_at is None
+
+
+# ---------------------------------------------------------------- PDF·옛 한글(.hwp) 내용
+
+import struct
+import zlib
+
+from worknote.hwp import Cfb, hwp_text
+
+FREE, END, FATSECT = 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD
+
+
+def make_cfb(streams: dict) -> bytes:
+    """시험용 복합 파일(.hwp 의 겉 형식)을 만든다. 길은 '이름' 또는 '폴더/이름' (폴더는 한 겹만)."""
+    def pad(data, size):
+        return data + b"\0" * (-len(data) % size)
+
+    folders = sorted({p.split("/")[0] for p in streams if "/" in p})
+    top = sorted([p for p in streams if "/" not in p] + folders, key=lambda n: (len(n), n.upper()))
+    names = ["Root Entry", *top]
+    for folder in folders:
+        names += sorted((p for p in streams if p.startswith(folder + "/")), key=lambda n: (len(n), n.upper()))
+    index = {name: i for i, name in enumerate(names)}
+
+    mini, minifat, big, place = b"", [], [], {}
+    for path, data in streams.items():
+        if len(data) < 4096:
+            first = len(mini) // 64
+            count = max(1, -(-len(data) // 64))
+            minifat += [*range(first + 1, first + count), END]
+            mini += pad(data, 64) or b"\0" * 64
+            place[path] = first
+        else:
+            big.append(path)
+
+    sectors, fat = [], []
+
+    def put(data):
+        first = len(sectors)
+        chunks = [pad(data, 512)[i:i + 512] for i in range(0, max(len(data), 1), 512)]
+        sectors.extend(chunks)
+        fat.extend([*range(first + 1, first + len(chunks)), END])
+        return first
+
+    dir_sectors = -(-len(names) * 128 // 512)
+    dir_start = put(b"\0" * (dir_sectors * 512))
+    minifat_start = put(struct.pack(f"<{len(minifat)}I", *minifat) + b"\xff" * (-len(minifat) * 4 % 512)) if minifat else END
+    mini_start = put(mini) if mini else END
+    for path in big:
+        place[path] = put(streams[path])
+    fat_start = len(sectors)
+    fat.append(FATSECT)
+    sectors.append(struct.pack("<128I", *(fat + [FREE] * (128 - len(fat)))))
+
+    def entry(name, kind, child=FREE, right=FREE, start=0, size=0):
+        raw = name.encode("utf-16-le")
+        return raw.ljust(64, b"\0") + struct.pack("<HBB3I", len(raw) + 2, kind, 1, FREE, right, child) + b"\0" * 36 + struct.pack("<IQ", start, size)
+
+    def siblings(group):
+        return {name: (index[group[i + 1]] if i + 1 < len(group) else FREE) for i, name in enumerate(group)}
+
+    right = siblings(top)
+    for folder in folders:
+        right.update(siblings([n for n in names if n.startswith(folder + "/")]))
+    table = [entry("Root Entry", 5, child=index[top[0]] if top else FREE, start=mini_start, size=len(mini))]
+    for name in names[1:]:
+        if name in folders:
+            kids = [n for n in names if n.startswith(name + "/")]
+            table.append(entry(name, 1, child=index[kids[0]], right=right[name]))
+        else:
+            table.append(entry(name.split("/")[-1], 2, right=right[name], start=place[name], size=len(streams[name])))
+    directory = pad(b"".join(table), 512)
+    for i in range(dir_sectors):
+        sectors[dir_start + i] = directory[i * 512:(i + 1) * 512]
+
+    header = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 16 + struct.pack("<HHHHH", 0x3E, 3, 0xFFFE, 9, 6) + b"\0" * 6
+    header += struct.pack("<8I", 0, 1, dir_start, 0, 4096, minifat_start, 1 if minifat else 0, END) + struct.pack("<I", 0)
+    header += struct.pack("<109I", fat_start, *[FREE] * 108)
+    return header + b"".join(sectors)
+
+
+def hwp_record(tag, payload, level=0):
+    if len(payload) < 0xFFF:
+        return struct.pack("<I", tag | level << 10 | len(payload) << 20) + payload
+    return struct.pack("<II", tag | level << 10 | 0xFFF << 20, len(payload)) + payload
+
+
+def hwp_paragraph(text, level=0):
+    text = text.replace("\t", "\t" + "\0" * 6 + "\t")              # 한글의 탭은 8자리를 차지한다
+    return hwp_record(66, b"\0" * 22, level) + hwp_record(67, (text + "\r").encode("utf-16-le"), level + 1)
+
+
+def make_hwp(paragraphs, compressed=True, flags=0, preview=""):
+    section_def = "\x02" + "dces" + "\0\0\0" * 2 + "\x02"        # 구역 정의: 8자리를 차지하는 제어 문자
+    body = hwp_paragraph(section_def[:8] + paragraphs[0]) + b"".join(hwp_paragraph(p, 1) for p in paragraphs[1:])
+    if compressed:
+        squeeze = zlib.compressobj(wbits=-15)
+        body = squeeze.compress(body) + squeeze.flush()
+    header = b"HWP Document File".ljust(32, b"\0") + struct.pack("<II", 0x05000300, flags | (1 if compressed else 0))
+    return make_cfb({"FileHeader": header.ljust(256, b"\0"), "BodyText/Section0": body, "PrvText": preview.encode("utf-16-le"),
+                     "DocInfo": b"\x01" * 100})
+
+
+def test_cfb_reads_small_and_large_streams():
+    big = bytes(range(256)) * 40                                  # 4096바이트를 넘으면 큰 구역에 들어간다
+    cfb = Cfb(make_cfb({"작은것": b"abc", "큰것": big, "폴더/안쪽": b"x" * 200, "폴더/빈것": b""}))
+    assert sorted(cfb.streams) == ["작은것", "큰것", "폴더/빈것", "폴더/안쪽"]
+    assert cfb.read("작은것") == b"abc" and cfb.read("큰것") == big and cfb.read("폴더/안쪽") == b"x" * 200 and cfb.read("폴더/빈것") == b""
+    for broken in (b"", b"PK\x03\x04" + b"\0" * 600, make_cfb({"a": b"1"})[:700]):
+        with pytest.raises((ValueError, struct.error)):
+            Cfb(broken)
+
+
+def test_hwp_text(tmp_path):
+    path = tmp_path / "문서.hwp"
+    long = "긴 문단 " * 600                                        # 기록 크기를 따로 적는 큰 문단
+    path.write_bytes(make_hwp(["예산 집행 계획", "표 안의\t글자와 😀 그림", long]))
+    text = hwp_text(str(path))
+    assert text.split("\n")[0] == " 예산 집행 계획" and "표 안의 글자와 😀 그림" in text and text.rstrip().endswith("긴 문단")
+    path.write_bytes(make_hwp(["압축하지 않은 문서"], compressed=False))
+    assert "압축하지 않은 문서" in hwp_text(str(path))
+    path.write_bytes(make_hwp(["잠긴 본문"], flags=2, preview="미리보기 글"))       # 암호 문서는 미리보기 글만
+    assert hwp_text(str(path)) == "미리보기 글"
+    path.write_bytes(make_cfb({"FileHeader": b"Other Format".ljust(256, b"\0")}))
+    with pytest.raises(ValueError):
+        hwp_text(str(path))
+
+
+def test_search_inside_hwp_and_pdf(tmp_path):
+    (tmp_path / "옛 한글.hwp").write_bytes(make_hwp(["지체상금은 계약 금액의 일부로 한다"]))
+    (tmp_path / "깨진.hwp").write_bytes(b"\xd0\xcf\x11\xe0 broken")
+    hits = list(filesearch.search([tmp_path], "지체상금", content=True))
+    assert [(h.name, h.where) for h in hits] == [("옛 한글.hwp", "내용")] and "지체상금은 계약 금액" in hits[0].snippet
+
+    pymupdf = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 100), "Delivery deadline 2026-12-20", fontsize=12)
+    doc.save(tmp_path / "contract.pdf")
+    doc.close()
+    (tmp_path / "broken.pdf").write_bytes(b"%PDF-1.7 broken")
+    assert filesearch.PDF_OK
+    hits = list(filesearch.search([tmp_path], "deadline", content=True))
+    assert [(h.name, h.where) for h in hits] == [("contract.pdf", "내용")] and "Delivery deadline" in hits[0].snippet

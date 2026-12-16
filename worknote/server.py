@@ -75,6 +75,7 @@ class Api:
         data["version"] = __version__
         data["today"] = date.today().isoformat()
         data["file_types"] = {k: list(v) for k, v in filesearch.TYPES.items()}
+        data["pdf_ok"] = filesearch.PDF_OK
         data["data_path"] = str(self.store.path or "")
         return data
 

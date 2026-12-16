@@ -29,7 +29,7 @@ jobs:
           python-version: "3.14"
 
       - name: 빌드 도구 설치
-        run: pip install -r requirements-build.txt
+        run: pip install -r requirements.txt -r requirements-build.txt
 
       - name: 테스트
         run: python -m pytest tests/test_worknote.py -q

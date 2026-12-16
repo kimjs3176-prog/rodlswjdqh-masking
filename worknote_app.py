@@ -38,6 +38,17 @@ def selftest() -> int:
         if sorted(h.name for h in filesearch.search([docs], "예산 집행", content=True)) != ["계획.docx", "출장 보고서.txt"]:
             return 5
 
+        # PDF 를 읽는 구성 요소가 exe 에 들어갔는지
+        if not filesearch.PDF_OK:
+            return 8
+        import pymupdf
+
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((72, 72), "Budget plan 2026")
+            pdf.save(str(docs / "plan.pdf"))
+        if [h.name for h in filesearch.search([docs], "budget plan", content=True)] != ["plan.pdf"]:
+            return 9
+
         # 화면 파일(웹·글꼴)이 exe 에 들어갔고, 서버를 거쳐 읽고 쓸 수 있는지
         import json
         import threading

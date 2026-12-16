@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import fnmatch
 import html
+import importlib.util
 import os
 import re
 import stat
@@ -16,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
+from .hwp import hwp_text
 from .store import _CHOSUNG, chosung
 
 # 화면의 '종류' 목록
@@ -30,8 +32,29 @@ TYPES: dict[str, tuple[str, ...]] = {
 # 내용을 읽을 수 있는 형식
 TEXT_EXTS = {".txt", ".csv", ".md", ".log", ".json", ".xml", ".html", ".htm", ".ini", ".py", ".sql", ".bat", ".rtf"}
 ZIP_EXTS = {".docx", ".xlsx", ".xlsm", ".pptx", ".hwpx"}
-CONTENT_EXTS = TEXT_EXTS | ZIP_EXTS
+# PDF 는 PyMuPDF 가 있을 때만 읽는다 (exe 와 실행.bat 에는 들어 있다)
+PDF_OK = importlib.util.find_spec("pymupdf") is not None
+CONTENT_EXTS = TEXT_EXTS | ZIP_EXTS | {".hwp"} | ({".pdf"} if PDF_OK else set())
 MAX_CONTENT_BYTES = 20 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 150 * 1024 * 1024      # PDF·hwp 는 그림 때문에 파일이 커도 글은 적다
+MAX_PDF_PAGES = 3000
+_pdf_lock = threading.Lock()                # MuPDF 는 여러 스레드에서 한꺼번에 쓰면 안 된다
+
+
+def content_limit(ext: str) -> int:
+    return MAX_DOCUMENT_BYTES if ext in (".pdf", ".hwp") else MAX_CONTENT_BYTES
+
+
+def pdf_text(path: str) -> str:
+    """PDF 의 글자. 스캔한(그림뿐인) 쪽과 암호가 걸린 문서는 읽지 못한다."""
+    import pymupdf
+
+    with _pdf_lock:
+        pymupdf.TOOLS.mupdf_display_errors(False)
+        with pymupdf.open(path) as doc:
+            if doc.needs_pass:
+                return ""
+            return "\n".join(doc[i].get_text() for i in range(min(doc.page_count, MAX_PDF_PAGES)))
 # 찾을 일이 거의 없고 파일만 많은 폴더 (직접 고른 폴더는 그대로 찾는다)
 SKIP_DIRS = {"windows", "$recycle.bin", "system volume information", "appdata", "node_modules", "program files",
              "program files (x86)", "programdata", "__pycache__"}
@@ -136,6 +159,10 @@ def read_text(path: str) -> str:
                     xml = z.read(info).decode("utf-8", "ignore")
                     parts.append(html.unescape(re.sub(r"<[^>]+>", "", xml)))
             return "\n".join(parts)
+        if ext == ".hwp":
+            return hwp_text(path)
+        if ext == ".pdf" and PDF_OK:
+            return pdf_text(path)
         if ext in TEXT_EXTS:
             with open(path, "rb") as f:
                 data = f.read(MAX_CONTENT_BYTES)
@@ -145,7 +172,7 @@ def read_text(path: str) -> str:
                 return data.decode("utf-8-sig")
             except UnicodeDecodeError:
                 return data.decode("cp949", "ignore")
-    except (OSError, zipfile.BadZipFile, KeyError, RuntimeError, ValueError):
+    except Exception:                       # noqa: BLE001 — 망가진 파일 하나 때문에 찾기가 멈추면 안 된다
         pass
     return ""
 
@@ -226,7 +253,7 @@ def search(folders, text: str = "", exts: tuple[str, ...] = (), since: float | N
         where = clip = ""
         if matcher.name(norm):
             where = "이름"
-        elif content and words and ext in CONTENT_EXTS and size <= MAX_CONTENT_BYTES and matcher.allows(norm):
+        elif content and words and ext in CONTENT_EXTS and size <= content_limit(ext) and matcher.allows(norm):
             raw = read_text(os.path.join(folder, name))
             body = _norm(raw)
             if all(w in body for w in words):

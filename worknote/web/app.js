@@ -581,7 +581,7 @@ function filesPage() {
       status.textContent = view.indexed ? `파일 ${view.indexed.toLocaleString()}개를 바로 찾을 수 있습니다${view.building ? ' (폴더를 훑는 중…)' : ''}` : view.building ? '폴더를 훑는 중…' : '';
       list.replaceChildren(...shelf('고정한 파일', pins()), ...shelf('최근에 연 파일', jsonSetting('file_opened').filter((p) => !pins().includes(p))),
         h('div', { class: 'empty' }, h('strong', null, '이름이 기억나는 만큼만 적어 보세요'),
-          '치는 대로 바로 찾습니다. 첫소리(ㅊㅈㅂㄱㅅ)만 적어도 되고, 빼고 싶은 말은 앞에 - 를 붙입니다. ‘내용에서도 찾기’를 켜고 Enter 를 누르면 글·워드·엑셀·파워포인트·한글(hwpx) 속 글자까지 찾습니다.',
+          '치는 대로 바로 찾습니다. 첫소리(ㅊㅈㅂㄱㅅ)만 적어도 되고, 빼고 싶은 말은 앞에 - 를 붙입니다. ‘내용에서도 찾기’를 켜고 Enter 를 누르면 글·워드·엑셀·파워포인트·한글(hwp·hwpx)' + (S.pdf_ok ? '·PDF' : '') + ' 속 글자까지 찾습니다. 스캔한 PDF 와 암호가 걸린 문서는 읽지 못합니다.',
           recent.length ? h('div', { class: 'chips', style: 'justify-content:center;margin-top:16px' }, recent.map((r) => h('button', { class: 'chip', type: 'button', onclick: () => { view.text = r; input.value = r; instant(); } }, r))) : null));
       return;
     }
