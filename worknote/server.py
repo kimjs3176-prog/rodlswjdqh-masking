@@ -59,6 +59,7 @@ class Api:
         self.token = token or secrets.token_urlsafe(24)
         self.lock = threading.Lock()
         self.job: dict | None = None
+        self.index = filesearch.Index()
         self.last_seen = time.monotonic()
         self.bye_at: float | None = None       # 창이 닫히며 알려 온 시각
         self.opener, self.revealer = open_path, reveal      # 시험할 때 바꿔 끼운다
@@ -131,16 +132,30 @@ class Api:
 
     # ------------------------------------------------------------ 파일 찾기
 
-    def do_search(self, body):
+    @staticmethod
+    def _since(body) -> float | None:
+        days = PERIOD_DAYS.get(body.get("period"))
+        if days == 1:
+            return datetime.combine(date.today(), datetime.min.time()).timestamp()
+        return time.time() - days * 86400 if days else None
+
+    @staticmethod
+    def _folders(body) -> list[str]:
         folders = [f for f in body.get("folders", []) if isinstance(f, str) and os.path.isdir(f)]
         if not folders:
             raise ApiError("찾을 폴더가 없습니다. 폴더를 먼저 추가하세요.")
-        since = None
-        days = PERIOD_DAYS.get(body.get("period"))
-        if days == 1:
-            since = datetime.combine(date.today(), datetime.min.time()).timestamp()
-        elif days:
-            since = time.time() - days * 86400
+        return folders
+
+    def do_find(self, body):
+        """색인에서 이름으로 바로 찾는다 (글자를 칠 때마다 부른다)."""
+        self.index.ensure(self._folders(body), refresh=bool(body.get("refresh")))
+        return self.index.find(text=str(body.get("text", "")), exts=tuple(body.get("exts") or ()), since=self._since(body),
+                               sort=str(body.get("sort") or "new"), limit=max(1, min(int(body.get("limit") or 200), 2000)))
+
+    def do_search(self, body):
+        """폴더를 직접 훑으며 파일 내용까지 찾는다 (오래 걸릴 수 있어 조금씩 받아 간다)."""
+        folders = self._folders(body)
+        since = self._since(body)
         self.do_stop(None)
         job = self.job = {"id": secrets.token_hex(6), "hits": [], "done": False, "progress": filesearch.Progress()}
 
@@ -150,7 +165,7 @@ class Api:
                                              since=since, content=bool(body.get("content")),
                                              recursive=body.get("recursive", True), progress=job["progress"]):
                     job["hits"].append({"path": hit.path, "name": hit.name, "folder": hit.folder, "size": hit.size,
-                                        "mtime": hit.mtime, "where": hit.where})
+                                        "mtime": hit.mtime, "where": hit.where, "snippet": hit.snippet})
             finally:
                 job["done"] = True
 

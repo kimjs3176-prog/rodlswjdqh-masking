@@ -196,6 +196,61 @@ def test_search_in_content(docs):
     assert names(filesearch.search([docs], "예산 집행")) == []                                  # 꺼 두면 이름만
 
 
+def test_initials_exclusion_and_wildcards(docs):
+    assert names(filesearch.search([docs], "ㅊㅈㅂㄱㅅ")) == ["출장 보고서.txt"]              # 첫소리 (띄어쓰기 무시)
+    assert names(filesearch.search([docs], "출장 -계획")) == ["출장 보고서.txt"]              # 빼는 말
+    assert names(filesearch.search([docs], "-출장 *.docx")) == ["계획.docx"]
+    assert names(filesearch.search([docs], "예산 -계획", content=True)) == ["예산.csv", "출장 보고서.txt"]   # 내용으로 찾아도 이름 조건은 지킨다
+    assert names(filesearch.search([docs], "집행 *.txt", content=True)) == ["출장 보고서.txt"]
+
+
+def test_content_hit_has_snippet(docs):
+    (docs / "긴 글.txt").write_text("머리말 " * 40 + "지체상금은 계약 금액의 일부로 한다 " + "맺음말 " * 40, encoding="utf-8")
+    hit = next(iter(filesearch.search([docs], "지체상금", content=True)))
+    assert hit.where == "내용" and "지체상금은 계약 금액" in hit.snippet and hit.snippet.startswith("…") and len(hit.snippet) < 130
+    assert next(iter(filesearch.search([docs], "출장 보고"))).snippet == ""
+
+
+def test_index_finds_instantly(docs):
+    index = filesearch.Index()
+    index.ensure([docs])
+    index.wait()
+    assert not index.building and index.find("\0")["indexed"] == 5
+    found = index.find("출장")
+    assert sorted(h["name"] for h in found["hits"]) == ["출장 계획.docx", "출장 보고서.txt"] and found["total"] == 2
+    assert found["counts"] == {"": 2, "문서 (한글·워드·PDF·글)": 2}
+    assert found["hits"][0]["path"].endswith(found["hits"][0]["name"]) and os.path.exists(found["hits"][0]["path"])
+    assert [h["name"] for h in index.find("ㅎㅇ")["hits"]] == ["회의 안건.hwp"]
+    assert [h["name"] for h in index.find("", exts=(".csv",))["hits"]] == ["예산.csv"]
+    assert [h["name"] for h in index.find("", sort="name", limit=2)["hits"]] == ["계획.docx", "예산.csv"]
+    assert index.find("", sort="name", limit=2)["total"] == 5
+    assert [h["name"] for h in index.find("", sort="size")["hits"]][0] == "계획.docx"
+    old = docs / "출장 보고서.txt"
+    os.utime(old, (time.time() - 90 * 86400,) * 2)
+    index.ensure([docs], refresh=True)
+    index.wait()
+    assert [h["name"] for h in index.find("출장", since=time.time() - 86400)["hits"]] == ["출장 계획.docx"]
+
+
+def test_index_follows_new_files_and_folders(docs, tmp_path):
+    index = filesearch.Index()
+    index.ensure([docs])
+    index.wait()
+    (docs / "새 출장 일정.txt").write_text("x", encoding="utf-8")
+    index.ensure([docs])                        # 방금 만든 색인은 그대로 쓴다
+    index.wait()
+    assert index.find("일정")["total"] == 0
+    index.ensure([docs], refresh=True)          # 새로 고치면 보인다
+    index.wait()
+    assert index.find("일정")["total"] == 1
+    other = tmp_path / "다른 곳"
+    other.mkdir()
+    (other / "일정표.xlsx").write_bytes(b"")
+    index.ensure([other])                       # 찾을 곳이 바뀌면 새로 만든다
+    index.wait()
+    assert [h["name"] for h in index.find("일정")["hits"]] == ["일정표.xlsx"]
+
+
 def test_overlapping_folders_are_searched_once(docs):
     assert names(filesearch.search([docs, docs / "2026", docs], "출장")) == ["출장 계획.docx", "출장 보고서.txt"]
 
@@ -320,6 +375,14 @@ def test_api_file_search_and_open(web, docs):
     path = result["hits"][0]["path"]
     assert web("open", {"path": path})[0] == 200 and web("reveal", {"path": path})[0] == 200 and web.opened == [path, path]
     assert web("open", {"path": str(docs / "없는 파일.txt")})[0] == 400
+
+    assert web("find", {"folders": [], "text": "출장"})[0] == 400
+    for _ in range(100):
+        found = web("find", {"folders": [str(docs)], "text": "출장", "sort": "name"})[1]
+        if not found["building"]:
+            break
+        time.sleep(0.05)
+    assert [h["name"] for h in found["hits"]] == ["출장 계획.docx", "출장 보고서.txt"] and found["indexed"] == 5
 
     listing = web("dirs", {"path": str(docs)})[1]
     assert [d["name"] for d in listing["dirs"]] == ["2026", "node_modules"] and listing["parent"] == str(docs.parent)

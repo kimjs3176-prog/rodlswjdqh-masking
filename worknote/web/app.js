@@ -8,7 +8,7 @@ const main = $('#main');
 let S = null;                                   // 받아 온 자료 전체
 const V = {                                     // 화면마다 기억할 것 (찾을 말, 고른 태그 등)
   notes: { q: '', tag: '' }, contacts: { q: '' }, meetings: { q: '' }, capture: 'notes',
-  files: { text: '', type: '모든 파일', period: '', content: false, recursive: true, sort: '', hits: [], status: '', running: false, job: null },
+  files: { text: '', type: '모든 파일', period: '', content: false, sort: 'new', limit: 200, hits: [], deep: [], total: 0, counts: {}, indexed: 0, building: false, note: '', running: false, job: null },
 };
 
 const ICONS = {
@@ -531,68 +531,116 @@ const EXT_KIND = { hwp: 'doc', hwpx: 'doc', doc: 'doc', docx: 'doc', txt: 'doc',
   ppt: 'slide', pptx: 'slide', pdf: 'pdf', png: 'img', jpg: 'img', jpeg: 'img', gif: 'img', bmp: 'img', webp: 'img', tif: 'img', tiff: 'img' };
 const PERIODS = [['', '전체'], ['today', '오늘'], ['week', '1주일'], ['month', '1달'], ['year', '1년']];
 const folders = () => (S.settings.file_folders || '').split('\n').filter(Boolean);
-const recentSearches = () => { try { return JSON.parse(S.settings.file_recent || '[]'); } catch { return []; } };
 function size(n) { if (n < 1024) return `${n} B`; let v = n / 1024; for (const u of ['KB', 'MB']) { if (v < 1024) return `${v.toFixed(1)} ${u}`; v /= 1024; } return `${v.toFixed(1)} GB`; }
+
+const jsonSetting = (key) => { try { const v = JSON.parse(S.settings[key] || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const asFile = (path) => { const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')); return { path, name: path.slice(cut + 1), folder: path.slice(0, cut) || path, where: '이름' }; };
+let findTimer = null, findSeq = 0;
 
 function filesPage() {
   const view = V.files;
-  const status = h('p', { class: 'status', 'aria-live': 'polite' }, view.status);
+  const status = h('p', { class: 'status', 'aria-live': 'polite' });
   const list = h('div', { class: 'files' });
-  const button = h('button', { class: 'btn primary', type: 'button' }, view.running ? '중지' : '찾기');
-  const input = h('input', { class: 'input', type: 'search', placeholder: '파일 이름에 들어 있는 말 (예: 출장 보고서, *.hwp)', value: view.text, 'aria-label': '찾을 말', oninput: (e) => { view.text = e.target.value; } });
+  const sorts = h('div', { class: 'chips' });
+  const types = h('div', { class: 'chips' });
+  const button = h('button', { class: 'btn primary', type: 'button' });
+  const input = h('input', { class: 'input', type: 'search', placeholder: '파일 이름 (예: 출장 보고서, ㅊㅈㅂㄱㅅ, *.hwp, 보고서 -임시)', value: view.text, 'aria-label': '찾을 말',
+    oninput: (e) => { view.text = e.target.value; view.deep = []; view.limit = 200; clearTimeout(findTimer); findTimer = setTimeout(instant, 130); } });
+  const idle = () => !view.text.trim() && view.type === '모든 파일' && !view.period;
+  const pins = () => jsonSetting('file_pins');
+
+  const open = (f) => api('open', { path: f.path }).then(() => setting('file_opened', JSON.stringify([f.path, ...jsonSetting('file_opened').filter((p) => p !== f.path)].slice(0, 8)))).catch((e) => toast(e.message));
   const row = (f) => {
     const ext = (f.name.includes('.') ? f.name.split('.').pop() : '').toLowerCase();
-    const open = () => api('open', { path: f.path }).catch((e) => toast(e.message));
-    return h('div', { class: 'file', ondblclick: open },
+    const pinned = pins().includes(f.path);
+    const star = h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(pinned), title: pinned ? '고정 풀기' : '자주 쓰는 파일로 고정', 'aria-label': pinned ? `${f.name} 고정 풀기` : `${f.name} 고정`,
+      onclick: async () => { await setting('file_pins', JSON.stringify(pinned ? pins().filter((p) => p !== f.path) : [f.path, ...pins()].slice(0, 30))); draw(); } }, pinned ? '★' : '☆');
+    return h('div', { class: 'file', ondblclick: () => open(f) },
       h('span', { class: `ext ${EXT_KIND[ext] || ''}`, 'aria-hidden': 'true' }, ext.slice(0, 5).toUpperCase() || '파일'),
-      h('div', { style: 'min-width:0' }, h('div', { class: 'n' }, highlight(f.name, view.text), f.where === '내용' ? h('span', { class: 'badge' }, '내용에 있음') : null), h('div', { class: 'p', title: f.folder }, f.folder)),
-      h('div', { class: 'acts' }, h('span', { class: 'meta' }, `${when(stampOf(f.mtime))}`, h('br'), size(f.size)),
-        h('button', { class: 'btn', type: 'button', onclick: open }, '열기'),
+      h('div', { style: 'min-width:0' },
+        h('div', { class: 'n' }, highlight(f.name, view.text.replace(/(^|\s)-\S+/g, ' ')), f.where === '내용' ? h('span', { class: 'badge' }, '내용에 있음') : null),
+        f.snippet ? h('div', { class: 'snip' }, highlight(f.snippet, view.text)) : null,
+        h('div', { class: 'p', title: f.folder }, f.folder)),
+      h('div', { class: 'acts' }, f.mtime ? h('span', { class: 'meta' }, when(stampOf(f.mtime)), h('br'), size(f.size)) : null, star,
+        h('button', { class: 'btn', type: 'button', onclick: () => open(f) }, '열기'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사')));
   };
-  const ordered = () => (view.sort === 'new' ? [...view.hits].sort((a, b) => b.mtime - a.mtime) : view.sort === 'name' ? [...view.hits].sort((a, b) => a.name.localeCompare(b.name, 'ko')) : view.hits);
-  const drawList = () => {
-    if (view.hits.length) return list.replaceChildren(...ordered().map(row));
-    const recent = recentSearches();
-    list.replaceChildren(view.running || view.status ? '' : h('div', { class: 'empty' }, h('strong', null, '이름이 기억나는 만큼만 적어 보세요'),
-      '띄어 쓴 낱말이 모두 들어 있는 파일을 찾습니다. ‘내용에서도’를 켜면 글·워드·엑셀·파워포인트·한글(hwpx) 속 글자까지 찾습니다.',
-      recent.length ? h('div', { class: 'chips', style: 'justify-content:center;margin-top:16px' }, recent.map((r) => h('button', { class: 'chip', type: 'button', onclick: () => { view.text = r; input.value = r; start(); } }, r))) : null));
-  };
-  const say = (text) => { view.status = text; status.textContent = text; };
+  const shelf = (title, paths) => (paths.length ? [h('h2', { style: 'margin:22px 0 8px' }, title), ...paths.map((p) => row(asFile(p)))] : []);
+  const choice = (key, value, label, after) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key] === value), onclick: () => { view[key] = value; view.limit = 200; after ? after() : filesPage(); } }, label);
 
-  async function start() {
+  function draw() {
+    button.textContent = view.running ? '중지' : view.content ? '내용까지 찾기' : '찾기';
+    types.replaceChildren(...Object.keys(S.file_types).map((t) => {
+      const n = idle() ? 0 : (view.counts[t === '모든 파일' ? '' : t] || 0);
+      return choice('type', t, [t.replace(/ \(.*/, ''), n ? h('span', { class: 'n-count' }, n.toLocaleString()) : null], () => { draw(); instant(); });
+    }));
+    if (idle()) {
+      const recent = jsonSetting('file_recent');
+      sorts.replaceChildren();
+      status.textContent = view.indexed ? `파일 ${view.indexed.toLocaleString()}개를 바로 찾을 수 있습니다${view.building ? ' (폴더를 훑는 중…)' : ''}` : view.building ? '폴더를 훑는 중…' : '';
+      list.replaceChildren(...shelf('고정한 파일', pins()), ...shelf('최근에 연 파일', jsonSetting('file_opened').filter((p) => !pins().includes(p))),
+        h('div', { class: 'empty' }, h('strong', null, '이름이 기억나는 만큼만 적어 보세요'),
+          '치는 대로 바로 찾습니다. 첫소리(ㅊㅈㅂㄱㅅ)만 적어도 되고, 빼고 싶은 말은 앞에 - 를 붙입니다. ‘내용에서도 찾기’를 켜고 Enter 를 누르면 글·워드·엑셀·파워포인트·한글(hwpx) 속 글자까지 찾습니다.',
+          recent.length ? h('div', { class: 'chips', style: 'justify-content:center;margin-top:16px' }, recent.map((r) => h('button', { class: 'chip', type: 'button', onclick: () => { view.text = r; input.value = r; instant(); } }, r))) : null));
+      return;
+    }
+    const all = [...view.hits, ...view.deep];
+    sorts.replaceChildren(...(all.length > 1 ? [choice('sort', 'new', '최근 고친 순', instant), choice('sort', 'name', '이름순', instant), choice('sort', 'size', '큰 파일순', instant)] : []));
+    const parts = [];
+    if (view.running) parts.push('파일 내용을 읽는 중…');
+    parts.push(view.total ? `이름으로 ${view.total.toLocaleString()}개` : '이름으로 찾은 파일이 없습니다');
+    if (view.deep.length) parts.push(`내용에서 ${view.deep.length.toLocaleString()}개`);
+    if (view.building) parts.push(`폴더를 훑는 중 (${view.indexed.toLocaleString()}개째)`);
+    status.replaceChildren(...[parts.join(' · '), view.note ? ` · ${view.note}` : '',
+      !view.building && view.indexed ? h('button', { class: 'quiet', type: 'button', style: 'margin-left:6px', title: '새로 생긴 파일이 안 보일 때', onclick: () => instant(true) }, '목록 새로 고침') : null].filter(Boolean));
+    list.replaceChildren(...[...all.map(row),
+      view.total > view.hits.length ? h('button', { class: 'btn', type: 'button', style: 'margin:14px auto', onclick: () => { view.limit += 400; instant(); } }, `더 보기 (${(view.total - view.hits.length).toLocaleString()}개 남음)`) : null,
+      !all.length && !view.running && !view.building ? h('div', { class: 'empty' }, h('strong', null, '찾은 파일이 없습니다'), view.content ? '낱말을 줄이거나 찾을 곳을 넓혀 보세요.' : '낱말을 줄이거나, ‘내용에서도 찾기’를 켜고 Enter 를 눌러 보세요.') : null].filter(Boolean));
+  }
+
+  async function instant(refresh) {              // 색인에서 이름으로 바로 찾기
+    const seq = ++findSeq;
+    let r;
+    try {
+      r = await api('find', { folders: folders(), text: idle() ? '\u0000' : view.text, exts: S.file_types[view.type], period: view.period, sort: view.sort, limit: view.limit, refresh: refresh === true });
+    } catch (e) { view.hits = []; view.total = 0; view.note = e.message; draw(); return; }
+    if (seq !== findSeq || !list.isConnected) return;       // 그사이 더 쳤거나 다른 화면으로 갔다
+    Object.assign(view, { hits: idle() ? [] : r.hits, total: idle() ? 0 : r.total, counts: r.counts, indexed: r.indexed, building: r.building, note: '' });
+    draw();
+    if (r.building) setTimeout(() => { if (seq === findSeq) instant(); }, 400);
+  }
+
+  async function deep() {                        // 폴더를 직접 훑으며 내용까지 찾기
     const text = view.text.trim();
-    if (!text && view.type === '모든 파일' && !view.period) { say('찾을 말을 적거나 종류·기간을 고르세요.'); input.focus(); return; }
-    view.hits = []; view.running = true; button.textContent = '중지'; drawList(); say('찾는 중…');
-    if (text) setting('file_recent', JSON.stringify([text, ...recentSearches().filter((r) => r !== text)].slice(0, 6)));
+    if (!text) { toast('내용에서 찾을 말을 적어 주세요'); input.focus(); return; }
+    view.deep = []; view.running = true; draw();
     let job;
     try {
-      ({ job } = await api('search', { folders: folders(), text, exts: S.file_types[view.type], period: view.period, content: view.content, recursive: view.recursive }));
-    } catch (e) { view.running = false; button.textContent = '찾기'; say(e.message); return; }
+      ({ job } = await api('search', { folders: folders(), text, exts: S.file_types[view.type], period: view.period, content: true }));
+    } catch (e) { view.running = false; view.note = e.message; draw(); return; }
     view.job = job;
+    let from = 0;
     while (view.job === job) {
       let r;
-      try { r = await api('poll', { job, from: view.hits.length }); } catch { break; }
+      try { r = await api('poll', { job, from }); } catch { break; }
       if (r.stale) return;
-      view.hits.push(...r.hits);
-      const onScreen = route().page === 'files' && list.isConnected;
-      if (onScreen && r.hits.length) { if (view.sort) drawList(); else list.append(...r.hits.map(row)); }
-      const counts = `${view.hits.length.toLocaleString()}개 찾음, 살펴본 파일 ${r.scanned.toLocaleString()}개`;
-      if (r.done) {
-        view.running = false; button.textContent = '찾기';
-        say(r.truncated ? `너무 많아 ${r.limit.toLocaleString()}개까지만 보여 줍니다. 찾을 말을 더 적어 보세요.` : r.stopped ? `멈췄습니다. ${counts}` : view.hits.length ? counts : `찾은 파일이 없습니다. 살펴본 파일 ${r.scanned.toLocaleString()}개`);
-        if (!view.hits.length) drawList();
-        return;
-      }
-      say(`찾는 중… ${counts}`);
-      await new Promise((ok) => setTimeout(ok, 220));
+      from += r.hits.length;
+      view.deep.push(...r.hits.filter((f) => f.where === '내용'));
+      if (r.done) { view.running = false; view.note = r.truncated ? `너무 많아 ${r.limit.toLocaleString()}개까지만 살폈습니다` : r.stopped ? '멈췄습니다' : ''; }
+      if (list.isConnected) draw();
+      if (r.done) return;
+      await new Promise((ok) => setTimeout(ok, 250));
     }
   }
-  button.addEventListener('click', () => (view.running ? api('stop') : start()));
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) start(); });
-  const choice = (key, value, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key] === value), onclick: () => { view[key] = value; filesPage(); } }, label);
-  const toggle = (key, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key]), onclick: () => { view[key] = !view[key]; filesPage(); } }, label);
+  const submit = () => {
+    const text = view.text.trim();
+    if (text) setting('file_recent', JSON.stringify([text, ...jsonSetting('file_recent').filter((r) => r !== text)].slice(0, 6)));
+    if (view.running) return api('stop');
+    return view.content ? deep() : instant();
+  };
+  button.addEventListener('click', submit);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { clearTimeout(findTimer); submit(); } });
 
   main.replaceChildren(h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('h1', null, h('span', { class: 'hl' }, '파일 찾기'))),
@@ -602,12 +650,13 @@ function filesPage() {
         folders().map((f) => h('span', { class: 'chip', title: f }, f.split(/[\\/]/).filter(Boolean).pop() || f,
           h('button', { class: 'x quiet', type: 'button', style: 'padding:0 2px', 'aria-label': `${f} 빼기`, onclick: async () => { await setting('file_folders', folders().filter((x) => x !== f).join('\n')); filesPage(); } }, '✕'))),
         h('button', { class: 'chip', type: 'button', onclick: () => pickFolder(async (path) => { await setting('file_folders', [...new Set([...folders(), path])].join('\n')); filesPage(); }) }, '+ 폴더 추가'))),
-      h('div', { class: 'line' }, h('span', null, '종류'), h('div', { class: 'chips' }, Object.keys(S.file_types).map((t) => choice('type', t, t.replace(/ \(.*/, ''))))),
-      h('div', { class: 'line' }, h('span', null, '고친 때'), h('div', { class: 'chips' }, PERIODS.map(([v, l]) => choice('period', v, l)), h('span', { style: 'width:10px' }), toggle('content', '내용에서도 찾기'), toggle('recursive', '하위 폴더까지')))),
-    h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px' }, status,
-      view.hits.length > 1 ? h('div', { class: 'chips' }, choice('sort', '', '찾은 순'), choice('sort', 'new', '최근 고친 순'), choice('sort', 'name', '이름순')) : null),
+      h('div', { class: 'line' }, h('span', null, '종류'), types),
+      h('div', { class: 'line' }, h('span', null, '고친 때'), h('div', { class: 'chips' }, PERIODS.map(([v, l]) => choice('period', v, l)), h('span', { style: 'width:10px' }),
+        h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.content), onclick: () => { view.content = !view.content; if (!view.content) view.deep = []; filesPage(); } }, '내용에서도 찾기')))),
+    h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px' }, status, sorts),
     list));
-  drawList();
+  draw();
+  instant();
   if (!view.hits.length) input.focus();
 }
 const stampOf = (sec) => { const d = new Date(sec * 1000); return `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
@@ -649,7 +698,7 @@ function openPalette() {
     for (const a of S.actions) if (matches(`${a.task} ${a.owner}`, q)) out.push({ kind: '할 일', title: a.task, desc: [a.owner, a.done ? '완료' : ''].filter(Boolean).join(' · '), run: () => go('meetings', a.meeting_id) });
     for (const s of S.stickies) if (matches(s.body, q)) out.push({ kind: '쪽지', title: firstLine(s.body, '빈 쪽지'), run: () => go('stickies') });
     out.sort((x, y) => matches(y.title, q) - matches(x.title, q));      // 이름·제목에 맞는 것을 먼저 (나머지 순서는 그대로)
-    out.push({ kind: '파일', title: `‘${q.trim()}’ 파일 찾기`, desc: '내 PC 에서', run: () => { V.files.text = q.trim(); V.files.hits = []; V.files.status = ''; go('files'); requestAnimationFrame(() => $('.finder .btn')?.click()); } });
+    out.push({ kind: '파일', title: `‘${q.trim()}’ 파일 찾기`, desc: '내 PC 에서', run: () => { Object.assign(V.files, { text: q.trim(), hits: [], deep: [], limit: 200 }); go('files'); } });
     return out.slice(0, 40);
   };
   let found = [], at = 0;

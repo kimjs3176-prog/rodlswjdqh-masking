@@ -9,11 +9,14 @@ import os
 import re
 import stat
 import threading
+import time
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
+
+from .store import _CHOSUNG, chosung
 
 # 화면의 '종류' 목록
 TYPES: dict[str, tuple[str, ...]] = {
@@ -43,6 +46,7 @@ class Hit:
     size: int
     mtime: float
     where: str = "이름"      # "이름" 또는 "내용"
+    snippet: str = ""        # 내용에서 찾았을 때 그 둘레의 글
 
 
 @dataclass
@@ -57,16 +61,62 @@ def _norm(text: str) -> str:
     return unicodedata.normalize("NFC", text).casefold()
 
 
-def name_matches(name: str, words: list[str]) -> bool:
-    """낱말이 모두 이름에 들어 있는지. * 와 ? 가 있는 낱말은 이름 전체와 견준다 (예: *.hwp, 보고서*)."""
-    name = _norm(name)
-    for word in words:
-        if "*" in word or "?" in word:
-            if not fnmatch.fnmatchcase(name, word):
-                return False
-        elif word not in name:
+class Matcher:
+    """찾을 말을 한 번 풀어 두고 파일 이름마다 견준다.
+
+    낱말은 모두 들어 있어야 한다. `*`·`?` 가 있으면 이름 전체와 견주고(*.hwp, 보고서*),
+    첫소리만 적으면 첫소리로 견주고(ㅊㅈㅂㄱㅅ → 출장보고서), `-낱말` 은 그 말이 든 파일을 뺀다.
+    """
+
+    def __init__(self, text: str):
+        self.plain: list[str] = []          # 이름(또는 내용)에 들어 있어야 하는 말
+        self.wild: list[re.Pattern] = []
+        self.initials: list[str] = []
+        self.exclude: list[str] = []
+        for word in _norm(text).split():
+            if word.startswith("-") and len(word) > 1:
+                self.exclude.append(word[1:])
+            elif "*" in word or "?" in word:
+                self.wild.append(re.compile(fnmatch.translate(word)))
+            elif all(ch in _CHOSUNG for ch in word):
+                self.initials.append(word)
+            else:
+                self.plain.append(word)
+
+    def allows(self, name: str) -> bool:
+        """이름으로만 따지는 조건(빼는 말, * 무늬). 내용에서 찾을 때도 지킨다."""
+        return not any(word in name for word in self.exclude) and all(p.match(name) for p in self.wild)
+
+    def name(self, name: str, first: str | None = None) -> bool:
+        """name 은 _norm 을 거친 파일 이름. first 는 미리 구해 둔 첫소리(없으면 여기서 구한다)."""
+        if not self.allows(name):
             return False
-    return True
+        for word in self.plain:
+            if word not in name:
+                return False
+        if self.initials:
+            if first is None:
+                first = chosung(name).replace(" ", "")
+            for word in self.initials:
+                if word not in first:
+                    return False
+        return True
+
+
+def name_matches(name: str, words: list[str]) -> bool:
+    return Matcher(" ".join(words)).name(_norm(name))
+
+
+def snippet(text: str, words: list[str], width: int = 46) -> str:
+    """내용에서 찾은 말 둘레의 글 한 토막."""
+    flat = re.sub(r"\s+", " ", unicodedata.normalize("NFC", text))
+    low = flat.casefold()
+    at = min((i for i in (low.find(w) for w in words) if i >= 0), default=-1)
+    if at < 0 or len(low) != len(flat):
+        return flat[:width * 2].strip()
+    start = max(0, at - width)
+    end = min(len(flat), at + width + width // 2)
+    return ("…" if start else "") + flat[start:end].strip() + ("…" if end < len(flat) else "")
 
 
 def read_text(path: str) -> str:
@@ -123,19 +173,9 @@ def _roots(folders) -> list[str]:
     return [str(p) for p in paths if not any(o != p and o in p.parents for o in paths)]
 
 
-def search(folders, text: str = "", exts: tuple[str, ...] = (), since: float | None = None, content: bool = False,
-           recursive: bool = True, hidden: bool = False, progress: Progress | None = None) -> Iterator[Hit]:
-    """조건에 맞는 파일을 찾는 대로 하나씩 내놓는다.
-
-    text 는 띄어 쓴 낱말이 모두 이름에 들어 있어야 한다. content 가 켜져 있으면 이름에 없어도
-    파일 내용에 모두 들어 있으면 찾는다. since 는 이 시각 뒤에 고친 파일만.
-    """
+def walk(folders, recursive: bool = True, hidden: bool = False, progress: Progress | None = None):
+    """폴더 아래의 파일을 (이름, 폴더, 크기, 고친 때) 로 하나씩 내놓는다."""
     progress = progress or Progress()
-    words = _norm(text).split()
-    plain = [w.replace("*", "").replace("?", "") for w in words]
-    plain = [w for w in plain if w]
-    exts = tuple(e.lower() for e in exts)
-    found = 0
     stack = _roots(folders)[::-1]
     while stack:
         if progress.stop.is_set():
@@ -158,29 +198,137 @@ def search(folders, text: str = "", exts: tuple[str, ...] = (), since: float | N
                     continue
                 if not entry.is_file(follow_symlinks=False) or entry.name.startswith("~$"):
                     continue
-                progress.scanned += 1
-                ext = os.path.splitext(entry.name)[1].lower()
-                if exts and ext not in exts:
-                    continue
                 info = entry.stat()
-                if since is not None and info.st_mtime < since:
-                    continue
-                where = "이름"
-                if not name_matches(entry.name, words):
-                    if not (content and plain and ext in CONTENT_EXTS and info.st_size <= MAX_CONTENT_BYTES):
-                        continue
-                    body = _norm(read_text(entry.path))
-                    if not all(w in body for w in plain):
-                        continue
-                    where = "내용"
             except OSError:
                 continue
-            yield Hit(entry.path, entry.name, folder, info.st_size, info.st_mtime, where)
-            found += 1
-            if found >= MAX_HITS:
-                progress.truncated = True
-                return
+            progress.scanned += 1
+            yield entry.name, folder, info.st_size, info.st_mtime
         stack.extend(reversed(subdirs))
+
+
+def search(folders, text: str = "", exts: tuple[str, ...] = (), since: float | None = None, content: bool = False,
+           recursive: bool = True, hidden: bool = False, progress: Progress | None = None) -> Iterator[Hit]:
+    """조건에 맞는 파일을 찾는 대로 하나씩 내놓는다.
+
+    text 는 Matcher 의 규칙대로 이름과 견준다. content 가 켜져 있으면 이름에 없어도
+    파일 내용에 모두 들어 있으면 찾는다. since 는 이 시각 뒤에 고친 파일만.
+    """
+    progress = progress or Progress()
+    matcher = Matcher(text)
+    words = matcher.plain
+    exts = tuple(e.lower() for e in exts)
+    found = 0
+    for name, folder, size, mtime in walk(folders, recursive, hidden, progress):
+        ext = os.path.splitext(name)[1].lower()
+        if (exts and ext not in exts) or (since is not None and mtime < since):
+            continue
+        norm = _norm(name)
+        where = clip = ""
+        if matcher.name(norm):
+            where = "이름"
+        elif content and words and ext in CONTENT_EXTS and size <= MAX_CONTENT_BYTES and matcher.allows(norm):
+            raw = read_text(os.path.join(folder, name))
+            body = _norm(raw)
+            if all(w in body for w in words):
+                where, clip = "내용", snippet(raw, words)
+        if not where:
+            continue
+        yield Hit(os.path.join(folder, name), name, folder, size, mtime, where, clip)
+        found += 1
+        if found >= MAX_HITS:
+            progress.truncated = True
+            return
+
+
+class Index:
+    """파일 이름 색인. 폴더를 한 번 훑어 두고, 글자를 칠 때마다 여기서 바로 찾는다."""
+
+    MAX_AGE = 600           # 이만큼(초) 지나면 다음에 찾을 때 뒤에서 다시 훑는다
+
+    def __init__(self):
+        self.entries: list[tuple] = []      # (견줄 이름, 이름, 폴더 번호, 크기, 고친 때, 확장자)
+        self._initials: tuple[list, list[str]] = ([], [])     # 첫소리로 찾을 때 한 번 구해 두고 다시 쓴다
+        self.dirs: list[str] = []
+        self.folders: tuple[str, ...] = ()
+        self.building = False
+        self.built_at = 0.0
+        self.progress = Progress()
+        self._lock = threading.Lock()
+
+    def ensure(self, folders, refresh: bool = False) -> None:
+        """색인이 없거나 폴더가 바뀌었거나 오래됐으면 뒤에서 새로 만든다."""
+        folders = tuple(_roots(folders))
+        with self._lock:
+            changed = folders != self.folders
+            if self.building and not changed:
+                return
+            if not (changed or refresh or time.time() - self.built_at > self.MAX_AGE):
+                return
+            self.progress.stop.set()            # 폴더가 바뀌어 하던 것을 버린다
+            self.progress = progress = Progress()
+            self.folders, self.building = folders, True
+            if changed:
+                self.entries, self.dirs = [], []
+        threading.Thread(target=self._build, args=(folders, progress, changed), daemon=True).start()
+
+    def _build(self, folders, progress: Progress, publish_as_it_goes: bool) -> None:
+        # 처음 만들 때는 훑는 대로 찾을 수 있게 바로 내놓고, 다시 만들 때는 다 만든 뒤 바꿔 끼운다
+        entries, dirs = (self.entries, self.dirs) if publish_as_it_goes else ([], [])
+        last = None
+        for name, folder, size, mtime in walk(folders, progress=progress):
+            if folder != last:
+                dirs.append(folder)
+                last = folder
+            entries.append((_norm(name), name, len(dirs) - 1, size, mtime, os.path.splitext(name)[1].lower()))
+        with self._lock:
+            if progress is not self.progress:
+                return                          # 그사이 다른 폴더로 새로 시작했다
+            self.entries, self.dirs = entries, dirs
+            self.building, self.built_at = False, time.time()
+
+    def wait(self, timeout: float = 30) -> None:
+        end = time.time() + timeout
+        while self.building and time.time() < end:
+            time.sleep(0.01)
+
+    def find(self, text: str = "", exts: tuple[str, ...] = (), since: float | None = None, sort: str = "new",
+             limit: int = 200) -> dict:
+        matcher = Matcher(text)
+        entries, dirs = self.entries, self.dirs
+        if "\0" in text:                           # 찾을 말 없이 색인 상태만 묻는다
+            return {"hits": [], "total": 0, "counts": {}, "indexed": len(entries), "building": self.building,
+                    "built_at": self.built_at}
+        groups = {ext: kind for kind, kind_exts in TYPES.items() for ext in kind_exts}
+        counts: dict[str, int] = {}
+        found = []
+        exts = tuple(e.lower() for e in exts)
+        count = len(entries)                        # 훑는 중이면 지금까지 모인 만큼만
+        firsts = None
+        if matcher.initials:
+            owner, firsts = self._initials
+            if owner is not entries:
+                firsts = []
+                self._initials = (entries, firsts)
+            for i in range(len(firsts), count):
+                firsts.append(chosung(entries[i][0]).replace(" ", ""))
+        for i in range(count):
+            entry = entries[i]
+            if since is not None and entry[4] < since:
+                continue
+            if not matcher.name(entry[0], firsts[i] if firsts else None):
+                continue
+            kind = groups.get(entry[5])
+            if kind:
+                counts[kind] = counts.get(kind, 0) + 1
+            counts[""] = counts.get("", 0) + 1
+            if not exts or entry[5] in exts:
+                found.append(entry)
+        key = {"name": lambda e: e[0], "size": lambda e: -e[3]}.get(sort, lambda e: -e[4])
+        found.sort(key=key)
+        hits = [{"path": os.path.join(dirs[e[2]], e[1]), "name": e[1], "folder": dirs[e[2]], "size": e[3], "mtime": e[4],
+                 "where": "이름", "snippet": ""} for e in found[:limit]]
+        return {"hits": hits, "total": len(found), "counts": counts, "indexed": len(entries), "building": self.building,
+                "built_at": self.built_at}
 
 
 def default_folders() -> list[str]:
