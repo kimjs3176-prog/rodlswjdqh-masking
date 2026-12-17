@@ -870,3 +870,59 @@ def test_failed_open_releases_the_file(tmp_path, monkeypatch):
     with pytest.raises(sqlite3.DatabaseError):
         Store(tmp_path / "t.db")
     assert closed == [True]                                             # 잡고 있으면 Windows 에서 옮길 수 없다
+
+
+# ---------------------------------------------------------------- 1.3.0: vCard, 다음 회의
+
+
+def test_vcard_round_trip(store):
+    store.add("contacts", name="홍길동", org="한국상사; 본사", dept="총무팀", position="과장", mobile="010-1234-5678",
+              phone="02-123-4567", email="hong@example.com", memo="첫 줄\n둘째, 줄")
+    data = store.contacts_vcf()
+    assert data.count(b"BEGIN:VCARD") == 1 and b"TEL;TYPE=CELL:010-1234-5678" in data
+    other = Store(":memory:")
+    assert other.import_contacts(data) == (1, 0)
+    c = other.all("contacts")[0]
+    assert (c["name"], c["org"], c["dept"], c["position"], c["mobile"], c["phone"], c["email"], c["memo"]) == (
+        "홍길동", "한국상사; 본사", "총무팀", "과장", "010-1234-5678", "02-123-4567", "hong@example.com", "첫 줄\n둘째, 줄")
+    assert other.import_contacts(data) == (0, 1)
+    other.close()
+
+
+def test_vcard_from_phone_export(store):
+    card = (
+        "BEGIN:VCARD\r\nVERSION:2.1\r\nN:김;영희;;;\r\nTEL;CELL;PREF:+82 10-9876-5432\r\nTEL;WORK:031-555-0100\r\n"
+        "EMAIL;HOME:kim@example.com\r\nORG:대한물산\r\nEND:VCARD\r\n"
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Smith;John;;;\r\nitem1.TEL:01055550101\r\nNOTE:긴 메모를 나눠\r\n  적었다\r\nEND:VCARD\r\n"
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nTEL:010-0000-0000\r\nEND:VCARD\r\n"                    # 이름 없는 것은 건너뛴다
+    )
+    assert store.import_contacts(card.encode()) == (2, 0)
+    people = {c["name"]: c for c in store.all("contacts")}
+    assert people["김영희"]["mobile"] == "010-9876-5432" and people["김영희"]["phone"] == "031-555-0100"
+    assert people["김영희"]["org"] == "대한물산" and people["김영희"]["email"] == "kim@example.com"
+    assert people["John Smith"]["mobile"] == "010-5555-0101" and people["John Smith"]["memo"] == "긴 메모를 나눠 적었다"
+
+
+def test_next_meeting_carries_open_actions(store):
+    mid = store.add("meetings", title="주간 회의", date="2026-12-14 10:00", place="3층", attendees="홍길동, 김영희", content="지난 내용")
+    done = store.add("actions", meeting_id=mid, task="끝낸 일", done=1)
+    left = store.add("actions", meeting_id=mid, task="남은 일", owner="홍길동")
+    new = store.next_meeting(mid, "2026-12-21 10:00")
+    m = store.get("meetings", new)
+    assert (m["title"], m["place"], m["attendees"], m["date"], m["content"]) == ("주간 회의", "3층", "홍길동, 김영희", "2026-12-21 10:00", "")
+    assert store.get("actions", left)["meeting_id"] == new and store.get("actions", done)["meeting_id"] == mid
+    with pytest.raises(KeyError):
+        store.next_meeting(9999, "")
+
+
+def test_next_meeting_and_vcf_over_http(web):
+    store = web.api.store
+    mid = store.add("meetings", title="주간")
+    store.add("actions", meeting_id=mid, task="넘길 일")
+    status, body = web("next_meeting", {"id": mid, "date": "2026-12-21 10:00"})
+    assert status == 200 and body["meeting"]["title"] == "주간"
+    assert [a["meeting_id"] for a in body["actions"]] == [body["meeting"]["id"]]
+    assert web("next_meeting", {"id": 9999})[0] == 400
+    store.add("contacts", name="홍길동")
+    status, data, headers = get(f"{web.base}/download/contacts.vcf?t={web.api.token}")
+    assert status == 200 and b"FN:\xed\x99\x8d\xea\xb8\xb8\xeb\x8f\x99" in data and ".vcf" in headers["Content-Disposition"]
