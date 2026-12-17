@@ -64,6 +64,7 @@ class Api:
         self.index = filesearch.Index()
         self.last_seen = time.monotonic()
         self.bye_at: float | None = None       # 창이 닫히며 알려 온 시각
+        self.notice = ""                        # 켤 때 생긴 일(자료 복구 등)을 화면에 한 번 알린다
         self.opener, self.revealer = open_path, reveal      # 시험할 때 바꿔 끼운다
 
     # ------------------------------------------------------------ 자료
@@ -80,6 +81,8 @@ class Api:
         data["pdf_ok"] = filesearch.PDF_OK
         data["data_path"] = str(self.store.path or "")
         data["backup_dir"] = str(self.store.backup_dir() or "")
+        data["notice"] = self.notice
+        self.notice = ""                        # 한 번만 보여 준다
         return data
 
     def _table(self, body) -> str:
@@ -143,6 +146,23 @@ class Api:
             try:
                 return {"counts": self.store.restore(raw)}
             except ValueError as e:
+                raise ApiError(str(e)) from None
+
+    def do_backups(self, _):
+        """자동으로 남긴 백업 목록 (새것부터)."""
+        with self.lock:
+            return {"backups": self.store.backups()}
+
+    def do_restore_saved(self, body):
+        """자동으로 남긴 백업 가운데 하나로 되돌린다."""
+        with self.lock:
+            known = {b["name"] for b in self.store.backups()}
+            name = str(body.get("name", ""))
+            if name not in known:
+                raise ApiError("그 백업 파일이 없습니다.")
+            try:
+                return {"counts": self.store.restore((self.store.backup_dir() / name).read_bytes())}
+            except (ValueError, OSError) as e:
                 raise ApiError(str(e)) from None
 
     # ------------------------------------------------------------ 파일 찾기
@@ -246,9 +266,13 @@ class Api:
 
     # ------------------------------------------------------------ 창이 살아 있는지
 
-    def do_ping(self, _):
+    def alive(self) -> None:
+        """창에서 소식이 왔다. 닫힌다는 신호 뒤에 온 소식이면(새로 고침, 다른 창) 그 신호는 없던 일로 한다."""
         self.last_seen = time.monotonic()
         self.bye_at = None
+
+    def do_ping(self, _):
+        self.alive()
         return {"version": __version__}
 
     def do_bye(self, _):
@@ -309,6 +333,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             if not self._allowed(token):
                 return self._send(403, "업무수첩 프로그램을 실행해서 열어 주세요.".encode(), MIME[".txt"])
+            self.api.alive()
             page = (WEB / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", self.api.token)
             return self._send(200, page.encode("utf-8"), MIME[".html"], {
                 "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"})
@@ -348,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
         if method is None:
             return self._json({"error": "없는 기능입니다."}, 404)
         if name != "bye":
-            self.api.last_seen = time.monotonic()       # 무엇이든 주고받고 있으면 창이 살아 있는 것이다
+            self.api.alive()                    # 무엇이든 주고받고 있으면 창이 살아 있는 것이다
         try:
             if name in RAW_BODY:
                 result = method(raw)

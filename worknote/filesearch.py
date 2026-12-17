@@ -31,7 +31,7 @@ TYPES: dict[str, tuple[str, ...]] = {
     "압축 파일": (".zip", ".7z", ".egg", ".alz", ".rar"),
 }
 # 내용을 읽을 수 있는 형식
-TEXT_EXTS = {".txt", ".csv", ".md", ".log", ".json", ".xml", ".html", ".htm", ".ini", ".py", ".sql", ".bat", ".rtf"}
+TEXT_EXTS = {".txt", ".csv", ".md", ".log", ".json", ".xml", ".html", ".htm", ".ini", ".py", ".sql", ".bat"}
 ZIP_EXTS = {".docx", ".xlsx", ".xlsm", ".pptx", ".hwpx"}
 # PDF 는 PyMuPDF 가 있을 때만 읽는다 (exe 와 실행.bat 에는 들어 있다)
 PDF_OK = importlib.util.find_spec("pymupdf") is not None
@@ -40,6 +40,13 @@ MAX_CONTENT_BYTES = 20 * 1024 * 1024
 MAX_DOCUMENT_BYTES = 150 * 1024 * 1024      # PDF·hwp 는 그림 때문에 파일이 커도 글은 적다
 MAX_PDF_PAGES = 3000
 _pdf_lock = threading.Lock()                # MuPDF 는 여러 스레드에서 한꺼번에 쓰면 안 된다
+
+
+# 문단·칸이 끝나는 꼬리표: 여기서 줄을 바꿔야 앞뒤 글자가 붙지 않는다
+_BREAKS = re.compile(r"</(?:w:p|a:p|hp:p|text:p|si|c|row)>|<(?:w:br|w:tab|hp:lineBreak)\s*/>")
+# 본문이 아닌 것(만든 프로그램 이름, 꾸밈새 등): 여기서 찾으면 'microsoft' 가 모든 문서에서 나온다
+_ZIP_SKIP = ("docprops/", "[content_types].xml", "_rels/", "word/theme/", "word/styles", "word/fonttable", "word/settings",
+             "xl/theme/", "xl/styles", "ppt/theme/", "ppt/slidemasters/", "ppt/slidelayouts/", "customxml/", "meta-inf/")
 
 
 def content_limit(ext: str) -> int:
@@ -104,7 +111,7 @@ class Matcher:
             if word.startswith("-") and len(word) > 1:
                 self.exclude.append(word[1:])
             elif "*" in word or "?" in word:
-                self.wild.append(re.compile(fnmatch.translate(word)))
+                self.wild.append(re.compile(fnmatch.translate(word.replace("[", "[[]"))))     # [붙임1]* 의 [ 는 글자 그대로
             elif all(ch in _CHOSUNG for ch in word):
                 self.initials.append(word)
             else:
@@ -114,6 +121,14 @@ class Matcher:
         """이름으로만 따지는 조건(빼는 말, * 무늬). 내용에서 찾을 때도 지킨다."""
         return not any(word in name for word in self.exclude) and all(p.match(name) for p in self.wild)
 
+    def first(self, name: str, first: str | None = None) -> bool:
+        """첫소리로 적은 말이 이름에 모두 있는지."""
+        if not self.initials:
+            return True
+        if first is None:
+            first = chosung(name).replace(" ", "")
+        return all(word in first for word in self.initials)
+
     def name(self, name: str, first: str | None = None) -> bool:
         """name 은 _norm 을 거친 파일 이름. first 는 미리 구해 둔 첫소리(없으면 여기서 구한다)."""
         if not self.allows(name):
@@ -121,13 +136,7 @@ class Matcher:
         for word in self.plain:
             if word not in name:
                 return False
-        if self.initials:
-            if first is None:
-                first = chosung(name).replace(" ", "")
-            for word in self.initials:
-                if word not in first:
-                    return False
-        return True
+        return self.first(name, first)
 
 
 def name_matches(name: str, words: list[str]) -> bool:
@@ -155,13 +164,14 @@ def read_text(path: str) -> str:
             total = 0
             with zipfile.ZipFile(path) as z:
                 for info in z.infolist():
-                    if not info.filename.lower().endswith(".xml") or info.file_size > MAX_CONTENT_BYTES:
+                    inner = info.filename.lower()
+                    if not inner.endswith(".xml") or info.file_size > MAX_CONTENT_BYTES or inner.startswith(_ZIP_SKIP):
                         continue
                     total += info.file_size
                     if total > MAX_CONTENT_BYTES * 2:
                         break
                     xml = z.read(info).decode("utf-8", "ignore")
-                    parts.append(html.unescape(re.sub(r"<[^>]+>", "", xml)))
+                    parts.append(html.unescape(re.sub(r"<[^>]+>", "", _BREAKS.sub("\n", xml))))
             return "\n".join(parts)
         if ext == ".hwp":
             return hwp_text(path)
@@ -197,7 +207,7 @@ class TextCache:
                 self.items.move_to_end(path)
                 return kept[2]
         text = read_text(path)
-        if len(text) <= self.each:
+        if text and len(text) <= self.each:         # 빈 글은 못 읽은 것일 수 있다(다른 프로그램이 쓰는 중): 다음에 다시 읽는다
             with self._lock:
                 old = self.items.pop(path, None)
                 self.total += len(text) - (len(old[2]) if old else 0)
@@ -286,14 +296,16 @@ def search(folders, text: str = "", exts: tuple[str, ...] = (), since: float | N
         where = clip = ""
         if matcher.name(norm):
             where = "이름"
-        elif content and words and ext in CONTENT_EXTS and size <= content_limit(ext) and matcher.allows(norm):
+        elif (content and words and ext in CONTENT_EXTS and size <= content_limit(ext) and matcher.allows(norm)
+              and matcher.first(norm)):
             if attrs & CLOUD_ONLY:              # 읽으면 원드라이브 등이 파일을 내려받기 시작한다
                 progress.cloud += 1
                 continue
             raw = _texts.get(os.path.join(folder, name), mtime, size)
             body = _norm(raw)
-            if all(w in body for w in words):
-                where, clip = "내용", snippet(raw, words)
+            inside = [w for w in words if w in body]
+            if inside and all(w in norm or w in body for w in words):      # 낱말마다 이름이나 내용 어느 쪽에든 있으면 된다
+                where, clip = "내용", snippet(raw, inside)
         if not where:
             continue
         yield Hit(os.path.join(folder, name), name, folder, size, mtime, where, clip)
@@ -307,6 +319,7 @@ class Index:
     """파일 이름 색인. 폴더를 한 번 훑어 두고, 글자를 칠 때마다 여기서 바로 찾는다."""
 
     MAX_AGE = 600           # 이만큼(초) 지나면 다음에 찾을 때 뒤에서 다시 훑는다
+    STALE = 30              # 찾은 것이 없을 때는 이만큼만 지났어도 다시 훑는다
 
     def __init__(self):
         self.entries: list[tuple] = []      # (견줄 이름, 이름, 폴더 번호, 크기, 고친 때, 확장자)
@@ -317,6 +330,7 @@ class Index:
         self.built_at = 0.0
         self.progress = Progress()
         self._lock = threading.Lock()
+        self._initials_lock = threading.Lock()
 
     def ensure(self, folders, refresh: bool = False) -> None:
         """색인이 없거나 폴더가 바뀌었거나 오래됐으면 뒤에서 새로 만든다."""
@@ -368,7 +382,7 @@ class Index:
         count = len(entries)                        # 훑는 중이면 지금까지 모인 만큼만
         firsts = None
         if matcher.initials:
-            with self._lock:                        # 글자를 빨리 치면 여러 요청이 한꺼번에 온다 — 한 번에 하나만 채운다
+            with self._initials_lock:               # 글자를 빨리 치면 여러 요청이 한꺼번에 온다 — 한 번에 하나만 채운다
                 owner, firsts = self._initials
                 if owner is not entries:
                     firsts = []
@@ -389,6 +403,8 @@ class Index:
                 found.append(entry)
         key = {"name": lambda e: e[0], "size": lambda e: -e[3]}.get(sort, lambda e: -e[4])
         found.sort(key=key)
+        if not found and not self.building and self.folders and time.time() - self.built_at > self.STALE:
+            self.ensure(self.folders, refresh=True)     # 방금 만든 파일일 수 있다: 뒤에서 다시 훑고, 화면은 곧 다시 묻는다
         hits = [{"path": os.path.join(dirs[e[2]], e[1]), "name": e[1], "folder": dirs[e[2]], "size": e[3], "mtime": e[4],
                  "where": "이름", "snippet": ""} for e in found[:limit]]
         return {"hits": hits, "total": len(found), "counts": counts, "indexed": len(entries), "building": self.building,

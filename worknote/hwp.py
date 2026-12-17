@@ -32,11 +32,12 @@ class Cfb:
         if sector_shift not in (9, 12) or mini_shift != 6:
             raise ValueError("알 수 없는 복합 파일 형식")
         self.size, self.mini_size = 1 << sector_shift, 1 << mini_shift
+        self.sectors = min(len(data) // self.size + 1, MAX_SECTORS)       # 이 파일에 있을 수 있는 구역 수
         (_, first_dir, _, self.cutoff, first_minifat, _, first_difat, difat_count) = struct.unpack_from("<8I", data, 44)
 
         difat = list(struct.unpack_from("<109I", data, 76))
         sector, per = first_difat, self.size // 4 - 1
-        for _ in range(min(difat_count, MAX_SECTORS)):
+        for _ in range(min(difat_count, self.sectors)):
             if sector >= END_OF_CHAIN:
                 break
             block = struct.unpack_from(f"<{per + 1}I", self._sector(sector))
@@ -88,7 +89,7 @@ class Cfb:
         while sector < END_OF_CHAIN:
             parts.append(self._sector(sector))
             count += 1
-            if sector >= len(self.fat) or count > MAX_SECTORS:
+            if sector >= len(self.fat) or count > self.sectors:
                 raise ValueError("구역 사슬이 잘못되었습니다")
             sector = self.fat[sector]
         return b"".join(parts)
@@ -98,7 +99,7 @@ class Cfb:
         if size >= self.cutoff:
             return self._chain(start)[:size]
         parts, sector, count = [], start, 0
-        while sector < END_OF_CHAIN and count * self.mini_size < size:
+        while sector < END_OF_CHAIN and count * self.mini_size < min(size, len(self.mini_stream)):
             parts.append(self.mini_stream[sector * self.mini_size:(sector + 1) * self.mini_size])
             count += 1
             if sector >= len(self.minifat):

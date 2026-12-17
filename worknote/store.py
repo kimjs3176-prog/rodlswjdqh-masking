@@ -120,7 +120,11 @@ class Store:
         # 화면(웹 서버)의 여러 스레드가 함께 쓴다. 한 번에 하나씩만 쓰도록 부르는 쪽(server.Api)이 잠근다.
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        self._ensure_schema()
+        try:
+            self._ensure_schema()
+        except BaseException:
+            self.db.close()                     # 열어 둔 채로 두면 Windows 에서 이 파일을 옮기거나 지울 수 없다
+            raise
 
     def _ensure_schema(self) -> None:
         """표가 없으면 만들고, 옛 버전의 자료(백업 포함)에 없는 열은 더한다."""
@@ -224,10 +228,10 @@ class Store:
             return ""
         lines = [f"[회의록] {m['title'] or '(제목 없음)'}", ""]
         for label, key in (("일시", "date"), ("장소", "place"), ("참석자", "attendees")):
-            if m[key].strip():
+            if (m[key] or "").strip():
                 lines.append(f"■ {label}: {m[key].strip()}")
         for label, key in (("안건", "agenda"), ("회의 내용", "content"), ("결정 사항", "decisions")):
-            if m[key].strip():
+            if (m[key] or "").strip():
                 lines += ["", f"■ {label}", m[key].strip()]
         todo = self.actions(meeting_id)
         if todo:
@@ -263,7 +267,9 @@ class Store:
                 continue
         else:
             raise ValueError("파일의 글자를 읽을 수 없습니다. CSV(UTF-8) 형식으로 저장해 주세요.")
-        rows = [r for r in csv.reader(io.StringIO(text, newline="")) if r]
+        first = text.split("\n", 1)[0]
+        delimiter = max(",\t;", key=first.count)        # 엑셀의 '유니코드 텍스트'(탭), 세미콜론 CSV 도 받는다
+        rows = [r for r in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter) if r]
         if not rows:
             return 0, 0
         names = {}
@@ -275,20 +281,27 @@ class Store:
             raise ValueError("첫 줄에 '이름' 열이 있어야 합니다. (이름, 소속, 부서, 직위, 휴대전화, 사무실 전화, 이메일, 메모)")
         seen = {(r["name"], r["mobile"], r["email"]) for r in self.all("contacts")}
         added = skipped = 0
-        for row in rows[1:]:
-            values = {key: cell.strip() for key, cell in zip(header, row) if key}
-            if not values.get("name"):
-                continue
-            for key in ("mobile", "phone"):
-                if values.get(key):
-                    values[key] = format_phone(values[key])
-            ident = (values["name"], values.get("mobile", ""), values.get("email", ""))
-            if ident in seen:
-                skipped += 1
-                continue
-            seen.add(ident)
-            self.add("contacts", **values)
-            added += 1
+        stamp = now()
+        with self.db:                               # 한 번에 넣는다: 빠르고, 중간에 멈춰도 반만 들어가지 않는다
+            for row in rows[1:]:
+                values: dict[str, str] = {}
+                for key, cell in zip(header, row):
+                    if key and not values.get(key):     # 같은 뜻의 열이 둘이면(전화, 사무실 전화) 먼저 채워진 값을 쓴다
+                        values[key] = cell.strip()
+                if not values.get("name"):
+                    continue
+                for key in ("mobile", "phone"):
+                    if values.get(key):
+                        values[key] = format_phone(values[key])
+                ident = (values["name"], values.get("mobile", ""), values.get("email", ""))
+                if ident in seen:
+                    skipped += 1
+                    continue
+                seen.add(ident)
+                cols = [*values, "created", "updated"]
+                self.db.execute(f"INSERT INTO contacts ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                                [*values.values(), stamp, stamp])
+                added += 1
         return added, skipped
 
     # ------------------------------------------------------------ 백업
@@ -321,6 +334,21 @@ class Store:
         for old in sorted(folder.glob("worknote_????????.db"))[:-keep]:
             old.unlink(missing_ok=True)
         return target
+
+    def backups(self) -> list[dict]:
+        """backups 폴더의 백업 파일들 (새것부터). 자동 백업과 '복원 전' 사본."""
+        folder = self.backup_dir()
+        if folder is None or not folder.is_dir():
+            return []
+        found = []
+        for path in folder.glob("*.db"):
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            found.append({"name": path.name, "size": info.st_size, "mtime": info.st_mtime,
+                          "auto": path.name.startswith("worknote_")})
+        return sorted(found, key=lambda b: -b["mtime"])
 
     def restore(self, data: bytes) -> dict[str, int]:
         """백업 파일의 내용으로 지금 자료를 통째로 바꾼다. 바꾸기 전의 자료는 backups 에 남긴다.
