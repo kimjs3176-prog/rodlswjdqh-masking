@@ -8,14 +8,14 @@ import queue
 import sys
 import threading
 import tkinter as tk
+import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
 from . import __version__
-from .masker import MaskOptions, MaskResult, default_output_path, is_supported, mask_file, scan_file
+from .masker import MaskOptions, MaskResult, default_output_path, is_supported, scan_file
 from .patterns import CUSTOM_KIND, DEFAULT_OFF, KINDS, MANUAL_KIND, find_pii, kind_label, mask_text
-from concurrent.futures import as_completed
 from concurrent.futures.process import BrokenProcessPool
 
 from . import workers
@@ -550,11 +550,18 @@ class App(tk.Frame):
         self._rescan_after = None
         self._toast_after = None
         self.tab = "result"
+        self._cancel = threading.Event()          # 창을 닫을 때 남은 마스킹을 멈춘다
+        self._closing = False
+        self._outputs: dict[Path, Path] = {}       # 이번 마스킹에서 정한 결과 파일
+        self._outputs_before: dict[Path, int | None] = {}   # 시작 전 결과 파일의 수정 시각 (없으면 None)
+        self._page_cache: dict[tuple, tuple] = {}  # 쪽 미리보기 그림 (파일, 쪽, 수정 시각) → (그림, 배율, 회전)
+        self._result_for: Path | None = None       # 결과 칸에 지금 그려 둔 파일
+        self._preview_dragging = False             # 미리보기에서 영역을 끄는 중
+        self._result_pending = False               # 끄는 동안 미뤄 둔 다시 그리기
 
         master.title(f"개인정보 마스킹 v{__version__}")
         master.configure(bg=BG)
-        master.minsize(px(980), px(660))
-        master.geometry(f"{px(1180)}x{px(780)}")
+        self._fit_to_screen()
         self._style()
         self.pack(fill="both", expand=True)
 
@@ -598,6 +605,24 @@ class App(tk.Frame):
         for delay in (3000, 30000):
             self.after(delay, lambda: not self._updating and
                        threading.Thread(target=self._cleanup_old_exe, daemon=True).start())
+
+    def _fit_to_screen(self) -> None:
+        """처음 창 크기. 작은 화면(예: 1366×768)에서는 화면에 맞게 줄여 '마스킹하기' 단추가 보이게 한다."""
+        master = self.master
+        sw, sh = master.winfo_screenwidth(), master.winfo_screenheight()
+        w, h, min_w, min_h, too_small = workers.fit_window(px(1180), px(780), px(980), px(660), sw, sh)
+        master.minsize(min_w, min_h)
+        if not too_small:
+            master.geometry(f"{w}x{h}")
+            return
+        master.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+0")
+        try:
+            if sys.platform == "win32":
+                master.state("zoomed")         # 작업 표시줄을 뺀 화면 전체
+            else:
+                master.attributes("-zoomed", True)
+        except tk.TclError:
+            pass
 
     def _style(self) -> None:
         style = ttk.Style(self.master)
@@ -855,10 +880,13 @@ class App(tk.Frame):
 
     # ---------------------------------------------------------------- 그리기
 
-    def refresh(self) -> None:
+    def refresh(self, paths=None) -> None:
+        """화면을 다시 그린다. paths 를 주면 그 파일들만 바뀐 것으로 보고, 고른 파일이 그 안에
+        없으면 결과 칸(쪽 미리보기 포함)은 그대로 둔다 (보던 위치와 끌던 영역을 잃지 않게)."""
         self._render_sidebar()
-        self._render_header()
-        self._render_result()
+        if paths is None or self.selected in paths or self.selected != self._result_for:
+            self._render_header()
+            self._render_result()
         self._render_run_button()
 
     def _status(self, path: Path) -> tuple[str, str]:
@@ -1095,10 +1123,26 @@ class App(tk.Frame):
             meta_line(texts, texts_args, marked).pack(anchor="w", pady=(px(6), 0))
 
     def _render_result(self) -> None:
-        self.result_scroll.clear()
-        box = self.result_scroll.inner
-        pad = {"padx": (0, px(6))}
         path = self.selected
+        same = path is not None and path == self._result_for
+        if same and self._preview_dragging:
+            self._result_pending = True        # 영역을 다 끈 뒤에 다시 그린다
+            return
+        self._result_pending = False
+        scroll = self.result_scroll
+        top = scroll.canvas.canvasy(0) if same else 0
+        scroll.clear(keep_position=same)
+        self._result_for = path
+        self._build_result(scroll.inner, path)
+        if same and top > 0:
+            # 같은 파일을 다시 그릴 때는 보던 위치를 지킨다
+            scroll.update_idletasks()
+            scroll.canvas.configure(scrollregion=scroll.canvas.bbox("all"))
+            height = max(scroll.inner.winfo_reqheight(), 1)
+            scroll.canvas.yview_moveto(top / height)
+
+    def _build_result(self, box: tk.Frame, path: Path | None) -> None:
+        pad = {"padx": (0, px(6))}
         if path is None:
             card = Card(box, pad=(0, 4), outline="")
             card.pack(fill="x", **pad)
@@ -1139,6 +1183,12 @@ class App(tk.Frame):
             Button(card.body, "개인정보 검사", lambda: self.start(dry=True), "primary", height=40, radius=10).pack(
                 anchor="w", pady=(px(12), 0))
             return
+        if res is None and state in ("masking", "masked", "mask_error"):
+            if state == "masking":
+                card = Card(box, pad=(26, 24))
+                card.pack(fill="x", **pad)
+                label(card.body, "가리는 중이에요…", "h2").pack(fill="x")
+            return                              # 검사 전에 바로 가린 파일: 마스킹 결과만 보여 준다
         if state in ("queued", "scanning") or (res is None and state not in ("error", "idle")):
             card = Card(box, pad=(26, 24))
             card.pack(fill="x", pady=(0, px(12)), **pad)
@@ -1148,6 +1198,14 @@ class App(tk.Frame):
         if state == "error":
             card = Card(box, pad=(26, 24))
             card.pack(fill="x", **pad)
+            if info.get("locked"):
+                label(card.body, "암호가 걸린 PDF예요", "h2", RED).pack(fill="x")
+                text = ("넣은 암호가 맞지 않아요. 다시 넣어 주세요." if info.get("password")
+                        else "암호를 넣으면 검사하고 가릴 수 있어요. 암호는 저장하지 않아요.")
+                label(card.body, text, "body", SUB, wrap=True).pack(fill="x", pady=(px(6), 0))
+                Button(card.body, "암호 넣기", lambda: self._ask_password(path), "primary", height=40,
+                       radius=10).pack(anchor="w", pady=(px(12), 0))
+                return
             label(card.body, "이 파일을 열 수 없어요", "h2", RED).pack(fill="x")
             label(card.body, info.get("error", ""), "body", SUB, wrap=True).pack(fill="x", pady=(px(6), 0))
             return
@@ -1257,15 +1315,7 @@ class App(tk.Frame):
               "파란 상자를 누르면 지워요.", "small", MUTED, wrap=True).pack(fill="x", pady=(px(6), px(12)))
 
         try:
-            import base64
-
-            import pymupdf as fitz
-
-            with fitz.open(path) as doc:
-                page = doc[page_no]
-                zoom = min(px(620) / page.rect.width, px(680) / page.rect.height)
-                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
-                image = tk.PhotoImage(data=base64.b64encode(pix.tobytes("png")))
+            image, zoom, rot, derot = self._page_image(path, page_no, info.get("password"))
         except Exception as exc:
             label(body, f"미리보기를 만들 수 없어요: {exc}", "small", RED).pack(fill="x")
             return
@@ -1277,13 +1327,15 @@ class App(tk.Frame):
         canvas.pack()
         canvas.create_image(0, 0, image=image, anchor="nw")
         canvas.image = image  # 그림이 사라지지 않도록 붙잡아 둔다
+        canvas.bind("<Destroy>", lambda e: setattr(self, "_preview_dragging", False), add="+")
         summary = label(body, "", "small_bold", SUB)
         summary.pack(fill="x", pady=(px(10), 0))
         page_override = overrides.setdefault(page_no, {"exclude": [], "add": []})
         findings = [f for f in res.findings if f.page == page_no + 1 and f.rects]
 
         def to_canvas(r):
-            return [r[0] * zoom, r[1] * zoom, r[2] * zoom, r[3] * zoom]
+            # 찾은 위치·직접 더한 영역은 돌리기 전 쪽 좌표로 저장돼 있다. 돌아간 쪽(/Rotate)은 돌려서 그린다.
+            return workers.page_to_view(r, rot, zoom)
 
         def draw() -> None:
             canvas.delete("box")
@@ -1329,6 +1381,7 @@ class App(tk.Frame):
                     return
             state["start"] = (e.x, e.y)
             state["item"] = canvas.create_rectangle(e.x, e.y, e.x, e.y, outline=PRIMARY, width=2, dash=(4, 2))
+            self._preview_dragging = True
 
         def motion(e) -> None:
             if state["start"]:
@@ -1340,15 +1393,45 @@ class App(tk.Frame):
             x0, y0 = state["start"]
             canvas.delete(state["item"])
             state["start"] = None
+            self._preview_dragging = False
             if abs(e.x - x0) > 4 and abs(e.y - y0) > 4:
-                r = [min(x0, e.x) / zoom, min(y0, e.y) / zoom, max(x0, e.x) / zoom, max(y0, e.y) / zoom]
-                page_override["add"].append(r)
+                # 화면에 보이는 (돌아간) 좌표를 마스킹에 쓰는 돌리기 전 좌표로 바꿔 저장한다
+                page_override["add"].append(workers.view_to_page(x0, y0, e.x, e.y, derot, zoom))
                 draw()
+            if self._result_pending:
+                self.after_idle(self._render_result)
 
         canvas.bind("<ButtonPress-1>", press)
         canvas.bind("<B1-Motion>", motion)
         canvas.bind("<ButtonRelease-1>", release)
         draw()
+
+    def _page_image(self, path: Path, page_no: int, password: str | None = None):
+        """쪽 미리보기 그림과 배율·회전 행렬. 한 번 그린 쪽은 기억해 두고 다시 쓴다."""
+        import base64
+
+        import pymupdf as fitz
+
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            stamp = None
+        key = (path, page_no, px(620), px(680), stamp)
+        hit = self._page_cache.pop(key, None)
+        if hit is None:
+            with fitz.open(path) as doc:
+                if doc.needs_pass:
+                    doc.authenticate(password or "")
+                page = doc[page_no]
+                zoom = min(px(620) / page.rect.width, px(680) / page.rect.height)
+                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+                rot, derot = tuple(page.rotation_matrix), tuple(page.derotation_matrix)
+            image = tk.PhotoImage(data=base64.b64encode(pix.tobytes("png")))
+            hit = (image, zoom, rot, derot)
+        self._page_cache[key] = hit           # 가장 최근에 쓴 것을 뒤로
+        while len(self._page_cache) > 12:
+            self._page_cache.pop(next(iter(self._page_cache)))
+        return hit
 
     def _feature_cards(self, box) -> None:
         row = tk.Frame(box, bg=BG)
@@ -1826,9 +1909,50 @@ class App(tk.Frame):
         self._save_after = self.after(800, lambda: save_settings(self._settings()))
 
     def _on_close(self) -> None:
+        was_busy = self.busy
+        if was_busy and not messagebox.askyesno(
+                "가리는 중",
+                "아직 파일을 가리는 중이에요.\n\n지금 닫으면 작업을 멈추고, 다 만들지 못한 결과 파일은 지워요. "
+                "닫을까요?", icon="warning", default="no", parent=self.master):
+            return
+        self._closing = True
+        self._cancel.set()
         save_settings(self._settings())
-        workers.shutdown()
+        workers.terminate()                    # 돌고 있는 검사·마스킹 프로세스도 멈춘다
+        if was_busy:
+            self._drain_pending()              # 이미 끝난 파일의 결과는 대장에 남긴다
+            self._remove_partial_outputs()
         self.master.destroy()
+
+    def _drain_pending(self) -> None:
+        while True:
+            try:
+                msg = self.msgs.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self._handle_msg(msg)
+            except Exception:
+                traceback.print_exc()
+
+    def _remove_partial_outputs(self) -> list[Path]:
+        """마스킹을 끝내지 못한 파일의 결과 파일을 지운다. 이번 작업이 건드리지 않은 예전 결과는 남긴다."""
+        removed = []
+        for src, dst in self._outputs.items():
+            if self.info.get(src, {}).get("state") == "masked":
+                continue
+            try:
+                now = dst.stat().st_mtime_ns
+            except OSError:
+                continue
+            if now == self._outputs_before.get(dst):
+                continue
+            try:
+                dst.unlink()
+                removed.append(dst)
+            except OSError:
+                pass
+        return removed
 
     def _update_ledger_label(self) -> None:
         n = len(read_ledger())
@@ -1844,9 +1968,18 @@ class App(tk.Frame):
         path = filedialog.asksaveasfilename(
             title="처리 대장 저장", defaultextension=".xlsx", filetypes=[("엑셀", "*.xlsx")],
             initialfile=f"개인정보_마스킹_처리대장_{date.today():%Y%m%d}.xlsx")
-        if path:
+        if not path:
+            return
+        try:
             n = export_ledger(path)
-            self.show_toast(f"처리 대장 {n}건을 저장했어요")
+        except PermissionError:
+            messagebox.showerror("처리 대장 저장", "파일을 저장하지 못했어요. 엑셀에서 파일을 닫고 다시 시도하세요.",
+                                 parent=self.master)
+            return
+        except Exception as exc:
+            messagebox.showerror("처리 대장 저장", f"파일을 저장하지 못했어요.\n\n{exc}", parent=self.master)
+            return
+        self.show_toast(f"처리 대장 {n}건을 저장했어요")
 
     def options(self) -> MaskOptions:
         return MaskOptions(
@@ -1868,16 +2001,17 @@ class App(tk.Frame):
             info["state"] = "idle"
             return
         info["state"] = "queued"
+        password = info.get("password")
         pool = workers.get_pool()
         if pool is None:
-            self.scan_jobs.put((self.scan_gen, path, opts))
+            self.scan_jobs.put((self.scan_gen, path, opts, password))
             return
         gen = self.scan_gen
         try:
-            future = pool.submit(scan_file, path, opts)
+            future = pool.submit(scan_file, path, opts, password)
         except Exception:
             workers.reset_pool()
-            self.scan_jobs.put((gen, path, opts))
+            self.scan_jobs.put((gen, path, opts, password))
             return
         info["future"] = future
         info["state"] = "scanning"
@@ -1889,7 +2023,7 @@ class App(tk.Frame):
                 self.msgs.put(("scan", gen, path, f.result(), None))
             except BrokenProcessPool:
                 workers.reset_pool()
-                self.scan_jobs.put((gen, path, opts))     # 한 스레드 처리로 다시
+                self.scan_jobs.put((gen, path, opts, password))     # 한 스레드 처리로 다시
             except Exception as exc:
                 self.msgs.put(("scan", gen, path, None, str(exc) or type(exc).__name__))
 
@@ -1915,14 +2049,44 @@ class App(tk.Frame):
 
     def _scan_worker(self) -> None:
         while True:
-            gen, path, opts = self.scan_jobs.get()
+            gen, path, opts, password = self.scan_jobs.get()
             if gen != self.scan_gen:
                 continue
             self.msgs.put(("scan_start", gen, path, None, None))
             try:
-                self.msgs.put(("scan", gen, path, scan_file(path, opts), None))
+                self.msgs.put(("scan", gen, path, scan_file(path, opts, password), None))
             except Exception as exc:  # 한 파일이 실패해도 나머지는 계속
                 self.msgs.put(("scan", gen, path, None, str(exc) or type(exc).__name__))
+
+    def _ask_password(self, path: Path) -> None:
+        """암호가 걸린 PDF 의 암호를 받아 다시 검사한다. 암호는 이 창을 닫으면 잊는다."""
+        from tkinter import simpledialog
+
+        if self.busy or path not in self.files:
+            return
+        password = simpledialog.askstring("암호 넣기", f"{path.name}\n\n이 PDF를 여는 암호를 넣어 주세요.",
+                                          show="*", parent=self.master)
+        if not password:
+            return
+        self.info.setdefault(path, {})["password"] = password
+        self._page_cache.clear()
+        self._queue_scan(path, self.options())
+        self.refresh([path])
+
+    def _cancel_scans(self) -> None:
+        """아직 시작하지 않은 검사는 취소한다 (마스킹이 검사 뒤에 줄 서서 기다리지 않게)."""
+        if self._rescan_after:
+            self.after_cancel(self._rescan_after)
+            self._rescan_after = None
+        for path in self.files:
+            future = self.info.get(path, {}).get("future")
+            if future is not None and future.cancel():
+                self.info[path].pop("future", None)
+        while True:
+            try:
+                self.scan_jobs.get_nowait()
+            except queue.Empty:
+                break
 
     # ---------------------------------------------------------------- 마스킹
 
@@ -1939,122 +2103,139 @@ class App(tk.Frame):
         if not list(opts.kinds) and not opts.keywords:
             self.show_toast("가릴 항목을 하나 이상 골라 주세요")
             return
+        files = list(self.files)
+        out_dir = self.out_dir.get().strip() or None
+        # 결과 파일 이름을 먼저 모두 정한다. 다른 폴더의 같은 이름 파일이 서로 덮어쓰지 않게 번호를 붙인다.
+        outputs = workers.plan_outputs(files, out_dir)
+        self._cancel_scans()
+        self._cancel = threading.Event()
+        self._outputs = outputs
+        self._outputs_before = {}
+        for dst in outputs.values():
+            try:
+                self._outputs_before[dst] = dst.stat().st_mtime_ns
+            except OSError:
+                self._outputs_before[dst] = None
+        overrides = {f: self.info.get(f, {}).get("overrides") for f in files}
+        passwords = {f: self.info.get(f, {}).get("password") for f in files}
         self.busy = True
         self._set_locked(True)
         self.last_outputs = []
         self._render_done()
-        self.btn_run.config_button(text=f"가리는 중… 0/{len(self.files)}", enabled=False)
-        self._draw_progress(0, len(self.files))
+        self.btn_run.config_button(text=f"가리는 중… 0/{len(files)}", enabled=False)
+        self._draw_progress(0, len(files))
         self._write("─" * 40 + "\n[마스킹 실행]")
-        out_dir = self.out_dir.get().strip() or None
-        threading.Thread(target=self._mask_worker, args=(list(self.files), opts, out_dir), daemon=True).start()
+        for src, dst in outputs.items():
+            if dst != default_output_path(src, out_dir):
+                self._write(f"{src.name}: 같은 이름의 결과 파일과 겹쳐 '{dst.name}'(으)로 저장해요")
+        threading.Thread(target=self._mask_worker, args=(files, opts, outputs, overrides, passwords, self._cancel),
+                         daemon=True).start()
 
-    def _mask_worker(self, files, opts, out_dir) -> None:
-        pool = workers.get_pool()
-        if pool is not None:
-            try:
-                self._mask_parallel(pool, files, opts, out_dir)
-                return
-            except BrokenProcessPool:
-                workers.reset_pool()
-                files = [f for f in files if self.info.get(f, {}).get("state") not in ("masked", "mask_error")]
+    def _mask_worker(self, files, opts, outputs, overrides, passwords, cancel) -> None:
         total = 0
-        for src in files:
-            self.msgs.put(("mask_start", src, None))
-            try:
-                overrides = self.info.get(src, {}).get("overrides")
-                result = mask_file(src, default_output_path(src, out_dir), opts, overrides=overrides)
-                total += len(result.findings)
-                self.msgs.put(("masked", src, result))
-            except Exception as exc:
-                self.msgs.put(("mask_error", src, str(exc) or type(exc).__name__))
-        self.msgs.put(("done", total, len(files)))
-
-    def _mask_parallel(self, pool, files, opts, out_dir) -> None:
-        """여러 파일을 여러 프로세스에서 동시에 가린다. 끝나는 대로 결과를 알린다."""
-        futures = {}
-        for src in files:
-            overrides = self.info.get(src, {}).get("overrides")
-            futures[pool.submit(mask_file, src, default_output_path(src, out_dir), opts, None, overrides)] = src
-            self.msgs.put(("mask_start", src, None))
-        total = 0
-        for future in as_completed(futures):
-            src = futures[future]
-            try:
-                result = future.result()
-                total += len(result.findings)
-                self.msgs.put(("masked", src, result))
-            except BrokenProcessPool:
-                raise
-            except Exception as exc:
-                self.msgs.put(("mask_error", src, str(exc) or type(exc).__name__))
-        self.msgs.put(("done", total, len(files)))
+        try:
+            total = workers.mask_files(files, outputs, opts, overrides=overrides, passwords=passwords,
+                                       report=lambda kind, src, value: self.msgs.put((kind, src, value)),
+                                       cancel=cancel, pool=workers.get_pool())
+        except Exception as exc:          # 예상하지 못한 오류여도 창이 '가리는 중'에 멈춰 있지 않게
+            self.msgs.put(("upd_note", f"마스킹 중 오류: {exc or type(exc).__name__}"))
+        finally:
+            if not cancel.is_set():
+                self.msgs.put(("done", total, len(files)))
 
     def _drain(self) -> None:
-        changed = False
+        """작업 스레드·프로세스가 보낸 소식을 화면에 반영한다. 한 소식에서 오류가 나도 계속 돈다."""
+        changed: set = set()
         try:
-            while True:
-                msg = self.msgs.get_nowait()
-                kind = msg[0]
-                if kind in ("scan_start", "scan"):
-                    _, gen, path, result, error = msg
-                    if gen != self.scan_gen or path not in self.info:
-                        continue
-                    info = self.info[path]
-                    if kind == "scan_start":
-                        info["state"] = "scanning"
-                    elif error:
-                        info.update(state="error", error=error)
-                    else:
-                        info.update(state="scanned", scan=result)
-                    changed = True
-                elif kind == "mask_start":
-                    if msg[1] in self.info:
-                        self.info[msg[1]]["state"] = "masking"
-                    changed = True
-                elif kind == "masked":
-                    _, path, result = msg
-                    self.info.setdefault(path, {}).update(state="masked", mask=result, mask_error=None)
-                    self.last_outputs.append(result.output)
-                    self.last_out_dir = result.output.parent
-                    self._write(result.summary() + f"\n  → {result.output}")
-                    append_ledger(result)
-                    self._update_ledger_label()
-                    self._progress_step()
-                    changed = True
-                elif kind == "mask_error":
-                    _, path, error = msg
-                    self.info.setdefault(path, {}).update(state="mask_error", mask_error=error, mask=None)
-                    self._write(f"{Path(path).name}: 실패 — {error}")
-                    self._progress_step()
-                    changed = True
-                elif kind == "update":
-                    self._on_update_result(*msg[1:])
-                elif kind == "upd_progress":
-                    self.update_note.configure(text=f"업데이트를 내려받는 중… {int(msg[1] * 100)}%")
-                elif kind == "upd_ready":
-                    self.update_note.configure(text="확인 완료. 다시 시작하는 중…")
-                    self.after(200, lambda p=msg[1]: self._install_update(p))
-                elif kind == "upd_failed":
-                    self._update_failed(msg[1])
-                elif kind == "upd_note":
-                    self._write(msg[1])
-                elif kind == "done":
-                    _, total, count = msg
-                    self.busy = False
-                    self._set_locked(False)
-                    self.progress.pack_forget()
-                    self._write(f"완료: 총 {total}건 마스킹")
-                    self._write("※ 자동 탐지는 완벽하지 않습니다. 배포 전 결과 파일을 직접 확인하세요.")
-                    self._render_done()
-                    ok = len(self.last_outputs)
-                    self.show_toast(f"파일 {ok}개를 저장했어요" if ok == count else f"{count}개 중 {ok}개를 저장했어요")
-                    changed = True
-        except queue.Empty:
-            pass
-        if changed:
-            self.refresh()
-        self.after(100, self._drain)
+            for _ in range(1000):          # 한 번에 너무 오래 붙잡지 않게
+                try:
+                    msg = self.msgs.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    changed |= self._handle_msg(msg)
+                except Exception:
+                    traceback.print_exc()
+                    try:
+                        self._write(f"화면을 고치다 오류가 났어요 ({msg[0]}). 작업은 계속해요.")
+                    except Exception:
+                        pass
+            if changed and not self._closing:
+                self.refresh(changed)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            if not self._closing:
+                self.after(100, self._drain)
+
+    def _handle_msg(self, msg) -> set:
+        """소식 하나를 처리하고, 다시 그려야 할 파일들을 돌려준다."""
+        changed: set = set()
+        kind = msg[0]
+        if kind in ("scan_start", "scan"):
+            _, gen, path, result, error = msg
+            if gen != self.scan_gen or path not in self.info:
+                return changed
+            info = self.info[path]
+            if info.get("state") in ("masking", "masked", "mask_error"):
+                # 마스킹을 시작한 뒤 늦게 온 검사 결과: 마스킹 상태는 그대로 두고 결과만 받아 둔다
+                if kind == "scan" and not error:
+                    info["scan"] = result
+                    changed.add(path)
+                return changed
+            if kind == "scan_start":
+                info["state"] = "scanning"
+            elif error:
+                info.update(state="error", error=error,
+                            locked="암호" in error and workers.needs_password(path))
+            else:
+                info.update(state="scanned", scan=result, locked=False)
+            changed.add(path)
+        elif kind == "mask_start":
+            if msg[1] in self.info:
+                self.info[msg[1]]["state"] = "masking"
+            changed.add(msg[1])
+        elif kind == "masked":
+            _, path, result = msg
+            self.info.setdefault(path, {}).update(state="masked", mask=result, mask_error=None)
+            self.last_outputs.append(result.output)
+            self.last_out_dir = result.output.parent
+            self._write(result.summary() + f"\n  → {result.output}")
+            append_ledger(result)
+            self._update_ledger_label()
+            self._progress_step()
+            changed.add(path)
+        elif kind == "mask_error":
+            _, path, error = msg
+            self.info.setdefault(path, {}).update(state="mask_error", mask_error=error, mask=None)
+            self._write(f"{Path(path).name}: 실패 — {error}")
+            self._progress_step()
+            changed.add(path)
+        elif kind == "update":
+            self._on_update_result(*msg[1:])
+        elif kind == "upd_progress":
+            self.update_note.configure(text=f"업데이트를 내려받는 중… {int(msg[1] * 100)}%")
+        elif kind == "upd_ready":
+            self.update_note.configure(text="확인 완료. 다시 시작하는 중…")
+            self.after(200, lambda p=msg[1]: self._install_update(p))
+        elif kind == "upd_failed":
+            self._update_failed(msg[1])
+        elif kind == "upd_note":
+            self._write(msg[1])
+        elif kind == "done":
+            _, total, count = msg
+            if self._closing:
+                return changed
+            self.busy = False
+            self._set_locked(False)
+            self.progress.pack_forget()
+            self._write(f"완료: 총 {total}건 마스킹")
+            self._write("※ 자동 탐지는 완벽하지 않습니다. 배포 전 결과 파일을 직접 확인하세요.")
+            self._render_done()
+            ok = len(self.last_outputs)
+            self.show_toast(f"파일 {ok}개를 저장했어요" if ok == count else f"{count}개 중 {ok}개를 저장했어요")
+            changed.add(self.selected)        # 잠금이 풀린 단추 등 (고른 파일 결과 칸도 한 번 맞춘다)
+        return changed
 
     def _progress_step(self) -> None:
         done = sum(1 for p in self.files if self.info.get(p, {}).get("state") in ("masked", "mask_error"))
@@ -2098,7 +2279,7 @@ def run(open_paths=None, *, open_error=False) -> None:
     elif open_error:
         root.after_idle(lambda: app.show_toast("선택한 파일을 가져오지 못했어요. 파일 추가로 다시 선택하세요."))
     root.mainloop()
-    workers.shutdown()
+    workers.terminate()
 
 
 if __name__ == "__main__":
