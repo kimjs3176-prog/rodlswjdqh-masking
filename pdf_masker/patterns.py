@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
-HY = r"[-‐‑–—−]"  # 하이픈으로 쓰이는 여러 문자
+HY = r"[-‐‑–—−－]"  # 하이픈으로 쓰이는 여러 문자 (전각 하이픈 포함)
 
 # 종류 코드 -> 화면 표시 이름 (탐지 우선순위 순서)
 KINDS: dict[str, str] = {
@@ -42,7 +42,7 @@ MANUAL_LABEL = "직접 지정한 영역"
 def kind_label(kind: str) -> str:
     return KINDS.get(kind) or {CUSTOM_KIND: CUSTOM_LABEL, MANUAL_KIND: MANUAL_LABEL}.get(kind, kind)
 
-_PHY = r"[-‐‑–—−ㅡ]"   # 전화번호 구분 기호 (한글 'ㅡ' 포함)
+_PHY = r"[-‐‑–—−－ㅡ]"   # 전화번호 구분 기호 (한글 'ㅡ'·전각 하이픈 포함)
 # 국가번호(+82, (+82), +82(0)) 또는 0
 _CC = rf"(?:(?:\+\s?|\(\+?)82\)?\s?{_PHY}?\s?(?:\(0\)\s?)?|\(?0)"
 # 지역번호: 02, 031~064, 070, 050·0505 (안심번호)
@@ -93,11 +93,22 @@ _NOT_NAMES = set("""
 생년월일 명의 본인 귀하 외 등 및 또는 성별 나이 국적 기관 기관명 회사 회사명 업체 업체명 상호 직책 자필 인 서명란
 날인 내용 사항 구분 비고 합계 계 기타 해당 없음 미기재 입력 작성 제출 신청 주민등록번호 연구 과제 대표 이름 확인란
 """.split())
+# 이름표와 이름 사이에 오는 직위·직급 ('담당자: 주무관 홍길동', '대표 이사 김철수')
+_TITLES = sorted(set("""
+주무관 사무관 서기관 부이사관 이사관 주사 주사보 서기 계장 과장 팀장 부장 차장 대리 주임 사원 이사 대표 대표이사
+실장 국장 원장 책임 선임 수석 연구원 책임연구원 선임연구원 전임연구원 수석연구원 본부장 센터장 소장 처장 단장
+부원장 원장 위원 위원장 회장 부회장 사장 부사장 전무 상무 감사 직원 교수 부교수 조교수 박사 연구위원 전문위원
+매니저 프로 담임 교사 간사 총무
+""".split()), key=len, reverse=True)
+_TITLE = "(?:" + "|".join(_TITLES) + ")"
+_NOT_NAMES |= set(_TITLES)
 _NAME = re.compile(
-    rf"(?<![가-힣]){_NAME_LABEL}\s*(?:[:：]\s*|\s+)(?P<m>[가-힣]{{2,4}})(?![가-힣])"
+    rf"(?<![가-힣]){_NAME_LABEL}(?:\s*{_NAME_LABEL})*(?:\s*{_TITLE})?\s*(?:[:：]\s*|\s+)(?:{_TITLE}\s+)?"
+    # 이름: 붙여 쓴 2~4자, 또는 한 글자씩 띄어 쓴 3~4자 ('홍 길 동')
+    r"(?P<m>[가-힣]{2,4}|[가-힣](?: [가-힣]){2,3})(?![가-힣])"
 )
-_LABEL_ONLY = re.compile(rf"^\s*{_NAME_LABEL}\s*[:：]?\s*$")
-_NAME_ONLY = re.compile(r"^\s*(?P<m>[가-힣]{2,4})\s*$")
+_LABEL_ONLY = re.compile(rf"^\s*{_NAME_LABEL}(?:\s*{_NAME_LABEL})*\s*[:：]?\s*$")
+_NAME_ONLY = re.compile(rf"^\s*(?:{_TITLE}\s+)?(?P<m>[가-힣]{{2,4}})\s*$")
 
 # ---- 주소: 시·도 + 시·군·구 + 도로명/동 + 번지 ----
 _SIDO = (
@@ -204,6 +215,8 @@ _NOT_PII = [
     re.compile(rf"(?<![\d\-]){_IP}\s?{HY}?\s?(?:19|20)\d{{2}}\s?{HY}?\s?\d{{7}}(?![\d\-])"),
     # 등록번호: 10-1234567, 10-1234567-0000
     re.compile(rf"(?<![\d\-]){_IP}{HY}\d{{7}}(?:{HY}\d{{4}})?(?![\d\-])"),
+    # 문서·공문 번호: 제2024-01-123456호
+    re.compile(rf"제\s?\d{{2,6}}(?:\s?{HY}\s?\d{{1,8}}){{1,3}}\s?호"),
     # "출원번호 ..." 처럼 이름표가 붙은 번호는 형식과 관계없이 제외
     re.compile(
         r"(?:출원\s?번호|공개\s?번호|공고\s?번호|특허\s?번호|특허\s?등록\s?번호|등록\s?특허"
@@ -250,8 +263,11 @@ def _valid_account(m: re.Match[str]) -> bool:
 _VALIDATORS = {"rrn": _valid_rrn, "account": _valid_account}
 
 
+_FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
+
+
 def _normalize(text: str) -> str:
-    return re.sub(rf"[\s.()]|{HY}", "", text).lower()
+    return re.sub(rf"[\s.()]|{HY}", "", text.translate(_FULLWIDTH_DIGITS)).lower()
 
 
 def _name_mask_range(start: int, end: int) -> tuple[int, int]:
@@ -271,13 +287,16 @@ def find_pii(
     """text 에서 개인정보를 찾는다. 겹치는 결과는 우선순위가 높은 것만 남긴다."""
     enabled = [k for k in KINDS if k not in DEFAULT_OFF] if kinds is None else [k for k in KINDS if k in set(kinds)]
     found: list[Match] = []
+    original = text
+    # 전각 숫자(０１０)는 같은 자리의 보통 숫자로 바꿔 찾는다 (글자 수가 같아 위치는 그대로)
+    text = text.translate(_FULLWIDTH_DIGITS)
 
     def overlaps(s: int, e: int) -> bool:
         return any(s < f.end and f.start < e for f in found)
 
     def add(kind: str, s: int, e: int, ms: int, me: int, keep: str = "") -> None:
         if e > s and not overlaps(s, e):
-            found.append(Match(kind, s, e, ms, me, text[s:e], keep))
+            found.append(Match(kind, s, e, ms, me, original[s:e], keep))
 
     # 사용자 지정 항목이 가장 우선
     for kw in keywords:
@@ -298,7 +317,7 @@ def find_pii(
     for kind in enabled:
         if kind == "name":
             for m in _NAME.finditer(text):
-                if m.group("m") not in _NOT_NAMES:
+                if m.group("m").replace(" ", "") not in _NOT_NAMES:
                     add(kind, m.start("m"), m.end("m"), *_name_mask_range(m.start("m"), m.end("m")))
             # 표에서 '성명' 칸 다음 칸에 이름만 있는 경우
             if prev is not None and _LABEL_ONLY.match(prev):
@@ -339,6 +358,10 @@ def find_pii(
                 before = text[max(0, m.start() - 12):m.start()]
                 if re.search(r"(?:버전|version|ver\.?|v\.?)\s*$", before, re.I):
                     continue  # 1.2.3.4 같은 버전 번호
+                line_start = text.rfind("\n", 0, m.start()) + 1
+                if (not text[line_start:m.start()].strip() and len(octets[0]) == 1
+                        and all(len(o) <= 2 for o in octets) and re.match(r"\s+[가-힣]", text[m.end():])):
+                    continue  # 줄 맨 앞의 목차 번호 ('3.1.2.1 시스템 개요')
                 if all(o and int(o) <= 255 for o in octets):
                     add(kind, m.start(), m.end(), m.start("m"), m.end("m"))
             continue
@@ -373,7 +396,7 @@ def find_pii(
     return found
 
 
-_KEEP = set("-‐‑–—−@./() \t\r\n")
+_KEEP = set("-‐‑–—−－@./() \t\r\n")
 
 
 def mask_text(text: str, matches: Iterable[Match], partial: bool = False, char: str = "*") -> str:

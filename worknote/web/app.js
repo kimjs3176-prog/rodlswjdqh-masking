@@ -446,7 +446,7 @@ function contactsPage(id) {
   const keys = ['name', 'org', 'dept', 'position', 'mobile', 'phone', 'email', 'memo'];
   const visible = () => sorted.contacts().filter((c) => matches(textOf(c, keys), view.q));
   const current = S.contacts.find((c) => c.id === id) || visible()[0];
-  const picker = h('input', { type: 'file', accept: '.csv,text/csv', hidden: true, onchange: async (e) => {
+  const picker = h('input', { type: 'file', accept: '.csv,.vcf,.txt,text/csv,text/vcard', hidden: true, onchange: async (e) => {
     const file = e.target.files[0];
     if (!file) return;
     const data = await file.arrayBuffer();
@@ -461,8 +461,9 @@ function contactsPage(id) {
   split({
     title: '연락처', addLabel: '새 연락처', view, placeholder: '이름·소속·전화번호·첫소리(ㅎㄱㄷ)', empty: '아직 연락처가 없습니다',
     onAdd: async () => { view.q = ''; go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); },
-    chips: () => [h('button', { class: 'chip', type: 'button', onclick: () => picker.click() }, 'CSV 가져오기'),
-      h('button', { class: 'chip', type: 'button', onclick: () => download('contacts.csv') }, '엑셀용 CSV 내보내기'), picker],
+    chips: () => [h('button', { class: 'chip', type: 'button', title: '엑셀 CSV, 휴대전화·아웃룩·구글에서 내보낸 vCard(.vcf)', onclick: () => picker.click() }, '가져오기'),
+      h('button', { class: 'chip', type: 'button', title: '엑셀에서 바로 열립니다', onclick: () => download('contacts.csv') }, '엑셀로 내보내기'),
+      h('button', { class: 'chip', type: 'button', title: '휴대전화·아웃룩·구글 주소록에 넣을 수 있는 vCard(.vcf)', onclick: () => download('contacts.vcf') }, '휴대폰 주소록으로 내보내기'), picker],
     items: () => {
       const rows = [];
       let group = null;
@@ -531,7 +532,7 @@ function meetingsPage(id) {
           const row = h('div', { class: `todo-row ${a.done ? 'done' : ''}` },
             h('input', { type: 'checkbox', class: 'check', checked: !!a.done, 'aria-label': '완료', onchange: (e) => { edit('actions', a, { done: e.target.checked ? 1 : 0 }); row.classList.toggle('done', e.target.checked); draw(); } }),
             h('input', { type: 'text', class: 'task', value: a.task, 'aria-label': '할 일', oninput: (e) => edit('actions', a, { task: e.target.value }) }),
-            h('input', { type: 'text', value: a.owner, placeholder: '담당', 'aria-label': '담당', oninput: (e) => edit('actions', a, { owner: e.target.value }) }),
+            h('input', { type: 'text', value: a.owner, placeholder: '담당', 'aria-label': '담당', list: 'people', oninput: (e) => edit('actions', a, { owner: e.target.value }) }),
             h('input', { type: /^(\d{4}-\d\d-\d\d)?$/.test(a.due) ? 'date' : 'text', value: a.due, 'aria-label': '기한', oninput: (e) => edit('actions', a, { due: e.target.value }) }),
             h('button', { class: 'del', type: 'button', 'aria-label': '할 일 지우기', onclick: () => remove('actions', a, '할 일을') }, '✕'));
           return row;
@@ -549,16 +550,63 @@ function meetingsPage(id) {
       return h('div', { class: 'sheet' },
         sheetBar(
           h('button', { class: 'btn', type: 'button', onclick: async () => { await flushAll(); copy((await api('meeting_text', { id: m.id })).text, '회의록을'); } }, '글로 복사'),
+          h('button', { class: 'btn ghost', type: 'button', title: '인쇄하거나, 인쇄 창에서 ‘PDF로 저장’을 고르면 PDF 파일이 됩니다', onclick: () => printMeeting(m) }, '인쇄·PDF'),
+          h('button', { class: 'btn ghost', type: 'button', title: '이름·장소·참석자를 옮기고, 끝내지 못한 할 일을 넘겨 새 회의록을 만듭니다', onclick: () => nextMeeting(m) }, '다음 회의 만들기'),
           h('button', { class: 'btn ghost danger', type: 'button', onclick: () => remove('meetings', m, '회의록을') }, '삭제')),
         h('input', { class: 'title-input', placeholder: '회의 이름', value: m.title, 'aria-label': '회의 이름', oninput: (e) => { edit('meetings', m, { title: e.target.value }); draw(); } }),
         h('div', { class: 'grid2' },
           field('일시', h('input', { type: 'datetime-local', value: local, oninput: (e) => { edit('meetings', m, { date: e.target.value.replace('T', ' ') }); draw(); } })),
           field('장소', h('input', { type: 'text', value: m.place, oninput: (e) => edit('meetings', m, { place: e.target.value }) })),
-          field('참석자', h('input', { type: 'text', value: m.attendees, placeholder: '쉼표로 나눠 적기', oninput: (e) => edit('meetings', m, { attendees: e.target.value }) }), 'wide')),
+          field('참석자', h('input', { type: 'text', value: m.attendees, placeholder: '쉼표로 나눠 적기 (연락처의 이름을 골라 넣을 수 있습니다)', list: 'attendee-picks', autocomplete: 'off',
+            oninput: (e) => { edit('meetings', m, { attendees: e.target.value }); attendeePicks(e.target.value); }, onfocus: (e) => attendeePicks(e.target.value) }), 'wide')),
+        h('datalist', { id: 'attendee-picks' }), peopleList(),
         area('agenda', '안건', '무엇을 이야기하나요'), area('content', '회의 내용', '오간 이야기'), area('decisions', '결정 사항', '정해진 것'),
         h('div', { class: 'section-label' }, '할 일'), todo, adder);
     },
   });
+}
+
+// 연락처의 이름 (참석자·담당 칸에서 골라 넣는다)
+const peopleNames = () => [...new Set(sorted.contacts().map((c) => c.name.trim()).filter(Boolean))];
+const peopleList = () => h('datalist', { id: 'people' }, peopleNames().map((n) => h('option', { value: n })));
+function attendeePicks(value) {                  // 쉼표 뒤에 이어 적을 이름을 고를 수 있게, 지금까지 적은 것 + 이름을 후보로 보여 준다
+  const box = $('#attendee-picks');
+  if (!box) return;
+  const parts = value.split(',');
+  const done = parts.slice(0, -1).map((p) => p.trim()).filter(Boolean);
+  const head = done.length ? `${done.join(', ')}, ` : '';
+  box.replaceChildren(...peopleNames().filter((n) => !done.includes(n)).slice(0, 200).map((n) => h('option', { value: head + n })));
+}
+
+async function nextMeeting(m) {
+  await flushAll();
+  const left = S.actions.filter((a) => a.meeting_id === m.id && !a.done).length;
+  const d = new Date();
+  const r = await api('next_meeting', { id: m.id, date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` });
+  S.meetings.push(r.meeting);
+  S.actions = r.actions;
+  go('meetings', r.meeting.id);
+  toast(left ? `새 회의록을 만들고 끝내지 못한 할 일 ${left}개를 넘겼습니다` : '새 회의록을 만들었습니다');
+}
+
+function printMeeting(m) {                       // 인쇄용 종이 한 장을 따로 만들어 인쇄한다 (화면의 입력 칸은 인쇄하지 않는다)
+  flushAll();
+  const section = (label, text) => (text.trim() ? h('section', null, h('h2', null, label), h('div', { class: 'pre' }, text.trim())) : null);
+  const meta = [['일시', m.date], ['장소', m.place], ['참석자', m.attendees]].filter(([, v]) => v.trim());
+  const todo = S.actions.filter((a) => a.meeting_id === m.id);
+  const paper = h('article', { class: 'print-sheet' },
+    h('h1', null, m.title || '회의록'),
+    meta.length ? h('table', { class: 'meta' }, meta.map(([k, v]) => h('tr', null, h('th', null, k), h('td', null, v)))) : null,
+    section('안건', m.agenda), section('회의 내용', m.content), section('결정 사항', m.decisions),
+    todo.length ? h('section', null, h('h2', null, '할 일'), h('table', { class: 'todo-table' },
+      h('tr', null, h('th', null, '할 일'), h('th', null, '담당'), h('th', null, '기한'), h('th', null, '완료')),
+      todo.map((a) => h('tr', null, h('td', null, a.task), h('td', null, a.owner), h('td', null, a.due), h('td', null, a.done ? '완료' : ''))))) : null);
+  $('#print')?.remove();
+  document.body.append(h('div', { id: 'print' }, paper));
+  const title = document.title;
+  document.title = `회의록_${(m.date || '').slice(0, 10)}_${m.title || ''}`.replace(/[\\/:*?"<>|]/g, ' ').trim();     // PDF로 저장할 때 파일 이름이 된다
+  window.addEventListener('afterprint', () => { document.title = title; $('#print')?.remove(); }, { once: true });
+  window.print();
 }
 
 let menuCloser = null;

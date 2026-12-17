@@ -186,16 +186,37 @@ def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = N
     return hits
 
 
-def _in_widget(rects: list[fitz.Rect], widgets: list[fitz.Rect]) -> bool:
-    return bool(widgets) and all(any(r.intersects(w) for w in widgets) for r in rects)
+def _squeeze(text: str) -> str:
+    return "".join(text.split())
+
+
+def _widget_values(page: fitz.Page) -> list[tuple[fitz.Rect, str]]:
+    """입력 양식 칸의 자리와 그 칸에 표시되는 글 (값·선택 목록)."""
+    out = []
+    for w in page.widgets():
+        parts = [w.field_value] if isinstance(w.field_value, str) else []
+        for choice in w.choice_values or []:
+            parts.extend(choice if isinstance(choice, (list, tuple)) else [choice])
+        out.append((w.rect, _squeeze(" ".join(p for p in parts if isinstance(p, str)))))
+    return out
+
+
+def _in_widget(match, rects: list[fitz.Rect], widgets: list[tuple[fitz.Rect, str]]) -> bool:
+    """찾은 글이 입력 양식 칸에 표시된 값인지. 칸 아래 쪽 본문에 적힌 글은 해당하지 않는다."""
+    text = _squeeze(match.text)
+    return any(
+        text and text in value and all(r.intersects(rect) for r in rects)
+        for rect, value in widgets
+    )
 
 
 def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
     """쪽에서 가릴 곳을 찾는다. 스캔 쪽은 OCR 로 찾고 result 에 기록한다."""
     number = page.number + 1
-    # 입력 양식 칸의 글은 _doc_extras 에서 칸 값 자체를 고치므로 여기서는 뺀다
-    widgets = [w.rect for w in page.widgets()]
-    hits = [h for h in _hits(page, opts) if not _in_widget(h[1], widgets)]
+    # 입력 양식 칸의 값은 _doc_extras 에서 칸 값 자체를 고치므로 여기서는 뺀다
+    # (칸 아래에 깔린 쪽 본문의 글은 그대로 가린다)
+    widgets = _widget_values(page)
+    hits = [h for h in _hits(page, opts) if not _in_widget(h[0], h[1], widgets)]
     has_text = bool(page.get_text().strip())
 
     if opts.ocr and not result.ocr_error and ocr.needs_ocr(page):
@@ -215,9 +236,59 @@ def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
     return hits
 
 
+def _reveal(doc: fitz.Document) -> dict[int, tuple[fitz.Rect, fitz.Matrix]]:
+    """숨은 글도 찾고 지울 수 있게 한다.
+
+    - 꺼 둔 레이어(선택적 내용)를 모두 켠다 (화면에만 켜지고 파일의 기본 설정은 바뀌지 않음)
+    - 잘라 낸 영역(CropBox) 밖의 글도 보이도록 쪽 영역을 MediaBox 전체로 넓힌다
+    돌려주는 값: {쪽 번호: (원래 CropBox, 원래 좌표 → 넓힌 좌표 변환)}. _restore 로 되돌린다.
+    """
+    try:
+        for config in doc.layer_ui_configs():
+            if config.get("type") in ("checkbox", "radiobox") and not config.get("on"):
+                doc.set_layer_ui_config(config["number"], fitz.PDF_OC_ON)
+    except Exception:  # 레이어 정보가 망가진 문서는 그대로 둔다
+        pass
+    state = {}
+    for page in doc:
+        crop, media = page.cropbox, page.mediabox
+        if crop == media:
+            continue
+        try:
+            page.set_cropbox(media)
+        except Exception:
+            continue
+        # 글자 좌표는 (회전 전) CropBox 왼쪽 위 기준이므로 넓히면 그만큼 옮겨진다
+        state[page.number] = (crop, fitz.Matrix(1, 0, 0, 1, crop.x0 - media.x0, crop.y0 - media.y0))
+    return state
+
+
+def _restore(doc: fitz.Document, state: dict[int, tuple[fitz.Rect, fitz.Matrix]]) -> None:
+    for number, (crop, _) in state.items():
+        doc[number].set_cropbox(crop)
+
+
+def _to_revealed(state, number: int, rects) -> list[fitz.Rect]:
+    """원래 쪽 좌표(미리보기 좌표)를 넓힌 쪽 좌표로."""
+    matrix = state[number][1] if number in state else fitz.Identity
+    return [fitz.Rect(r) * matrix for r in rects]
+
+
 def _mask_value(text: str, opts: MaskOptions):
     matches = detect(text, opts)
     return matches, (mask_text(text, matches, opts.partial) if matches else text)
+
+
+def _set_field_key(doc: fitz.Document, xref: int, key: str, value: str) -> None:
+    """입력 칸(또는 그 칸이 속한 상위 칸)에 있는 key 값을 바꾼다."""
+    seen = set()
+    while xref and xref not in seen:
+        seen.add(xref)
+        if doc.xref_get_key(xref, key)[0] != "null":
+            doc.xref_set_key(xref, key, value)
+            return
+        kind, parent = doc.xref_get_key(xref, "Parent")
+        xref = int(parent.split()[0]) if kind == "xref" else 0
 
 
 def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply: bool) -> int:
@@ -253,15 +324,39 @@ def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply
                 except Exception:
                     pass
         for widget in list(page.widgets() or []):
+            changed = False
             value = widget.field_value
-            if not isinstance(value, str):
-                continue
-            matches, masked = _mask_value(value, opts)
+            if isinstance(value, str):
+                matches, masked = _mask_value(value, opts)
+                if matches:
+                    record(n, f"{n}쪽 입력 칸", matches)
+                    widget.field_value, changed = masked, True
+            # 칸에 마우스를 올리면 보이는 설명
+            matches, masked = _mask_value(widget.field_label or "", opts)
             if matches:
-                record(n, f"{n}쪽 입력 칸", matches)
+                record(n, f"{n}쪽 입력 칸 설명", matches)
                 if apply:
-                    widget.field_value = masked
-                    widget.update()
+                    _set_field_key(doc, widget.xref, "TU", fitz.get_pdf_str(masked))
+            # 목록 상자·콤보 상자의 선택 항목
+            choices, choices_changed = [], False
+            for choice in widget.choice_values or []:
+                items = list(choice) if isinstance(choice, (list, tuple)) else [choice]
+                for i, item in enumerate(items):
+                    if isinstance(item, str):
+                        matches, items[i] = _mask_value(item, opts)
+                        if matches:
+                            record(n, f"{n}쪽 입력 칸 선택 항목", matches)
+                            choices_changed = True
+                choices.append(items if isinstance(choice, (list, tuple)) else items[0])
+            if choices_changed and apply:
+                _set_field_key(doc, widget.xref, "Opt", "[" + " ".join(
+                    "[" + " ".join(fitz.get_pdf_str(i) for i in c) + "]" if isinstance(c, list)
+                    else fitz.get_pdf_str(c) for c in choices) + "]")
+            if apply and changed:
+                widget.update()
+        if apply and doc.xref_get_key(page.xref, "Thumb")[0] != "null":
+            # 쪽 축소 그림에는 가리기 전의 모습이 그대로 들어 있다
+            doc.xref_set_key(page.xref, "Thumb", "null")
         for link in page.get_links():
             matches, _ = _mask_value(link.get("uri") or "", opts)
             if matches:
@@ -317,10 +412,13 @@ def scan_pdf(
             raise PermissionError("암호가 걸린 PDF 입니다. 올바른 암호가 필요합니다.")
         result.pages = doc.page_count
         _doc_extras(doc, opts, result, apply=False)
+        state = _reveal(doc)
         for page in doc:
+            back = ~state[page.number][1] if page.number in state else fitz.Identity
             for m, rects in _scan_page(page, opts, result):
+                # 미리보기는 원래 쪽 영역(CropBox) 좌표를 쓴다
                 result.findings.append(Finding(page.number + 1, m.kind, _preview(m.text),
-                                               rects=tuple(tuple(r) for r in rects)))
+                                               rects=tuple(tuple(r * back) for r in rects)))
     return result
 
 
@@ -352,11 +450,13 @@ def mask_pdf(
         _doc_extras(doc, opts, result, apply=True)
 
         overrides = overrides or {}
+        # 꺼 둔 레이어·잘라 낸 영역 밖의 글도 찾아 지운다 (저장 전에 쪽 영역은 되돌림)
+        state = _reveal(doc)
         for page in doc:
             override = overrides.get(page.number) or {}
             # 사람이 뺀 곳은 이미 처리된 자리로 본다 (가리지 않고 재검사에서도 세지 않음)
-            done[page.number] = rects = [fitz.Rect(r) for r in override.get("exclude", [])]
-            manual = [fitz.Rect(r) for r in override.get("add", [])]
+            done[page.number] = rects = _to_revealed(state, page.number, override.get("exclude", []))
+            manual = _to_revealed(state, page.number, override.get("add", []))
             for rect in manual:
                 page.add_redact_annot(rect, fill=opts.color)
                 result.findings.append(Finding(page.number + 1, MANUAL_KIND, "직접 지정", f"{page.number + 1}쪽"))
@@ -387,6 +487,7 @@ def mask_pdf(
                     not _all_covered(r, rects) for _, r in _scan_page(page, opts, scratch)
                 )
 
+        _restore(doc, state)
         if opts.clear_metadata:
             doc.set_metadata({})
             doc.del_xml_metadata()
@@ -417,6 +518,7 @@ def _count_remaining(path: Path, opts: MaskOptions, done: dict[int, list[fitz.Re
     scratch = MaskResult(source=path, output=None)
     with fitz.open(path) as doc:
         left = _doc_extras(doc, opts, scratch, apply=False) + len(scratch.findings)
+        _reveal(doc)  # 가릴 때와 같은 좌표·같은 범위로 검사
         return left + sum(
             not _all_covered(r, done.get(page.number, []))
             for page in doc

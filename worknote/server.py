@@ -128,6 +128,14 @@ class Api:
             self.store.set_setting(str(body["key"]), str(body["value"]))
         return {}
 
+    def do_next_meeting(self, body):
+        with self.lock:
+            try:
+                new = self.store.next_meeting(int(body["id"]), str(body.get("date", "")))
+            except KeyError:
+                raise ApiError("이미 지워진 회의록입니다.") from None
+            return {"meeting": self.store.get("meetings", new), "actions": self.store.all("actions")}
+
     def do_meeting_text(self, body):
         with self.lock:
             return {"text": self.store.meeting_text(int(body["id"]))}
@@ -285,6 +293,8 @@ class Api:
         with self.lock:
             if name == "contacts.csv":
                 return f"연락처_{date.today():%Y%m%d}.csv", self.store.contacts_csv()
+            if name == "contacts.vcf":
+                return f"연락처_{date.today():%Y%m%d}.vcf", self.store.contacts_vcf()
             if name == "backup.db":
                 with tempfile.TemporaryDirectory() as tmp:
                     target = Path(tmp) / "b.db"

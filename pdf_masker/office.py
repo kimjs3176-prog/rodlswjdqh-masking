@@ -39,6 +39,21 @@ _SLIDE_PARTS = [
     (re.compile(r"ppt/handoutMasters/handoutMaster\d+\.xml$"), "유인물 마스터"),
     (re.compile(r"ppt/comments/[^/]+\.xml$"), "메모"),
 ]
+# 본문 밖에 따로 저장된 글: 스마트아트, 차트(저장된 값 포함), 사용자 지정 문서 속성, 사용자 XML
+_EXTRA_PARTS = [
+    (re.compile(r"(?:word|ppt)/diagrams/[^/]+\.xml$"), "스마트아트"),
+    (re.compile(r"(?:word|ppt)/charts/[^/]+\.xml$"), "차트"),
+    (re.compile(r"docProps/custom\.xml$"), "문서 정보"),
+    (re.compile(r"customXml/item\d+\.xml$"), "사용자 XML"),
+]
+# 글자 외의 속성에 든 내용: 그림·도형의 대체 텍스트(descr·title), 링크 설명(tooltip), 문서 변수
+_ATTRS = re.compile(r'(\s(?:[\w.]+:)?(descr|title|tooltip)=")([^"]*)(")')
+_DOC_VAR = re.compile(r'(<w:docVar\b[^>]*?\sw:val=")([^"]*)(")')
+# 변경 추적·메모 작성자 (w:author, w:initials, w15:userId, 파워포인트 메모 작성자 name·initials)
+_AUTHORS = re.compile(
+    r'(\s(?:[\w.]+:)?(?:author|initials|userId)=")([^"]*)(")'
+    r'|(<(?:[\w.]+:)?(?:cmAuthor|author)\b[^>]*?\s(?:name|initials|userId)=")([^"]*)(")'
+)
 _RELS = re.compile(r"_rels/[^/]*\.rels$")
 _TARGET = re.compile(r'(Target=")([^"]*)(")')
 _PEOPLE = re.compile(r"(<(?:dc:creator|cp:lastModifiedBy|Manager)>)[^<]*(</)")
@@ -67,6 +82,49 @@ def _part(name: str) -> tuple[str, int] | None:
     return None
 
 
+def _extra_part(name: str) -> str | None:
+    for rx, label in _EXTRA_PARTS:
+        if rx.search(name):
+            return label
+    return None
+
+
+def _mask_attrs(xml: str, opts: MaskOptions, result: MaskResult, number: int) -> str:
+    """대체 텍스트·링크 설명·문서 변수·작성자 속성의 개인정보를 가린다.
+
+    작성자(변경 추적·메모)는 '문서 정보 삭제' 옵션이 켜져 있으면 'Author' 로 바꾸고
+    (워드의 '문서 검사'와 같은 방식), 꺼져 있으면 개인정보로 보이는 부분만 가린다.
+    """
+
+    def masked(value: str, where: str) -> str | None:
+        matches = detect(value, opts)
+        for found in matches:
+            result.findings.append(Finding(number, found.kind, _preview(found.text), where))
+        return mask_text(value, matches, opts.partial) if matches else None
+
+    def attr(where: str, groups=(1, 2, 3)):
+        def fix(m: re.Match) -> str:
+            head, value, tail = (m.group(g) for g in groups)
+            new = masked(html.unescape(value), where)
+            return m.group(0) if new is None else head + html.escape(new, quote=True) + tail
+        return fix
+
+    xml = _ATTRS.sub(lambda m: attr("대체 텍스트·설명", (1, 3, 4))(m), xml)
+    xml = _DOC_VAR.sub(attr("문서 변수"), xml)
+
+    def author(m: re.Match) -> str:
+        head, value, tail = (m.group(1), m.group(2), m.group(3)) if m.group(1) else (m.group(4), m.group(5), m.group(6))
+        if not value:
+            return m.group(0)
+        new = masked(html.unescape(value), "작성자")
+        if opts.clear_metadata:
+            key = re.search(r"(\w+)=\"$", head).group(1)
+            return head + {"initials": "A", "userId": ""}.get(key, "Author") + tail
+        return m.group(0) if new is None else head + html.escape(new, quote=True) + tail
+
+    return _AUTHORS.sub(author, xml)
+
+
 def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
     is_ppt = src.suffix.lower().startswith(".ppt")
     result = MaskResult(source=src, output=dst, unit="장" if is_ppt else "개 부분")
@@ -93,11 +151,19 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
             data = zin.read(info)
             name = info.filename
             part = _part(name)
-            if part is not None:
-                where, number = part
+            extra = _extra_part(name)
+            if part is not None or extra is not None:
+                where, number = part if part is not None else (extra, 1)
                 tags = ("t", "delText", "instrText", "text")
                 xml = data.decode("utf-8")
-                data = _mask_xml(xml, opts, result, number or 1, where, tags).encode("utf-8")
+                xml = _mask_xml(xml, opts, result, number or 1, where, tags)
+                data = _mask_attrs(xml, opts, result, number or 1).encode("utf-8")
+            elif name.endswith(".xml") and name.startswith(("word/", "ppt/")):
+                # 설정(문서 변수)·메모 작성자 목록 등: 속성만 검사한다
+                xml = data.decode("utf-8")
+                new = _mask_attrs(xml, opts, result, 1)
+                if new != xml:
+                    data = new.encode("utf-8")
             elif _RELS.search(name):
                 # 링크 주소 (mailto: 등)
                 def fix(m: re.Match) -> str:

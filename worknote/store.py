@@ -221,6 +221,17 @@ class Store:
             "SELECT count(*) FROM actions WHERE meeting_id = ? AND done = 0", [meeting_id]
         ).fetchone()[0]
 
+    def next_meeting(self, meeting_id: int, when: str) -> int:
+        """이 회의를 이어 다음 회의를 만든다: 이름·장소·참석자를 옮기고, 끝내지 못한 할 일은 새 회의로 넘긴다."""
+        m = self.get("meetings", meeting_id)
+        if m is None:
+            raise KeyError(meeting_id)
+        with self.db:
+            new = self.add("meetings", title=m["title"], date=when, place=m["place"], attendees=m["attendees"])
+            self.db.execute("UPDATE actions SET meeting_id = ?, updated = ? WHERE meeting_id = ? AND done = 0",
+                            [new, now(), meeting_id])
+        return new
+
     def meeting_text(self, meeting_id: int) -> str:
         """회의록을 메일·메신저에 붙여 넣기 좋은 글로 만든다."""
         m = self.get("meetings", meeting_id)
@@ -256,8 +267,81 @@ class Store:
         Path(path).write_bytes(self.contacts_csv())
         return len(self.all("contacts"))
 
+    def contacts_vcf(self) -> bytes:
+        """연락처 전체를 vCard(.vcf) 로. 휴대전화·아웃룩·구글 주소록으로 옮길 때 쓴다."""
+        def esc(text: str) -> str:
+            return text.replace("\\", "\\\\").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
+
+        cards = []
+        for c in self.all("contacts"):
+            lines = ["BEGIN:VCARD", "VERSION:3.0", f"FN:{esc(c['name'])}", f"N:{esc(c['name'])};;;;"]
+            if c["org"] or c["dept"]:
+                lines.append(f"ORG:{esc(c['org'])};{esc(c['dept'])}" if c["dept"] else f"ORG:{esc(c['org'])}")
+            if c["position"]:
+                lines.append(f"TITLE:{esc(c['position'])}")
+            if c["mobile"]:
+                lines.append(f"TEL;TYPE=CELL:{c['mobile']}")
+            if c["phone"]:
+                lines.append(f"TEL;TYPE=WORK:{c['phone']}")
+            if c["email"]:
+                lines.append(f"EMAIL;TYPE=INTERNET:{c['email']}")
+            if c["memo"]:
+                lines.append(f"NOTE:{esc(c['memo'])}")
+            cards.append("\r\n".join([*lines, "END:VCARD"]))
+        return ("\r\n".join(cards) + "\r\n").encode("utf-8")
+
+    @staticmethod
+    def _vcard_rows(text: str) -> list[list[str]]:
+        """vCard 글을 CSV 와 같은 모양(첫 줄은 열 이름)으로 바꾼다."""
+        unfolded = re.sub(r"\r?\n[ \t]", "", text)              # 긴 줄을 나눠 적은 것을 다시 잇는다
+
+        def unesc(value: str) -> str:
+            return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) in "nN" else m.group(1), value)
+
+        rows = [["이름", "소속", "부서", "직위", "휴대전화", "사무실 전화", "이메일", "메모"]]
+        card: dict[str, str] | None = None
+        for line in unfolded.splitlines():
+            if ":" not in line:
+                continue
+            head, value = line.split(":", 1)
+            name, *params = head.split(";")
+            name = name.split(".")[-1].upper()               # item1.TEL 같은 묶음 이름
+            kinds = ",".join(params).upper()
+            if name == "BEGIN":
+                card = {}
+            elif name == "END" and card is not None:
+                if not card.get("fn"):
+                    card["fn"] = card.get("n", "")
+                rows.append([card.get(k, "") for k in ("fn", "org", "dept", "title", "cell", "work", "email", "note")])
+                card = None
+            elif card is None:
+                continue
+            elif name == "FN":
+                card["fn"] = unesc(value).strip()
+            elif name == "N":
+                parts = [unesc(p).strip() for p in re.split(r"(?<!\\);", value)]
+                card["n"] = "".join(parts[:2]) if all(re.fullmatch(r"[가-힣]*", p) for p in parts[:2]) else " ".join(reversed([p for p in parts[:2] if p]))
+            elif name == "ORG":
+                org, dept, *_ = re.split(r"(?<!\\);", value) + [""]
+                card["org"], card["dept"] = unesc(org).strip(), unesc(dept).strip()
+            elif name == "TITLE":
+                card["title"] = unesc(value).strip()
+            elif name == "TEL":
+                key = "cell" if "CELL" in kinds or ("WORK" not in kinds and re.sub(r"\D", "", value).startswith(("010", "8210"))) else "work"
+                if key in card:
+                    key = "work" if key == "cell" else "cell"
+                number = value.strip()
+                if re.match(r"\+82[\s\-]?", number):                 # 휴대전화에서 내보낸 +82 10-… → 010-…
+                    number = "0" + re.sub(r"^\+82[\s\-]?0?", "", number)
+                card.setdefault(key, number)
+            elif name == "EMAIL":
+                card.setdefault("email", value.strip())
+            elif name == "NOTE":
+                card["note"] = unesc(value).strip()
+        return rows
+
     def import_contacts(self, source: str | Path | bytes) -> tuple[int, int]:
-        """CSV 파일(경로나 내용)에서 연락처를 가져온다. (새로 넣은 수, 이미 있어 건너뛴 수)를 돌려준다."""
+        """CSV 나 vCard(.vcf) 파일(경로나 내용)에서 연락처를 가져온다. (새로 넣은 수, 이미 있어 건너뛴 수)를 돌려준다."""
         data = source if isinstance(source, bytes) else Path(source).read_bytes()
         for encoding in ("utf-8-sig", "cp949", "utf-16"):
             try:
@@ -267,9 +351,12 @@ class Store:
                 continue
         else:
             raise ValueError("파일의 글자를 읽을 수 없습니다. CSV(UTF-8) 형식으로 저장해 주세요.")
-        first = text.split("\n", 1)[0]
-        delimiter = max(",\t;", key=first.count)        # 엑셀의 '유니코드 텍스트'(탭), 세미콜론 CSV 도 받는다
-        rows = [r for r in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter) if r]
+        if text.lstrip().upper().startswith("BEGIN:VCARD"):
+            rows = self._vcard_rows(text)
+        else:
+            first = text.split("\n", 1)[0]
+            delimiter = max(",\t;", key=first.count)        # 엑셀의 '유니코드 텍스트'(탭), 세미콜론 CSV 도 받는다
+            rows = [r for r in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter) if r]
         if not rows:
             return 0, 0
         names = {}

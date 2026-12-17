@@ -116,7 +116,37 @@ def _decode_xml(data: bytes, name: str) -> str:
     return text
 
 
-def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
+_PREVIEW_CELL = re.compile(r"<([^<>\r\n]*)>")
+
+
+def _mask_preview(text: str, opts: MaskOptions, found: list) -> str:
+    """미리보기 글(PrvText.txt)을 가린다. 표는 '<성명><홍길동>' 처럼 칸마다 <> 로 묶여 있으므로
+    칸을 하나씩, 바로 앞 칸을 이름표로 삼아 검사한다 ('성명' 칸 다음 칸의 이름 찾기)."""
+    out = list(text)
+    prev = None
+    for line in re.finditer(r"[^\n]+", text):
+        cells = list(_PREVIEW_CELL.finditer(line.group()))
+        # 칸과 칸 밖의 글을 순서대로 나눈다
+        spans, pos = [], 0
+        for c in cells:
+            spans.append((pos, c.start()))
+            spans.append(c.span(1))
+            pos = c.end()
+        spans.append((pos, len(line.group())))
+        for s, e in spans:
+            piece = line.group()[s:e]
+            if not piece.strip():
+                continue
+            matches = detect(piece, opts, prev)
+            found.extend(matches)
+            if matches:
+                base = line.start() + s
+                out[base:base + len(piece)] = mask_text(piece, matches, opts.partial)
+            prev = piece.strip()
+    return "".join(out)
+
+
+def _process(src: Path, dst: Path | None, opts: MaskOptions, recheck: bool = False) -> MaskResult:
     result = MaskResult(source=src, output=dst, unit="개 구역")
     try:
         zin = zipfile.ZipFile(src)
@@ -144,17 +174,17 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
                 where = "바탕쪽" if is_master else Path(name).stem
                 data = _mask_xml(xml, opts, result, max(result.pages, 1), where).encode("utf-8")
             elif name.lower() == "preview/prvtext.txt":
-                # 미리보기 글에도 본문이 들어 있다 (본문에서 이미 센 것이므로 건수에는 넣지 않음)
+                # 미리보기 글에도 본문이 들어 있다. 본문에서 이미 센 것이므로 건수에는 넣지 않고,
+                # 저장 후 재검사(recheck)에서만 남은 것을 센다.
                 for encoding in ("utf-8", "utf-16"):
                     try:
                         text = data.decode(encoding)
                     except UnicodeDecodeError:
                         continue
-                    lines = text.split("\n")
-                    for i, line in enumerate(lines):
-                        matches = detect(line, opts)
-                        lines[i] = mask_text(line, matches, opts.partial)
-                    data = "\n".join(lines).encode(encoding)
+                    found = []
+                    data = _mask_preview(text, opts, found).encode(encoding)
+                    if recheck:
+                        result.findings.extend(Finding(1, m.kind, _preview(m.text), "미리보기 글") for m in found)
                     break
             elif name.lower().startswith("preview/") and name.lower().endswith(".png"):
                 data = _blank_png()  # 첫 쪽이 그대로 찍힌 미리보기 그림은 빈 그림으로 바꾼다
@@ -190,5 +220,5 @@ def mask_hwpx(src: str | Path, dst: str | Path, opts: MaskOptions | None = None)
     result = _process(src, dst, opts)
     # 저장된 결과를 다시 열어 남은 개인정보가 없는지 확인
     # 그림은 처리하면서 이미 다시 확인했으므로 글만 재검사한다
-    result.remaining += len(scan_hwpx(dst, replace(opts, ocr=False)).findings)
+    result.remaining += len(_process(dst, None, replace(opts, ocr=False), recheck=True).findings)
     return result
