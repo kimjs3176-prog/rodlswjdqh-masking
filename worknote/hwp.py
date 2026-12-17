@@ -15,6 +15,7 @@ import zlib
 CFB_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 END_OF_CHAIN = 0xFFFFFFFE
 MAX_SECTORS = 1 << 20           # 망가진 파일에서 끝없이 돌지 않도록
+MAX_SECTION_BYTES = 64 * 1024 * 1024
 PARA_TEXT = 16 + 51             # HWPTAG_BEGIN + 51
 # 글자 자리 하나만 차지하는 제어 문자. 나머지 32 미만은 8자리(16바이트)를 차지한다.
 SINGLE_CONTROLS = {0, 10, 13, *range(24, 32)}
@@ -159,7 +160,7 @@ def hwp_text(path: str) -> str:
         for name in sections:
             data = cfb.read(name)
             if compressed:
-                data = zlib.decompress(data, -15)
+                data = zlib.decompressobj(-15).decompress(data, MAX_SECTION_BYTES)     # 풀면 끝없이 커지는 파일을 막는다
             parts.append(_section_text(data))
     text = "\n".join(p for p in parts if p)
     if not text.strip() and "PrvText" in cfb.streams:

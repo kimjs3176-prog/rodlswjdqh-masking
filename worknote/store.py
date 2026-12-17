@@ -12,6 +12,7 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -43,6 +44,7 @@ CONTACT_CSV = [
     ("memo", "메모", ("비고", "참고", "note")),
 ]
 
+AUTO_BACKUPS = 7        # 날마다 남기는 자동 백업을 이만큼만 둔다
 _CHOSUNG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
 
 
@@ -118,15 +120,21 @@ class Store:
         # 화면(웹 서버)의 여러 스레드가 함께 쓴다. 한 번에 하나씩만 쓰도록 부르는 쪽(server.Api)이 잠근다.
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self._ensure_schema()
+
+    def _ensure_schema(self) -> None:
+        """표가 없으면 만들고, 옛 버전의 자료(백업 포함)에 없는 열은 더한다."""
+        def column(c: str) -> str:
+            return f"{c} INTEGER NOT NULL DEFAULT 0" if c in INT_COLUMNS else f"{c} TEXT NOT NULL DEFAULT ''"
+
         with self.db:
             for table, cols in SCHEMA.items():
-                defs = ", ".join(
-                    f"{c} INTEGER NOT NULL DEFAULT 0" if c in INT_COLUMNS else f"{c} TEXT NOT NULL DEFAULT ''" for c in cols
-                )
-                self.db.execute(
-                    f"CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY AUTOINCREMENT, {defs}, "
-                    "created TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL DEFAULT '')"
-                )
+                defs = ", ".join(column(c) for c in (*cols, "created", "updated"))
+                self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY AUTOINCREMENT, {defs})")
+                have = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
+                for c in (*cols, "created", "updated"):
+                    if c not in have:
+                        self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column(c)}")
             self.db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 
     def close(self) -> None:
@@ -186,6 +194,7 @@ class Store:
                 "AND id NOT IN (SELECT meeting_id FROM actions)"
             )
             self.db.execute("DELETE FROM stickies WHERE trim(body) = ''")
+            self.db.execute("DELETE FROM actions WHERE meeting_id = 0 AND trim(task) = ''")
 
     # ------------------------------------------------------------ 설정
 
@@ -290,3 +299,56 @@ class Store:
             self.db.backup(target)
         finally:
             target.close()
+
+    def is_empty(self) -> bool:
+        return not any(self.db.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone() for t in SCHEMA)
+
+    def backup_dir(self) -> Path | None:
+        return self.path.parent / "backups" if self.path else None
+
+    def auto_backup(self, keep: int = AUTO_BACKUPS) -> Path | None:
+        """하루에 한 번, 자료 폴더의 backups 에 사본을 남긴다. 오래된 것은 keep 개만 두고 지운다."""
+        folder = self.backup_dir()
+        if folder is None or self.is_empty():
+            return None
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"worknote_{datetime.now():%Y%m%d}.db"
+        if target.exists():
+            return None
+        part = target.with_suffix(".part")
+        self.backup(part)
+        part.replace(target)
+        for old in sorted(folder.glob("worknote_????????.db"))[:-keep]:
+            old.unlink(missing_ok=True)
+        return target
+
+    def restore(self, data: bytes) -> dict[str, int]:
+        """백업 파일의 내용으로 지금 자료를 통째로 바꾼다. 바꾸기 전의 자료는 backups 에 남긴다.
+
+        업무수첩 백업이 아니거나 망가진 파일이면 ValueError (지금 자료는 그대로).
+        """
+        if not data.startswith(b"SQLite format 3\0"):
+            raise ValueError("업무수첩 백업 파일(.db)이 아닙니다.")
+        with tempfile.TemporaryDirectory() as tmp:
+            incoming = Path(tmp) / "in.db"
+            incoming.write_bytes(data)
+            source = sqlite3.connect(str(incoming))
+            try:
+                try:
+                    tables = {r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                    sound = source.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                except sqlite3.DatabaseError:
+                    raise ValueError("백업 파일이 망가져 읽을 수 없습니다.") from None
+                if not sound:
+                    raise ValueError("백업 파일이 망가져 읽을 수 없습니다.")
+                if not {"notes", "contacts", "meetings"} <= tables:
+                    raise ValueError("업무수첩 백업 파일(.db)이 아닙니다.")
+                folder = self.backup_dir()
+                if folder is not None and not self.is_empty():
+                    folder.mkdir(parents=True, exist_ok=True)
+                    self.backup(folder / f"복원 전_{datetime.now():%Y%m%d_%H%M%S}.db")
+                source.backup(self.db)
+            finally:
+                source.close()
+        self._ensure_schema()
+        return {t: self.db.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in SCHEMA}

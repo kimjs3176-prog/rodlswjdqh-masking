@@ -13,6 +13,7 @@ import threading
 import time
 import unicodedata
 import zipfile
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
@@ -59,6 +60,8 @@ def pdf_text(path: str) -> str:
 SKIP_DIRS = {"windows", "$recycle.bin", "system volume information", "appdata", "node_modules", "program files",
              "program files (x86)", "programdata", "__pycache__"}
 MAX_HITS = 3000
+# 클라우드에만 있는 파일(FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS)
+CLOUD_ONLY = 0x1000 | 0x40000 | 0x400000
 
 
 @dataclass
@@ -77,6 +80,7 @@ class Progress:
     """찾는 동안 화면에 보여 줄 숫자. 찾기 스레드가 고치고 화면이 읽는다."""
     scanned: int = 0
     truncated: bool = False
+    cloud: int = 0           # 클라우드에만 있어 내용을 읽지 않은 파일 수
     stop: threading.Event = field(default_factory=threading.Event)
 
 
@@ -177,6 +181,35 @@ def read_text(path: str) -> str:
     return ""
 
 
+class TextCache:
+    """한 번 꺼낸 글을 기억해 둔다. 말을 바꿔 다시 찾을 때 파일을 또 풀지 않아 빨라진다 (프로그램을 끄면 사라진다)."""
+
+    def __init__(self, limit: int = 30_000_000, each: int = 2_000_000):
+        self.limit, self.each = limit, each     # 글자 수: 전체, 파일 하나
+        self.items: OrderedDict[str, tuple[float, int, str]] = OrderedDict()
+        self.total = 0
+        self._lock = threading.Lock()
+
+    def get(self, path: str, mtime: float, size: int) -> str:
+        with self._lock:
+            kept = self.items.get(path)
+            if kept and kept[:2] == (mtime, size):
+                self.items.move_to_end(path)
+                return kept[2]
+        text = read_text(path)
+        if len(text) <= self.each:
+            with self._lock:
+                old = self.items.pop(path, None)
+                self.total += len(text) - (len(old[2]) if old else 0)
+                self.items[path] = (mtime, size, text)
+                while self.total > self.limit and self.items:
+                    self.total -= len(self.items.popitem(last=False)[1][2])
+        return text
+
+
+_texts = TextCache()
+
+
 def _is_hidden(entry: os.DirEntry) -> bool:
     if entry.name.startswith("."):
         return True
@@ -201,7 +234,7 @@ def _roots(folders) -> list[str]:
 
 
 def walk(folders, recursive: bool = True, hidden: bool = False, progress: Progress | None = None):
-    """폴더 아래의 파일을 (이름, 폴더, 크기, 고친 때) 로 하나씩 내놓는다."""
+    """폴더 아래의 파일을 (이름, 폴더, 크기, 고친 때, Windows 파일 속성) 으로 하나씩 내놓는다."""
     progress = progress or Progress()
     stack = _roots(folders)[::-1]
     while stack:
@@ -229,7 +262,7 @@ def walk(folders, recursive: bool = True, hidden: bool = False, progress: Progre
             except OSError:
                 continue
             progress.scanned += 1
-            yield entry.name, folder, info.st_size, info.st_mtime
+            yield entry.name, folder, info.st_size, info.st_mtime, getattr(info, "st_file_attributes", 0)
         stack.extend(reversed(subdirs))
 
 
@@ -245,7 +278,7 @@ def search(folders, text: str = "", exts: tuple[str, ...] = (), since: float | N
     words = matcher.plain
     exts = tuple(e.lower() for e in exts)
     found = 0
-    for name, folder, size, mtime in walk(folders, recursive, hidden, progress):
+    for name, folder, size, mtime, attrs in walk(folders, recursive, hidden, progress):
         ext = os.path.splitext(name)[1].lower()
         if (exts and ext not in exts) or (since is not None and mtime < since):
             continue
@@ -254,7 +287,10 @@ def search(folders, text: str = "", exts: tuple[str, ...] = (), since: float | N
         if matcher.name(norm):
             where = "이름"
         elif content and words and ext in CONTENT_EXTS and size <= content_limit(ext) and matcher.allows(norm):
-            raw = read_text(os.path.join(folder, name))
+            if attrs & CLOUD_ONLY:              # 읽으면 원드라이브 등이 파일을 내려받기 시작한다
+                progress.cloud += 1
+                continue
+            raw = _texts.get(os.path.join(folder, name), mtime, size)
             body = _norm(raw)
             if all(w in body for w in words):
                 where, clip = "내용", snippet(raw, words)
@@ -302,7 +338,7 @@ class Index:
         # 처음 만들 때는 훑는 대로 찾을 수 있게 바로 내놓고, 다시 만들 때는 다 만든 뒤 바꿔 끼운다
         entries, dirs = (self.entries, self.dirs) if publish_as_it_goes else ([], [])
         last = None
-        for name, folder, size, mtime in walk(folders, progress=progress):
+        for name, folder, size, mtime, _ in walk(folders, progress=progress):
             if folder != last:
                 dirs.append(folder)
                 last = folder
@@ -332,12 +368,13 @@ class Index:
         count = len(entries)                        # 훑는 중이면 지금까지 모인 만큼만
         firsts = None
         if matcher.initials:
-            owner, firsts = self._initials
-            if owner is not entries:
-                firsts = []
-                self._initials = (entries, firsts)
-            for i in range(len(firsts), count):
-                firsts.append(chosung(entries[i][0]).replace(" ", ""))
+            with self._lock:                        # 글자를 빨리 치면 여러 요청이 한꺼번에 온다 — 한 번에 하나만 채운다
+                owner, firsts = self._initials
+                if owner is not entries:
+                    firsts = []
+                    self._initials = (entries, firsts)
+                for i in range(len(firsts), count):
+                    firsts.append(chosung(entries[i][0]).replace(" ", ""))
         for i in range(count):
             entry = entries[i]
             if since is not None and entry[4] < since:
