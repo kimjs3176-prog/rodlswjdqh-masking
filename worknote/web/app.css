@@ -234,3 +234,10 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   .split { grid-template-columns: 250px minmax(0, 1fr); } .home { grid-template-columns: 1fr; } .page { padding: 24px 20px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } .sticky { transform: none !important; } }
+
+/* 홈의 '직접 적은 할 일' */
+.todo-row.own { grid-template-columns: 22px minmax(0, 1fr) 128px 26px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.todo-row.own.late input[type="date"] { color: var(--danger); font-weight: 600; }
+.done-tasks { margin-top: 12px; }
+.done-tasks summary { cursor: pointer; color: var(--sub); font-size: 13px; padding: 4px 0; }
+.done-tasks .quiet { margin-top: 6px; text-decoration: underline; }

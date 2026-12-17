@@ -23,12 +23,13 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, filesearch
-from .store import SCHEMA, Store, format_phone
+from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".woff2": "font/woff2", ".svg": "image/svg+xml", ".txt": "text/plain; charset=utf-8"}
 MAX_BODY = 20 * 1024 * 1024
+RAW_BODY = {"import_contacts", "restore"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
 PERIOD_DAYS = {"today": 1, "week": 7, "month": 31, "year": 366}
 
 
@@ -48,7 +49,8 @@ def open_path(path: str) -> None:
 def reveal(path: str) -> None:
     """탐색기에서 그 파일이 있는 폴더를 열고 파일을 골라 둔다."""
     if sys.platform == "win32":
-        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        # 목록으로 넘기면 이름에 쉼표가 든 파일을 탐색기가 잘못 읽는다. 따옴표로 싼 한 줄로 넘긴다.
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
     else:
         open_path(os.path.dirname(path))
 
@@ -77,6 +79,7 @@ class Api:
         data["file_types"] = {k: list(v) for k, v in filesearch.TYPES.items()}
         data["pdf_ok"] = filesearch.PDF_OK
         data["data_path"] = str(self.store.path or "")
+        data["backup_dir"] = str(self.store.backup_dir() or "")
         return data
 
     def _table(self, body) -> str:
@@ -89,6 +92,9 @@ class Api:
         values = body.get("values") or {}
         if not isinstance(values, dict) or set(values) - set(SCHEMA[table]):
             raise ApiError("알 수 없는 항목입니다.")
+        for key, value in values.items():
+            if isinstance(value, bool) or not isinstance(value, int if key in INT_COLUMNS else str):
+                raise ApiError("값의 모양이 맞지 않습니다.")
         if table == "contacts":
             for key in ("mobile", "phone"):
                 if isinstance(values.get(key), str):
@@ -130,6 +136,14 @@ class Api:
             except ValueError as e:
                 raise ApiError(str(e)) from None
             return {"added": added, "skipped": skipped, "contacts": self.store.all("contacts")}
+
+    def do_restore(self, raw: bytes):
+        """백업 파일로 자료를 통째로 바꾼다. 화면은 이 뒤에 자료를 다시 받아 간다."""
+        with self.lock:
+            try:
+                return {"counts": self.store.restore(raw)}
+            except ValueError as e:
+                raise ApiError(str(e)) from None
 
     # ------------------------------------------------------------ 파일 찾기
 
@@ -180,7 +194,7 @@ class Api:
         done = job["done"]                      # 먼저 읽어야 끝난 뒤 들어온 결과를 놓치지 않는다
         hits = job["hits"][int(body.get("from", 0)):]
         progress = job["progress"]
-        return {"hits": hits, "done": done, "scanned": progress.scanned, "truncated": progress.truncated,
+        return {"hits": hits, "done": done, "scanned": progress.scanned, "truncated": progress.truncated, "cloud": progress.cloud,
                 "stopped": progress.stop.is_set(), "limit": filesearch.MAX_HITS}
 
     def do_stop(self, _):
@@ -302,13 +316,14 @@ class Handler(BaseHTTPRequestHandler):
             if not self._allowed(token):
                 return self._send(403, b"", MIME[".txt"])
             try:
-                name, data = self.api.download(url.path.rsplit("/", 1)[1])
+                plain = url.path.rsplit("/", 1)[1]             # 한글 이름을 못 읽는 프로그램이 쓸 이름
+                name, data = self.api.download(plain)
             except ApiError:
                 return self._send(404, b"", MIME[".txt"])
             from urllib.parse import quote
 
             return self._send(200, data, "application/octet-stream",
-                              {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+                              {"Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"})
         target = (WEB / url.path.lstrip("/")).resolve()
         if WEB.resolve() in target.parents and target.is_file() and target.suffix in MIME:
             return self._send(200, target.read_bytes(), MIME[target.suffix])
@@ -316,20 +331,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):                          # noqa: N802
         url = urlsplit(self.path)
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY:
-            return self._json({"error": "파일이 너무 큽니다."}, 413)
-        raw = self.rfile.read(length)
         # 창이 닫힐 때 보내는 신호(sendBeacon)는 머리글을 붙일 수 없어 주소로 암호를 받는다
         token = self.headers.get("X-Token") or (parse_qs(url.query).get("t") or [""])[0]
-        if not self._allowed(token):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if not self._allowed(token) or not 0 <= length <= MAX_BODY:
+            self.close_connection = True        # 본문을 읽지 않았으니 이 연결은 더 쓰지 않는다
+            if length > MAX_BODY:
+                return self._json({"error": "파일이 너무 큽니다. (20MB 까지)"}, 413)
             return self._json({"error": "허용되지 않은 요청입니다."}, 403)
+        raw = self.rfile.read(length)
         name = url.path.removeprefix("/api/")
         method = getattr(self.api, f"do_{name}", None) if url.path.startswith("/api/") and name.isidentifier() else None
         if method is None:
             return self._json({"error": "없는 기능입니다."}, 404)
+        if name != "bye":
+            self.api.last_seen = time.monotonic()       # 무엇이든 주고받고 있으면 창이 살아 있는 것이다
         try:
-            if name == "import_contacts":
+            if name in RAW_BODY:
                 result = method(raw)
             else:
                 body = json.loads(raw or b"{}")
@@ -338,6 +359,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(e)}, 400)
         except (KeyError, TypeError, ValueError):
             return self._json({"error": "요청을 처리할 수 없습니다."}, 400)
+        except Exception as e:                  # noqa: BLE001 — 답을 못 받으면 화면이 '연결 끊김'으로 잘못 안다
+            return self._json({"error": f"프로그램 안에서 문제가 생겼습니다. ({type(e).__name__})"}, 500)
         self._json(result)
 
 

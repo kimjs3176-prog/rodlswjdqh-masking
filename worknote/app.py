@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -17,6 +18,7 @@ from .server import make_server
 from .store import Store, data_dir
 
 IDLE_LIMIT = 300        # 창에서 소식이 이만큼(초) 없으면 닫힌 것으로 본다
+GONE_LIMIT = 45         # 창 프로세스가 끝난 뒤 소식이 이만큼(초) 없으면 닫힌 것으로 본다 (화면은 20초마다 소식을 보낸다)
 BYE_GRACE = 4           # 창이 닫힌다고 알린 뒤 이만큼 기다린다 (새로 고침이면 곧 다시 소식이 온다)
 
 
@@ -69,6 +71,10 @@ def run() -> int:
     folder = data_dir()
     folder.mkdir(parents=True, exist_ok=True)
     store = Store()
+    try:
+        store.auto_backup()
+    except (OSError, sqlite3.Error):
+        pass                                    # 백업을 못 남겨도 프로그램은 켠다
     server, api = make_server(store)
     port = server.server_address[1]
     mark = folder / "running.json"
@@ -83,7 +89,7 @@ def run() -> int:
             if now - last > 30:                 # PC 가 잠들었다 깨어났다 — 그동안의 침묵은 세지 않는다
                 api.last_seen = now
             last = now
-            if window is not None and window.poll() is not None and now - api.last_seen > BYE_GRACE:
+            if window is not None and window.poll() is not None and now - api.last_seen > GONE_LIMIT:
                 break
             if api.bye_at is not None and now - api.bye_at > BYE_GRACE:
                 break

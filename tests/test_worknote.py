@@ -538,3 +538,166 @@ def test_search_inside_hwp_and_pdf(tmp_path):
     assert filesearch.PDF_OK
     hits = list(filesearch.search([tmp_path], "deadline", content=True))
     assert [(h.name, h.where) for h in hits] == [("contract.pdf", "내용")] and "Delivery deadline" in hits[0].snippet
+
+
+# ---------------------------------------------------------------- 백업·복원, 고친 곳
+
+
+def test_auto_backup_once_a_day_and_keeps_recent(tmp_path):
+    s = Store(tmp_path / "t.db")
+    assert s.auto_backup() is None                                     # 빈 자료는 남기지 않는다
+    s.add("notes", title="남길 것")
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    for day in range(10, 20):
+        (folder / f"worknote_202601{day}.db").write_bytes(b"old")
+    made = s.auto_backup(keep=7)
+    assert made is not None and made.exists() and s.auto_backup() is None      # 오늘은 한 번만
+    names = sorted(p.name for p in folder.glob("worknote_*.db"))
+    assert len(names) == 7 and names[0] == "worknote_20260114.db" and names[-1] == made.name
+    copy = Store(made)
+    assert [n["title"] for n in copy.all("notes")] == ["남길 것"]
+    copy.close()
+    s.close()
+
+
+def test_restore_replaces_data_and_keeps_previous(tmp_path):
+    old = Store(tmp_path / "old.db")
+    old.add("notes", title="백업해 둔 메모")
+    old.add("contacts", name="홍길동")
+    old.backup(tmp_path / "b.db")
+    old.close()
+
+    (tmp_path / "now").mkdir()
+    s = Store(tmp_path / "now" / "t.db")
+    s.add("notes", title="지금 메모")
+    counts = s.restore((tmp_path / "b.db").read_bytes())
+    assert counts["notes"] == 1 and counts["contacts"] == 1
+    assert [n["title"] for n in s.all("notes")] == ["백업해 둔 메모"]
+    kept = list((tmp_path / "now" / "backups").glob("복원 전_*.db"))
+    assert len(kept) == 1
+    before = Store(kept[0])
+    assert [n["title"] for n in before.all("notes")] == ["지금 메모"]
+    before.close()
+    s.add("notes", title="되살린 뒤에도 쓸 수 있다")
+    s.close()
+
+
+def test_restore_rejects_other_files(store, tmp_path):
+    import sqlite3
+
+    store.add("notes", title="그대로")
+    other = sqlite3.connect(str(tmp_path / "other.db"))
+    other.execute("CREATE TABLE x (a)")
+    other.commit()
+    other.close()
+    broken = bytearray((tmp_path / "t.db").read_bytes())
+    broken[100:1200] = b"\xff" * 1100
+    for data in (b"hello", (tmp_path / "other.db").read_bytes(), bytes(broken)):
+        with pytest.raises(ValueError):
+            store.restore(data)
+    assert [n["title"] for n in store.all("notes")] == ["그대로"]
+
+
+def test_old_database_gets_missing_columns(tmp_path):
+    import sqlite3
+
+    db = sqlite3.connect(str(tmp_path / "t.db"))
+    db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '')")
+    db.execute("INSERT INTO notes (title) VALUES ('옛 메모')")
+    db.commit()
+    db.close()
+    s = Store(tmp_path / "t.db")
+    assert s.all("notes")[0]["title"] == "옛 메모" and s.all("notes")[0]["pinned"] == 0
+    s.update("notes", 1, color="blue")
+    s.close()
+
+
+def test_own_tasks_survive_purge_unless_blank(store):
+    kept = store.add("actions", meeting_id=0, task="보고서 내기")
+    store.add("actions", meeting_id=0, task="  ")
+    store.purge_empty()
+    assert [a["id"] for a in store.all("actions")] == [kept]
+
+
+def test_api_rejects_wrong_value_types_and_reports_crashes(web):
+    assert web("add", {"table": "notes", "values": {"title": {"a": 1}}})[0] == 400
+    assert web("add", {"table": "notes", "values": {"pinned": "yes"}})[0] == 400
+    status, note = web("add", {"table": "notes", "values": {"title": "됨", "pinned": 1}})
+    assert status == 200 and note["pinned"] == 1
+    def crash(_):
+        raise RuntimeError("뜻밖의 문제")
+
+    web.api.store.meeting_text = crash                                  # 안에서 예상 못 한 문제가 나도 답은 돌려준다
+    status, body = web("meeting_text", {"id": 1})
+    assert status == 500 and "문제" in body["error"]
+
+
+def test_any_request_keeps_the_program_alive(web):
+    web.api.last_seen = 0
+    web("boot")
+    assert web.api.last_seen > 0
+    seen = web.api.last_seen = 1
+    web("bye")
+    assert web.api.last_seen == seen and web.api.bye_at is not None
+
+
+def test_restore_over_http(web, tmp_path):
+    web.api.store.add("notes", title="백업 속 메모")
+    backup = tmp_path / "b.db"
+    web.api.store.backup(backup)
+    web.api.store.add("notes", title="나중에 쓴 메모")
+    assert web("restore", raw=b"not a database")[0] == 400
+    status, body = web("restore", raw=backup.read_bytes())
+    assert status == 200 and body["counts"]["notes"] == 1
+    assert [n["title"] for n in web("boot")[1]["notes"]] == ["백업 속 메모"]
+
+
+def test_content_text_is_remembered_between_searches(tmp_path, monkeypatch):
+    (tmp_path / "가.txt").write_text("예산 집행 내역", encoding="utf-8")
+    reads = []
+    real = filesearch.read_text
+    monkeypatch.setattr(filesearch, "read_text", lambda p: reads.append(p) or real(p))
+    monkeypatch.setattr(filesearch, "_texts", filesearch.TextCache())
+    for word in ("예산", "집행", "없는말"):
+        list(filesearch.search([tmp_path], word, content=True))
+    assert len(reads) == 1
+    time.sleep(0.01)
+    (tmp_path / "가.txt").write_text("고친 내용 결산", encoding="utf-8")
+    assert [h.name for h in filesearch.search([tmp_path], "결산", content=True)] == ["가.txt"] and len(reads) == 2
+
+
+def test_text_cache_drops_oldest_when_full(tmp_path, monkeypatch):
+    monkeypatch.setattr(filesearch, "read_text", lambda p: p[-1] * 40)
+    cache = filesearch.TextCache(limit=100, each=50)
+    for name in "abc":
+        cache.get(f"/{name}", 1.0, 1)
+    assert list(cache.items) == ["/b", "/c"] and cache.total == 80
+    monkeypatch.setattr(filesearch, "read_text", lambda p: "x" * 60)    # 너무 긴 글은 기억하지 않는다
+    assert len(cache.get("/d", 1.0, 1)) == 60 and "/d" not in cache.items
+
+
+def test_cloud_only_files_are_not_read(tmp_path, monkeypatch):
+    (tmp_path / "구름.txt").write_text("예산", encoding="utf-8")
+    (tmp_path / "내 PC.txt").write_text("예산", encoding="utf-8")
+    real = filesearch.walk
+
+    def walk(*args, **kwargs):
+        for name, folder, size, mtime, _ in real(*args, **kwargs):
+            yield name, folder, size, mtime, 0x400000 if name.startswith("구름") else 0
+
+    monkeypatch.setattr(filesearch, "walk", walk)
+    monkeypatch.setattr(filesearch, "_texts", filesearch.TextCache())
+    progress = filesearch.Progress()
+    assert [h.name for h in filesearch.search([tmp_path], "예산", content=True, progress=progress)] == ["내 PC.txt"]
+    assert progress.cloud == 1
+    assert [h.name for h in filesearch.search([tmp_path], "구름")] == ["구름.txt"]          # 이름으로는 찾는다
+
+
+def test_hwp_refuses_to_inflate_without_limit(tmp_path, monkeypatch):
+    from worknote import hwp
+
+    monkeypatch.setattr(hwp, "MAX_SECTION_BYTES", 2000)
+    path = tmp_path / "큰.hwp"
+    path.write_bytes(make_hwp(["가" * 5000]))
+    assert len(hwp.hwp_text(str(path))) <= 1000
