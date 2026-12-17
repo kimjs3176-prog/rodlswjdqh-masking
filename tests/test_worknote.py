@@ -852,3 +852,21 @@ def test_looping_cfb_chain_fails_fast(tmp_path):
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert peak < 20 * 1024 * 1024
+
+
+def test_failed_open_releases_the_file(tmp_path, monkeypatch):
+    import sqlite3
+
+    closed = []
+    real = sqlite3.connect
+
+    class Tracking(sqlite3.Connection):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, factory=Tracking, **k))
+    (tmp_path / "t.db").write_bytes(b"garbage" * 500)
+    with pytest.raises(sqlite3.DatabaseError):
+        Store(tmp_path / "t.db")
+    assert closed == [True]                                             # 잡고 있으면 Windows 에서 옮길 수 없다

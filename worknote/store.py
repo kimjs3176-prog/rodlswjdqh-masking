@@ -120,7 +120,11 @@ class Store:
         # 화면(웹 서버)의 여러 스레드가 함께 쓴다. 한 번에 하나씩만 쓰도록 부르는 쪽(server.Api)이 잠근다.
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        self._ensure_schema()
+        try:
+            self._ensure_schema()
+        except BaseException:
+            self.db.close()                     # 열어 둔 채로 두면 Windows 에서 이 파일을 옮기거나 지울 수 없다
+            raise
 
     def _ensure_schema(self) -> None:
         """표가 없으면 만들고, 옛 버전의 자료(백업 포함)에 없는 열은 더한다."""
