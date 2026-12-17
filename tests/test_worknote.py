@@ -701,3 +701,154 @@ def test_hwp_refuses_to_inflate_without_limit(tmp_path, monkeypatch):
     path = tmp_path / "큰.hwp"
     path.write_bytes(make_hwp(["가" * 5000]))
     assert len(hwp.hwp_text(str(path))) <= 1000
+
+
+# ---------------------------------------------------------------- 두 번째 점검에서 고친 곳
+
+from worknote import app as launcher
+
+
+def test_reload_after_bye_keeps_the_program_running(web):
+    web("bye")
+    assert web.api.bye_at is not None
+    web("boot")                                                         # 새로 고침: 닫힌다는 신호 뒤에 곧 다시 온다
+    assert web.api.bye_at is None
+    web("bye")
+    assert get(f"{web.base}/?t={web.api.token}")[0] == 200 and web.api.bye_at is None
+
+
+def test_should_exit_rules():
+    leave = launcher.should_exit
+    assert leave(100, 99, 95, True)                                     # 닫힌다고 알리고 4초 넘게 조용
+    assert not leave(100, 99, 97, True)
+    assert not leave(10_000, 0, None, True)                             # 창이 살아 있으면 조용해도 끄지 않는다
+    assert not leave(100, 0, None, False) and leave(200, 0, None, False)        # 창이 끝났으면 가려진 창의 느린 소식만큼 기다린다
+    assert not leave(200, 0, None, None) and leave(400, 0, None, None)          # 기본 브라우저 탭
+
+
+def test_only_one_instance_holds_the_lock(tmp_path):
+    first = launcher.acquire_lock(tmp_path)
+    assert first is not None and launcher.acquire_lock(tmp_path) is None
+    first.close()
+    again = launcher.acquire_lock(tmp_path)
+    assert again is not None
+    again.close()
+
+
+def test_broken_database_is_set_aside_and_backup_restored(tmp_path):
+    s = Store(tmp_path / "worknote.db")
+    s.add("notes", title="백업된 메모")
+    assert s.auto_backup() is not None
+    s.close()
+    (tmp_path / "worknote.db").write_bytes(b"this is not a database at all" * 200)
+    store, notice = launcher.open_store(tmp_path)
+    assert [n["title"] for n in store.all("notes")] == ["백업된 메모"] and "자동 백업으로 되돌렸습니다" in notice
+    assert len(list(tmp_path.glob("worknote_망가짐_*.db"))) == 1
+    store.close()
+    store, notice = launcher.open_store(tmp_path)                       # 멀쩡하면 아무 말도 없다
+    assert notice == ""
+    store.close()
+
+
+def test_broken_database_without_backup_starts_fresh(tmp_path):
+    (tmp_path / "worknote.db").write_bytes(b"garbage" * 500)
+    store, notice = launcher.open_store(tmp_path)
+    assert store.all("notes") == [] and "새로 시작" in notice
+    store.close()
+
+
+def test_backups_are_listed_and_restored_by_name(web, tmp_path):
+    store = web.api.store
+    store.add("notes", title="어제 메모")
+    made = store.auto_backup()
+    store.add("notes", title="오늘 메모")
+    names = [b["name"] for b in web("backups")[1]["backups"]]
+    assert names == [made.name]
+    assert web("restore_saved", {"name": "../t.db"})[0] == 400
+    status, body = web("restore_saved", {"name": made.name})
+    assert status == 200 and body["counts"]["notes"] == 1
+    kinds = sorted(b["auto"] for b in web("backups")[1]["backups"])
+    assert kinds == [False, True]                                       # 되살리기 전 자료도 목록에 남는다
+
+
+def test_import_contacts_tabs_duplicates_and_rollback(store, tmp_path):
+    text = "이름\t전화\t사무실 전화\t휴대폰\n김철수\t02-123-4567\t\t01012345678\n이영희\t\t031-555-0100\t\n"
+    assert store.import_contacts(text.encode("utf-16")) == (2, 0)
+    people = {c["name"]: c for c in store.all("contacts")}
+    assert people["김철수"]["phone"] == "02-123-4567" and people["김철수"]["mobile"] == "010-1234-5678"
+    assert people["이영희"]["phone"] == "031-555-0100"
+    assert store.import_contacts("이름;이메일\n박민수;park@example.com\n".encode()) == (1, 0)
+
+
+def test_meeting_text_survives_empty_columns(store):
+    mid = store.add("meetings", title="주간")
+    store.db.execute("CREATE TABLE m2 AS SELECT * FROM meetings")
+    store.db.execute("UPDATE m2 SET place = NULL")
+    store.db.execute("DROP TABLE meetings")
+    store.db.execute("ALTER TABLE m2 RENAME TO meetings")
+    assert "주간" in store.meeting_text(mid)
+
+
+def test_content_search_rules(tmp_path, monkeypatch):
+    monkeypatch.setattr(filesearch, "_texts", filesearch.TextCache())
+    (tmp_path / "2024 계획.txt").write_text("예산 집행 내역", encoding="utf-8")
+    (tmp_path / "보고서.txt").write_text("홍길동이 썼다", encoding="utf-8")
+    (tmp_path / "[붙임1] 명단.txt").write_text("", encoding="utf-8")
+
+    def found(text, content=True):
+        return sorted(h.name for h in filesearch.search([tmp_path], text, content=content))
+
+    assert found("예산 2024") == ["2024 계획.txt"]                      # 낱말마다 이름이나 내용 어느 쪽이든
+    assert found("예산 2025") == []
+    assert found("홍길동 ㅎㄱㄷ") == [] and found("홍길동 ㅂㄱㅅ") == ["보고서.txt"]     # 첫소리는 이름에서만 본다
+    assert found("[붙임1]*", content=False) == ["[붙임1] 명단.txt"]
+
+
+def test_office_text_keeps_paragraphs_apart_and_skips_metadata(tmp_path):
+    path = tmp_path / "문서.docx"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("word/document.xml", "<w:p><w:r><w:t>첫 문단 끝</w:t></w:r></w:p><w:p><w:r><w:t>시작</w:t></w:r></w:p>")
+        z.writestr("docProps/app.xml", "<Application>Microsoft Office Word</Application>")
+        z.writestr("[Content_Types].xml", "<Types>wordprocessingml</Types>")
+    text = filesearch.read_text(str(path))
+    assert "끝시작" not in text and "끝" in text and "시작" in text
+    assert "Microsoft" not in text and "wordprocessingml" not in text
+
+
+def test_failed_read_is_not_remembered(tmp_path, monkeypatch):
+    answers = iter(["", "이제 읽힘"])
+    monkeypatch.setattr(filesearch, "read_text", lambda p: next(answers))
+    cache = filesearch.TextCache()
+    assert cache.get("/x", 1.0, 1) == "" and cache.get("/x", 1.0, 1) == "이제 읽힘"
+
+
+def test_index_rescans_when_nothing_found_and_stale(tmp_path):
+    (tmp_path / "옛 파일.txt").write_text("x", encoding="utf-8")
+    index = filesearch.Index()
+    index.ensure([tmp_path])
+    index.wait()
+    (tmp_path / "방금 만든 파일.txt").write_text("x", encoding="utf-8")
+    assert index.find("방금")["total"] == 0                             # 막 훑었으면 다시 훑지 않는다
+    index.built_at -= 60
+    first = index.find("방금")
+    index.wait()
+    assert first["total"] == 0 and index.find("방금")["total"] == 1
+
+
+def test_looping_cfb_chain_fails_fast(tmp_path):
+    import tracemalloc
+
+    data = bytearray(make_hwp(["가나다"] * 400, compressed=False))      # 본문이 큰 구역 사슬에 들어가도록
+    from worknote.hwp import Cfb
+
+    cfb = Cfb(bytes(data))
+    start, size = cfb.streams["BodyText/Section0"]
+    assert size >= cfb.cutoff
+    fat_sector = struct.unpack_from("<I", data, 76)[0]
+    struct.pack_into("<I", data, (fat_sector + 1) * 512 + start * 4, start)    # 자기 자신을 가리키게
+    tracemalloc.start()
+    with pytest.raises(ValueError):
+        Cfb(bytes(data)).read("BodyText/Section0")
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 20 * 1024 * 1024

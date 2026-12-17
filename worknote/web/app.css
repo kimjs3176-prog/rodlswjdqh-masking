@@ -6,7 +6,7 @@
   font-display: swap;
 }
 :root {
-  --bg: #F2F3EE; --surface: #FFFFFF; --sunk: #E9EBE4; --ink: #17202E; --sub: #5F6775; --faint: #8C93A0;
+  --bg: #F2F3EE; --surface: #FFFFFF; --sunk: #E9EBE4; --ink: #17202E; --sub: #5F6775; --faint: #6E7582;
   --line: #DFE2D9; --mark: #FFE14A; --mark-soft: #FFF3A8; --pen: #2545E8; --pen-soft: #E6EAFF;
   --done: #178A5B; --danger: #C9364B; --shadow: 0 1px 2px rgba(23, 32, 46, .06), 0 8px 24px rgba(23, 32, 46, .07);
   --sticky-yellow: #FFF0A3; --sticky-pink: #FFD3DC; --sticky-green: #CFF1C9; --sticky-blue: #CFE4FF; --sticky-lilac: #E4D9FF;
@@ -14,7 +14,7 @@
   font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
 }
 :root[data-theme="dark"] {
-  --bg: #13161B; --surface: #1C2027; --sunk: #0E1014; --ink: #ECEEF2; --sub: #A0A7B4; --faint: #737B88;
+  --bg: #13161B; --surface: #1C2027; --sunk: #0E1014; --ink: #ECEEF2; --sub: #A0A7B4; --faint: #8D95A3;
   --line: #2B313B; --mark: #E9CB3B; --mark-soft: #5A4F16; --pen: #8FA3FF; --pen-soft: #232B4D;
   --done: #4CC492; --danger: #FF7A8C; --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 10px 30px rgba(0, 0, 0, .35);
 }
@@ -95,7 +95,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .item .t > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .d { color: var(--sub); font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .item .m { color: var(--faint); font-size: 12px; margin-top: 3px; display: flex; gap: 8px; }
-.item .pin { color: var(--ink); background: var(--mark); border-radius: 4px; font-size: 11px; padding: 0 5px; font-weight: 600; flex: none; }
+.item .pin { color: #17202E; background: var(--mark); border-radius: 4px; font-size: 11px; padding: 0 5px; font-weight: 600; flex: none; }
 .item .bar { position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 3px; }
 .group { font-size: 12px; color: var(--faint); padding: 8px 12px 0; }
 .detail { min-height: 0; overflow: auto; padding: 26px 30px 30px 16px; }
@@ -106,9 +106,10 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .title-input { border: 0; background: none; outline: none; font-size: 24px; font-weight: 800; letter-spacing: -.03em; width: 100%; padding: 0; }
 .body-input { border: 0; background: none; outline: none; width: 100%; flex: 1; min-height: 240px; padding: 0; font-size: 15px; }
 .dots { display: inline-flex; gap: 5px; align-items: center; }
-.dot { width: 16px; height: 16px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, .12); padding: 0; }
+.dot { width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--faint); padding: 0; }
 .dot[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink); }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
+.grid2 input, .grid2 textarea { min-width: 0; }
 .grid2 .wide { grid-column: 1 / -1; }
 .with-copy { position: relative; }
 .with-copy input { padding-right: 52px; }
@@ -127,8 +128,8 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .todo-row input[type="text"], .todo-row input[type="date"] { border: 0; background: none; outline: none; padding: 5px 6px; border-radius: 7px; width: 100%; min-width: 0; }
 .todo-row input:hover, .todo-row input:focus { background: var(--sunk); }
 .todo-row.done .task { text-decoration: line-through; color: var(--faint); }
-.todo-row .del { border: 0; background: none; color: var(--faint); border-radius: 6px; visibility: hidden; }
-.todo-row:hover .del, .todo-row .del:focus-visible { visibility: visible; }
+.todo-row .del { border: 0; background: none; color: var(--faint); border-radius: 6px; opacity: 0; }
+.todo-row:hover .del, .todo-row .del:focus-visible { opacity: 1; }
 .todo-row .del:hover { color: var(--danger); background: var(--sunk); }
 .check { appearance: none; width: 18px; height: 18px; border: 1.5px solid var(--faint); border-radius: 6px; display: grid; place-items: center; cursor: pointer; margin: 0; flex: none; background: var(--surface); }
 .check:checked { background: var(--done); border-color: var(--done); }
@@ -241,3 +242,11 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .done-tasks { margin-top: 12px; }
 .done-tasks summary { cursor: pointer; color: var(--sub); font-size: 13px; padding: 4px 0; }
 .done-tasks .quiet { margin-top: 6px; text-decoration: underline; }
+
+/* 좁은 창: 회의 할 일의 담당·기한을 둘째 줄로 내린다 */
+@media (max-width: 1100px) {
+  .todo-row:not(.own) { grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1fr) 26px; }
+  .todo-row:not(.own) .task { grid-column: 2 / 4; }
+  .todo-row:not(.own) .del { grid-row: 1; grid-column: 4; }
+  .todo-row:not(.own) input:nth-of-type(3) { grid-column: 2; }
+}

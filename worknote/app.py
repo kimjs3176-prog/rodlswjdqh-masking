@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -17,8 +18,10 @@ from pathlib import Path
 from .server import make_server
 from .store import Store, data_dir
 
-IDLE_LIMIT = 300        # 창에서 소식이 이만큼(초) 없으면 닫힌 것으로 본다
-GONE_LIMIT = 45         # 창 프로세스가 끝난 뒤 소식이 이만큼(초) 없으면 닫힌 것으로 본다 (화면은 20초마다 소식을 보낸다)
+BACKUP_EVERY = 600      # 켜 둔 채 날이 바뀌어도 자동 백업이 남도록 이만큼(초)마다 살핀다
+
+IDLE_LIMIT = 300        # (기본 브라우저 탭으로 열었을 때) 소식이 이만큼(초) 없으면 닫힌 것으로 본다
+GONE_LIMIT = 150        # 창 프로세스가 끝난 뒤 소식이 이만큼(초) 없으면 닫힌 것으로 본다 (가려진 창은 1분에 한 번만 소식을 보낸다)
 BYE_GRACE = 4           # 창이 닫힌다고 알린 뒤 이만큼 기다린다 (새로 고침이면 곧 다시 소식이 온다)
 
 
@@ -41,7 +44,7 @@ def open_window(url: str) -> subprocess.Popen | None:
         profile = data_dir() / "window"        # 평소 쓰는 브라우저와 섞이지 않는 따로 된 창
         try:
             return subprocess.Popen([browser, f"--app={url}", f"--user-data-dir={profile}", "--window-size=1240,820",
-                                     "--no-first-run", "--no-default-browser-check", "--disable-sync",
+                                     "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-mode",
                                      "--disable-features=Translate,msEdgeTranslate"])
         except OSError:
             pass
@@ -63,38 +66,111 @@ def _running_instance() -> str | None:
     return None
 
 
+def acquire_lock(folder: Path):
+    """한 번에 하나만 켜지도록 잠금 파일을 잡는다. 이미 다른 업무수첩이 잡고 있으면 None.
+
+    잠금은 프로세스가 끝나면(비정상 종료 포함) 운영체제가 풀어 준다.
+    """
+    handle = open(folder / "lock", "a+b")       # noqa: SIM115 — 프로그램이 끝날 때까지 열어 둔다
+    try:
+        handle.seek(0)
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def open_store(folder: Path) -> tuple[Store, str]:
+    """자료를 연다. 파일이 망가졌으면 옆으로 치워 두고 가장 새 자동 백업으로 되돌린다. (자료, 화면에 알릴 말)"""
+    path = folder / "worknote.db"
+    store = None
+    try:
+        store = Store(path)
+        if store.db.execute("PRAGMA quick_check").fetchone()[0] == "ok":
+            return store, ""
+    except sqlite3.DatabaseError:
+        pass
+    if store is not None:
+        store.close()
+    aside = folder / f"worknote_망가짐_{datetime.now():%Y%m%d_%H%M%S}.db"
+    path.replace(aside)
+    for leftover in ("worknote.db-journal", "worknote.db-wal", "worknote.db-shm"):
+        (folder / leftover).unlink(missing_ok=True)
+    store = Store(path)
+    for backup in store.backups():
+        if not backup["auto"]:
+            continue
+        try:
+            store.restore((store.backup_dir() / backup["name"]).read_bytes())
+        except (ValueError, OSError):
+            continue
+        day = backup["name"][9:17]
+        return store, (f"자료 파일이 망가져 {day[:4]}-{day[4:6]}-{day[6:]} 자동 백업으로 되돌렸습니다. "
+                       f"망가진 파일은 {aside.name} 으로 남겨 두었습니다.")
+    return store, f"자료 파일이 망가져 읽을 수 없어 새로 시작했습니다. 망가진 파일은 {aside.name} 으로 남겨 두었습니다."
+
+
+def should_exit(now: float, last_seen: float, bye_at: float | None, window_open: bool | None) -> bool:
+    """창이 닫혔다고 볼 때인지. window_open: 전용 창 프로세스가 살아 있는지 (기본 브라우저로 열었으면 None)."""
+    if bye_at is not None and now - bye_at > BYE_GRACE:
+        return True                             # 창이 닫힌다고 알린 뒤 다시 소식이 없다
+    if window_open is None:
+        return now - last_seen > IDLE_LIMIT
+    return not window_open and now - last_seen > GONE_LIMIT
+
+
 def run() -> int:
-    existing = _running_instance()
-    if existing:
-        open_window(existing)
-        return 0
     folder = data_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    store = Store()
-    try:
-        store.auto_backup()
-    except (OSError, sqlite3.Error):
-        pass                                    # 백업을 못 남겨도 프로그램은 켠다
+    lock = acquire_lock(folder)
+    if lock is None:                            # 이미 켜져 있다(또는 막 켜지는 중): 그쪽 창을 하나 더 연다
+        for _ in range(40):
+            existing = _running_instance()
+            if existing:
+                open_window(existing)
+                break
+            time.sleep(0.25)
+        return 0
+    store, notice = open_store(folder)
+
+    def auto_backup() -> None:
+        try:
+            store.auto_backup()
+        except (OSError, sqlite3.Error):
+            pass                                # 백업을 못 남겨도 프로그램은 쓴다
+
+    auto_backup()
     server, api = make_server(store)
+    api.notice = notice
     port = server.server_address[1]
     mark = folder / "running.json"
     mark.write_text(json.dumps({"port": port, "token": api.token, "pid": os.getpid()}), encoding="utf-8")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     window = open_window(f"http://127.0.0.1:{port}/?t={api.token}")
     try:
-        last = time.monotonic()
+        last = backed_up = time.monotonic()
         while True:
             time.sleep(0.5)
             now = time.monotonic()
             if now - last > 30:                 # PC 가 잠들었다 깨어났다 — 그동안의 침묵은 세지 않는다
                 api.last_seen = now
+                if api.bye_at is not None:
+                    api.bye_at = now
             last = now
-            if window is not None and window.poll() is not None and now - api.last_seen > GONE_LIMIT:
+            if should_exit(now, api.last_seen, api.bye_at, None if window is None else window.poll() is None):
                 break
-            if api.bye_at is not None and now - api.bye_at > BYE_GRACE:
-                break
-            if now - api.last_seen > IDLE_LIMIT:
-                break
+            if now - backed_up > BACKUP_EVERY:
+                backed_up = now
+                with api.lock:
+                    auto_backup()
     except KeyboardInterrupt:
         pass
     finally:
@@ -106,4 +182,5 @@ def run() -> int:
             mark.unlink()
         except OSError:
             pass
+        lock.close()
     return 0
