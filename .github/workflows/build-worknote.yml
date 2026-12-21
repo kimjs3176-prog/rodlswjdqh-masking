@@ -1,14 +1,14 @@
 name: 업무수첩 exe 빌드
 
-# worknote/ 가 바뀔 때 업무수첩 exe 를 만든다.
+# worknote/ 나 그 안에서 쓰는 마스킹 엔진(pdf_masker/)이 바뀔 때 업무수첩 exe 를 만든다.
 # main 에서는 worknote/__init__.py 의 __version__ 에 해당하는 릴리스(worknote-v버전)가 없으면 새로 만든다.
 # PDF-Masker 의 '최신 릴리스'(자동 업데이트가 보는 곳)는 건드리지 않도록 최신으로 표시하지 않는다.
 on:
   push:
     branches: [main]
-    paths: ["worknote/**", "worknote_app.py", "tests/test_worknote.py", ".github/workflows/build-worknote.yml"]
+    paths: ["worknote/**", "worknote_app.py", "pdf_masker/**", "tools/build_notices.py", "tests/test_worknote.py", "tests/test_shrink.py", ".github/workflows/build-worknote.yml"]
   pull_request:
-    paths: ["worknote/**", "worknote_app.py", "tests/test_worknote.py", ".github/workflows/build-worknote.yml"]
+    paths: ["worknote/**", "worknote_app.py", "pdf_masker/**", "tools/build_notices.py", "tests/test_worknote.py", "tests/test_shrink.py", ".github/workflows/build-worknote.yml"]
   workflow_dispatch:
 
 permissions:
@@ -32,10 +32,13 @@ jobs:
         run: pip install -r requirements.txt -r requirements-build.txt
 
       - name: 테스트
-        run: python -m pytest tests/test_worknote.py -q
+        run: python -m pytest tests/test_worknote.py tests/test_shrink.py -q
+
+      - name: 라이선스 고지 파일 만들기
+        run: python tools/build_notices.py dist-notices/LICENSES.txt --worknote
 
       - name: exe 만들기
-        run: pyinstaller --onefile --windowed --name WorkNote --add-data "worknote/web;worknote/web" --exclude-module tkinter --exclude-module pytest --exclude-module _pytest --exclude-module setuptools --exclude-module pkg_resources worknote_app.py
+        run: pyinstaller --onefile --windowed --name WorkNote --add-data "worknote/web;worknote/web" --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --add-data "dist-notices/LICENSES.txt;." --exclude-module tkinter --exclude-module tkinterdnd2 --exclude-module pdf_masker.gui --exclude-module pytest --exclude-module _pytest --exclude-module setuptools --exclude-module pkg_resources worknote_app.py
 
       - name: exe 동작 확인
         shell: pwsh
@@ -68,6 +71,7 @@ jobs:
           path: |
             dist/WorkNote.exe
             dist/WorkNote-SHA256SUMS.txt
+            dist-notices/LICENSES.txt
           retention-days: 3
 
       - name: 새 버전이면 릴리스 만들기
@@ -83,12 +87,14 @@ jobs:
           WorkNote.exe 를 내려받아 더블클릭하면 업무수첩이 실행됩니다. 파이썬 설치가 필요 없고 인터넷 없이 동작합니다.
 
           이 프로그램은 GNU AGPL 3.0 이상 버전으로 배포됩니다. 전체 소스 코드는 아래 Source code 와 저장소의 $tag 태그에 있습니다.
+          포함된 제3자 구성 요소의 버전·저작권·라이선스 전문은 WorkNote-LICENSES.txt 를 보십시오.
           SHA-256: $hash
           "@
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {
             Write-Host "$tag 릴리스를 새로 만듭니다."
-            gh release create $tag dist/WorkNote.exe dist/WorkNote-SHA256SUMS.txt --target $env:GITHUB_SHA --latest=false --title "업무수첩 v$version" --notes $notes
+            Copy-Item dist-notices\LICENSES.txt dist\WorkNote-LICENSES.txt
+            gh release create $tag dist/WorkNote.exe dist/WorkNote-SHA256SUMS.txt dist/WorkNote-LICENSES.txt --target $env:GITHUB_SHA --latest=false --title "업무수첩 v$version" --notes $notes
             if ($LASTEXITCODE -ne 0) { throw "릴리스 처리 실패" }
           } else {
             Write-Host "$tag 릴리스가 이미 있습니다. 새 릴리스를 만들려면 worknote 의 __version__ 을 올리세요."

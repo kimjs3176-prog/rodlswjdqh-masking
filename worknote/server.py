@@ -273,7 +273,7 @@ class Api:
             parent = ""
         return {"path": os.path.normpath(path), "parent": parent, "dirs": dirs}
 
-    # ------------------------------------------------------------ 문서 도구 (용량 줄이기)
+    # ------------------------------------------------------------ 문서 도구 (용량 줄이기, 개인정보 가리기)
 
     @staticmethod
     def _exts(body) -> tuple[str, ...]:
@@ -315,6 +315,13 @@ class Api:
         self.jobs.stop()
         return {}
 
+    def do_mask_kinds(self, _):
+        """가릴 수 있는 항목. 마스킹 엔진(PyMuPDF)이 없는 실행 환경이면 available 이 거짓."""
+        try:
+            return {"available": True, "kinds": doctools.mask_kinds(), "exts": list(doctools.MASK_EXTS)}
+        except ImportError:
+            return {"available": False, "kinds": [], "exts": []}
+
     # ------------------------------------------------------------ 창이 살아 있는지
 
     def alive(self) -> None:
@@ -343,6 +350,8 @@ class Api:
                     target = Path(tmp) / "b.db"
                     self.store.backup(target)
                     return f"업무수첩_백업_{date.today():%Y%m%d}.db", target.read_bytes()
+        if name == "ledger.xlsx":                       # 개인정보 가리기 처리 대장 (PDF-Masker 와 같은 대장)
+            return f"마스킹_처리대장_{date.today():%Y%m%d}.xlsx", doctools.ledger_xlsx()[1]
         raise ApiError("없는 파일입니다.")
 
 

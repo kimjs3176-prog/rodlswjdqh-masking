@@ -1004,3 +1004,106 @@ def test_doc_locate_dropped_files(web, tmp_path):
     web.api.index.ensure([str(root), str(copy)], refresh=True)
     _, body = web("doc_locate", {"folders": [str(root), str(copy)], "files": files[:1]})
     assert body["files"] == [None]
+
+
+# ---------------------------------------------------------------- 문서 도구: 개인정보 가리기
+
+@pytest.fixture
+def masker_home(tmp_path, monkeypatch):
+    """처리 대장이 사용자의 진짜 대장(APPDATA/PDF-Masker)에 적히지 않게 한다."""
+    pytest.importorskip("pymupdf")
+    home = tmp_path / "pm-home"
+    monkeypatch.setenv("PDF_MASKER_HOME", str(home))
+    return home
+
+
+def _pii_pdf(path, text="Tel 010-1234-5678  mail hong@example.com"):
+    import pymupdf
+
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), text)
+        pdf.save(str(path))
+    return path
+
+
+def _pdf_text(path):
+    import pymupdf
+
+    with pymupdf.open(path) as pdf:
+        return pdf[0].get_text()
+
+
+def test_mask_kinds(web, masker_home):
+    status, body = web("mask_kinds")
+    assert status == 200 and body["available"] and ".pdf" in body["exts"] and ".hwpx" in body["exts"]
+    defaults = {code: on for code, _, on in body["kinds"]}
+    assert defaults["rrn"] and defaults["mobile"] and not defaults["biz"] and not defaults["corp"]
+
+
+def test_mask_scan_does_not_write_files(web, tmp_path, masker_home):
+    src = _pii_pdf(tmp_path / "민원.pdf")
+    _, body = web("doc_start", {"tool": "scan", "paths": [str(src)], "options": {}})
+    item = _wait_job(web, body["job"])["items"][0]
+    r = item["result"]
+    assert item["status"] == "완료" and r["scanned"] and r["total"] == 2 and r["output"] == ""
+    assert dict(r["counts"]) == {"휴대전화번호": 1, "이메일 주소": 1}
+    assert all("5678" not in f["value"] and "hong@" not in f["value"] for f in r["findings"])   # 화면에는 일부만
+    assert not list(tmp_path.glob("*_마스킹*"))
+    assert not (masker_home / "ledger.jsonl").exists()                # 검사는 대장에 적지 않는다
+
+
+def test_mask_job_writes_result_and_ledger(web, tmp_path, masker_home):
+    src = _pii_pdf(tmp_path / "민원.pdf")
+    options = {"kinds": ["mobile", "없는종류"], "exceptions": [], "keywords": "", "partial": False}
+    _, body = web("doc_start", {"tool": "mask", "paths": [str(src)], "options": options})
+    r = _wait_job(web, body["job"])["items"][0]["result"]
+    out = tmp_path / "민원_마스킹.pdf"
+    assert r["output"] == str(out) and r["total"] == 1 and r["remaining"] == 0
+    text = _pdf_text(out)
+    assert "010-1234-5678" not in text and "hong@example.com" in text      # 고른 항목만 가린다
+    assert "010-1234-5678" in _pdf_text(src)                                # 원본은 그대로
+    ledger = (masker_home / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(ledger) == 1 and json.loads(ledger[0])["결과 파일"] == str(out)
+
+    # 다시 가리면 앞 결과를 덮어쓰지 않는다
+    _, body = web("doc_start", {"tool": "mask", "paths": [str(src)], "options": options})
+    assert _wait_job(web, body["job"])["items"][0]["result"]["output"] == str(tmp_path / "민원_마스킹(2).pdf")
+
+    status, data, headers = get(f"{web.base}/download/ledger.xlsx?t={web.api.token}")
+    assert status == 200 and data[:2] == b"PK" and "%EC%B2%98%EB%A6%AC%EB%8C%80%EC%9E%A5" in headers["Content-Disposition"]
+    assert get(f"{web.base}/download/ledger.xlsx")[0] == 403
+
+
+def test_mask_keywords_and_exceptions(web, tmp_path, masker_home):
+    src = _pii_pdf(tmp_path / "a.pdf", "Office 02-2100-1234  Mobile 010-1234-5678  Project Alpha")
+    options = {"kinds": ["phone", "mobile"], "keywords": ["Alpha"], "exceptions": ["02-2100-1234"]}
+    _, body = web("doc_start", {"tool": "mask", "paths": [str(src)], "options": options})
+    text = _pdf_text(_wait_job(web, body["job"])["items"][0]["result"]["output"])
+    assert "02-2100-1234" in text and "010-1234-5678" not in text and "Alpha" not in text
+
+
+def test_mask_errors_are_friendly(web, tmp_path, masker_home):
+    import pymupdf
+
+    locked = tmp_path / "암호.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "010-1234-5678")
+        pdf.save(str(locked), encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pw", owner_pw="pw")
+    old = tmp_path / "옛 문서.hwp"
+    old.write_bytes(b"x")
+    _, body = web("doc_start", {"tool": "mask", "paths": [str(locked), str(old), str(tmp_path / "없는.pdf")], "options": {}})
+    first, second, third = _wait_job(web, body["job"])["items"]
+    assert first["status"] == "오류" and "암호" in first["error"]
+    assert second["status"] == "오류" and "다룰 수 없는" in second["error"]
+    assert third["status"] == "오류" and "파일이 없습니다" in third["error"]
+    assert not list(tmp_path.glob("*_마스킹*"))
+
+
+def test_doc_files_for_masking(web, tmp_path):
+    for name in ("a.pdf", "b.xlsx", "c.hwpx", "d.txt"):
+        (tmp_path / name).write_bytes(b"x")
+    paths = [str(tmp_path / n) for n in ("a.pdf", "b.xlsx", "c.hwpx", "d.txt")]
+    _, body = web("doc_files", {"paths": paths, "exts": [".pdf", ".xlsx", ".hwpx"]})
+    assert [f["name"] for f in body["files"]] == ["a.pdf", "b.xlsx", "c.hwpx"]
+    _, body = web("doc_folder", {"path": str(tmp_path), "exts": [".pdf", ".xlsx"]})
+    assert [f["name"] for f in body["files"]] == ["a.pdf", "b.xlsx"]

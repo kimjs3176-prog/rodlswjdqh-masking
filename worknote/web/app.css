@@ -302,3 +302,23 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .doc-details td { white-space: nowrap; }
 .doc-details td:last-child { white-space: normal; }
 .doc-details { overflow-x: auto; }
+/* 도구 고르기: 형광펜으로 그은 듯한 밑줄이 지금 도구 */
+.tool-tabs { display: flex; gap: 22px; margin: 4px 0 14px; border-bottom: 1px solid var(--line); }
+.tool-tab { position: relative; padding: 6px 2px 9px; border: 0; background: none; font: inherit; font-size: 16px; font-weight: 650; color: var(--sub); cursor: pointer; }
+.tool-tab:hover { color: var(--ink); }
+.tool-tab[aria-selected="true"] { color: var(--ink); }
+.tool-tab[aria-selected="true"]::after { content: ''; position: absolute; left: -3px; right: -3px; bottom: -1px; height: 5px; border-radius: 3px 3px 0 0; background: var(--mark); }
+.tool-tab:focus-visible { outline: 2px solid var(--pen); outline-offset: 2px; border-radius: 6px; }
+.busy-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--pen); vertical-align: 2px; animation: busy 1.2s ease-in-out infinite; }
+@keyframes busy { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .busy-dot { animation: none; } }
+#tool-panel .options .line > span:first-child { width: 76px; }
+#tool-panel .options .input { flex: 1; max-width: 520px; padding: 6px 10px; }
+.checks { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.chip.link { border-style: dashed; }
+.file.warn .doc-status { color: var(--danger); }
+.doc-details p.look { color: var(--danger); }
+@media (max-width: 640px) {
+  .options .line { flex-direction: column; gap: 6px; }
+  .tool-bar { flex-wrap: wrap; }
+}
