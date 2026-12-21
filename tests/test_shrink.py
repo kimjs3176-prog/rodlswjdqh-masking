@@ -7,7 +7,9 @@ import zipfile
 import pytest
 from PIL import Image, ImageDraw
 
-from worknote.shrink import HWPUNIT, shrink_hwpx
+import threading
+
+from worknote.shrink import HWPUNIT, Cancelled, as_dict, shrink_hwpx
 
 NS = 'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"'
 
@@ -129,7 +131,7 @@ def test_same_picture_used_twice_keeps_largest(tmp_path):
 def test_unknown_size_only_capped(tmp_path):
     header = '<hh:borderFill><hc:fillBrush><hc:imgBrush><hc:img binaryItemIDRef="bg"/></hc:imgBrush></hc:fillBrush></hh:borderFill>'
     src = make(tmp_path / "a.hwpx", {"bg": ("bg.jpg", photo(4000, 2600, fmt="JPEG"))}, "", header=header)
-    r = shrink_hwpx(src, max_px=3000)
+    r = shrink_hwpx(src)
     assert size_of(r.output, "BinData/bg.jpg") == (3000, 1950)  # 크기를 모르면 너무 큰 것만 줄인다
 
 
@@ -206,3 +208,114 @@ def test_bmp_converted_and_renamed(tmp_path):
     r = shrink_hwpx(src)
     names = zipfile.ZipFile(r.output).namelist()
     assert "BinData/b.bmp" not in names and ("BinData/b.jpg" in names or "BinData/b.png" in names)
+
+
+def test_presets_change_resolution(tmp_path):
+    sizes = {}
+    for preset in ("quality", "standard", "small"):
+        src = make(tmp_path / f"{preset}.hwpx", {"a": ("a.jpg", photo(fmt="JPEG"))}, pic("a", 4, 2.67))
+        r = shrink_hwpx(src, preset=preset)
+        sizes[preset] = size_of(r.output, "BinData/a.jpg")[0]
+    assert sizes == {"quality": 1200, "standard": 800, "small": 600}
+    with pytest.raises(ValueError, match="모르는"):
+        shrink_hwpx(src, preset="best")
+
+
+def test_target_size_steps_down_until_reached(tmp_path):
+    images = {f"p{i}": (f"p{i}.jpg", photo(2400, 1600, fmt="JPEG")) for i in range(4)}
+    src = make(tmp_path / "a.hwpx", images, "".join(pic(f"p{i}", 6, 4) for i in range(4)))
+    first = shrink_hwpx(src, tmp_path / "plain.hwpx")
+    target_mb = first.after * 0.6 / 1024 / 1024              # 1단계 결과보다 작은 목표
+    seen = []
+    r = shrink_hwpx(src, target_mb=target_mb, progress=lambda pct, msg: seen.append((pct, msg)))
+    assert r.target_reached and r.steps > 1 and r.after <= target_mb * 1024 * 1024
+    assert seen[-1][0] == 100 and any("2단계" in m for _, m in seen)
+    assert [p for p, _ in seen] == sorted(p for p, _ in seen)  # 진행률은 뒤로 가지 않는다
+
+
+def test_target_unreachable_keeps_smallest(tmp_path):
+    src = make(tmp_path / "a.hwpx", {"a": ("a.jpg", photo(fmt="JPEG"))}, pic("a", 6, 4))
+    r = shrink_hwpx(src, target_mb=0.001)
+    assert r.output and r.target_reached is False and r.steps == 6
+    assert any("닿지 못했습니다" in n for n in r.notes)
+
+
+def test_target_already_met_keeps_pictures(tmp_path):
+    jpg = photo(1200, 800, fmt="JPEG")
+    src = make(tmp_path / "a.hwpx", {"a": ("a.jpg", jpg)}, pic("a", 1, 0.67))
+    with zipfile.ZipFile(src, "a") as z:                        # 압축하지 않고 넣은 큰 글 (다시 묶으면 준다)
+        z.writestr(zipfile.ZipInfo("Contents/big.xml"), "<x>" + "가" * 200000 + "</x>")
+    r = shrink_hwpx(src, target_mb=50)
+    assert r.target_reached and read(r.output, "BinData/a.jpg") == jpg       # 그림은 손대지 않고 다시 묶기만
+    assert r.details[0].note.startswith("목표 용량")
+
+
+def test_small_pictures_skipped(tmp_path):
+    small = photo(600, 400, fmt="JPEG")
+    src = make(tmp_path / "a.hwpx", {"s": ("s.jpg", small), "b": ("b.jpg", photo(fmt="JPEG"))}, pic("s", 0.5, 0.34) + pic("b", 3, 2))
+    r = shrink_hwpx(src)
+    assert read(r.output, "BinData/s.jpg") == small
+    notes = {d.name: d.note for d in r.details}
+    assert notes["s.jpg"] == "이미 작은 그림이라 그대로 둠" and notes["b.jpg"] == ""
+    r2 = shrink_hwpx(src, tmp_path / "all.hwpx", skip_small=False)
+    assert size_of(r2.output, "BinData/s.jpg") == (100, 67)
+
+
+def test_static_gif_converted_animated_kept(tmp_path):
+    buf = io.BytesIO()
+    Image.open(io.BytesIO(photo(1500, 1000))).convert("P").save(buf, "GIF")
+    frames = [Image.new("P", (900, 900), i) for i in range(3)]
+    anim = io.BytesIO()
+    frames[0].save(anim, "GIF", save_all=True, append_images=frames[1:], duration=100)
+    anim_bytes = anim.getvalue() + b"\0" * 200000                 # 작은 그림 건너뛰기에 걸리지 않게
+    src = make(tmp_path / "a.hwpx", {"g": ("g.gif", buf.getvalue()), "m": ("m.gif", anim_bytes)}, pic("g", 2, 1.33) + pic("m", 3, 3))
+    r = shrink_hwpx(src)
+    names = zipfile.ZipFile(r.output).namelist()
+    assert "BinData/g.gif" not in names and "BinData/m.gif" in names
+    assert {d.name: d.note for d in r.details}["m.gif"] == "움직이는 그림이라 그대로 둠"
+
+
+def test_cancel_leaves_nothing(tmp_path):
+    src = make(tmp_path / "a.hwpx", {"a": ("a.png", photo())}, pic("a", 3, 2))
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(Cancelled):
+        shrink_hwpx(src, cancel=stop)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.hwpx"]          # 결과·임시 파일 없음
+
+
+@pytest.mark.parametrize("bad", ["../evil.xml", "/abs.xml", "C:/win.xml", "BinData\\x.png"])
+def test_unsafe_names_refused(tmp_path, bad):
+    src = make(tmp_path / "a.hwpx", {}, "", extra={bad: "x"})
+    with pytest.raises(ValueError, match="안전하지 않아"):
+        shrink_hwpx(src)
+
+
+def test_duplicate_names_refused(tmp_path):
+    src = make(tmp_path / "a.hwpx", {}, "")
+    with zipfile.ZipFile(src, "a") as z, pytest.warns(UserWarning):
+        z.writestr("Contents/section0.xml", "<dup/>")
+    with pytest.raises(ValueError, match="겹쳐"):
+        shrink_hwpx(src)
+
+
+@pytest.mark.parametrize("name", ["_xmlsignatures/sig.xml", "META-INF/signatures/1.xml", "Contents/DigitalSignature.xml"])
+def test_signature_variants_refused(tmp_path, name):
+    src = make(tmp_path / "a.hwpx", {}, "", extra={name: "<s/>"})
+    with pytest.raises(ValueError, match="전자서명"):
+        shrink_hwpx(src)
+
+
+def test_only_hwpx_accepted(tmp_path):
+    (tmp_path / "a.hwp").write_bytes(b"x")
+    with pytest.raises(ValueError, match="hwpx 로 저장"):
+        shrink_hwpx(tmp_path / "a.hwp")
+    with pytest.raises(ValueError, match="찾을 수 없습니다"):
+        shrink_hwpx(tmp_path / "없음.hwpx")
+
+
+def test_as_dict_for_screen(tmp_path):
+    src = make(tmp_path / "a.hwpx", {"a": ("a.png", photo())}, pic("a", 3, 2))
+    d = as_dict(shrink_hwpx(src))
+    assert d["output"].endswith("a_용량줄임.hwpx") and d["saved"] > 0
+    assert d["details"][0]["size_before"] == (3000, 2000) and d["details"][0]["size_after"] == (600, 400)
