@@ -110,6 +110,15 @@ def selftest() -> int:
         if doctools.ledger_xlsx()[0] != 2:
             return 16
 
+        # 파일 찾기 미리보기 (PDF 쪽 그림, 한글 문서 글자) 와 업데이트 준비
+        from worknote import preview, updates
+
+        mime, png = preview.image(str(docs / "민원.pdf"), 0, 400)
+        if mime != "image/png" or not png.startswith(b"\x89PNG") or preview.info(str(docs / "사진.hwpx"))["kind"] != "doc":
+            return 17
+        if (updates.current_exe() is not None) != bool(getattr(sys, "frozen", False)):
+            return 18
+
         # 화면 파일(웹·글꼴)이 exe 에 들어갔고, 서버를 거쳐 읽고 쓸 수 있는지
         import json
         import threading

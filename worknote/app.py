@@ -15,6 +15,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+from . import __version__, updates
 from .server import make_server
 from .store import Store, data_dir
 
@@ -131,6 +132,12 @@ def run() -> int:
     folder = data_dir()
     folder.mkdir(parents=True, exist_ok=True)
     lock = acquire_lock(folder)
+    if lock is None and "--after-update" in sys.argv:      # 업데이트한 앞 프로그램이 자료를 닫고 끝날 때까지 기다린다
+        for _ in range(120):
+            time.sleep(0.25)
+            lock = acquire_lock(folder)
+            if lock is not None:
+                break
     if lock is None:                            # 이미 켜져 있다(또는 막 켜지는 중): 그쪽 창을 하나 더 연다
         for _ in range(40):
             existing = _running_instance()
@@ -140,6 +147,8 @@ def run() -> int:
             time.sleep(0.25)
         return 0
     store, notice = open_store(folder)
+    if updates.cleanup_old() and not notice:                # 지난 업데이트에서 남은 옛 exe
+        notice = f"업무수첩 {__version__} 으로 업데이트했습니다."
 
     def auto_backup() -> None:
         try:
@@ -165,6 +174,8 @@ def run() -> int:
                 if api.bye_at is not None:
                     api.bye_at = now
             last = now
+            if api.restart_to is not None:     # 업데이트를 마쳤다: 자료를 닫고 새 exe 를 켠다
+                break
             if should_exit(now, api.last_seen, api.bye_at, None if window is None else window.poll() is None):
                 break
             if now - backed_up > BACKUP_EVERY:
@@ -183,4 +194,11 @@ def run() -> int:
         except OSError:
             pass
         lock.close()
+    if api.restart_to is not None:
+        if window is not None and window.poll() is None:
+            window.terminate()                  # 옛 창을 닫는다 (새 exe 가 새 창을 연다)
+        try:
+            updates.launch(api.restart_to)
+        except OSError:
+            pass
     return 0

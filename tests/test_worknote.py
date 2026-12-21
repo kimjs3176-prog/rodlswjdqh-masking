@@ -1107,3 +1107,262 @@ def test_doc_files_for_masking(web, tmp_path):
     assert [f["name"] for f in body["files"]] == ["a.pdf", "b.xlsx", "c.hwpx"]
     _, body = web("doc_folder", {"path": str(tmp_path), "exts": [".pdf", ".xlsx"]})
     assert [f["name"] for f in body["files"]] == ["a.pdf", "b.xlsx"]
+
+
+# ---------------------------------------------------------------- 파일 찾기 미리보기
+
+from worknote import preview as _preview
+
+
+def _zip(path, parts: dict):
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+    return str(path)
+
+
+def _png(w=40, h=30):
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (w, h), (200, 30, 30)).save(out, "PNG")
+    return out.getvalue()
+
+
+def test_preview_hwpx_text_in_order_and_thumb(tmp_path):
+    p = _zip(tmp_path / "a.hwpx", {
+        "Contents/section1.xml": "<hs:sec><hp:p><hp:t>둘째 구역</hp:t></hp:p></hs:sec>",
+        "Contents/section0.xml": "<hs:sec><hp:p><hp:t>첫째 구역</hp:t></hp:p><hp:p><hp:t>다음 &amp; 줄</hp:t></hp:p></hs:sec>",
+        "Contents/header.xml": "<hh:head>꾸밈새 정의</hh:head>",
+        "Preview/PrvImage.png": _png(),
+    })
+    r = _preview.info(p)
+    assert r["kind"] == "doc" and r["thumb"] and "꾸밈새" not in r["text"]
+    assert r["text"].index("첫째 구역") < r["text"].index("다음 & 줄") < r["text"].index("둘째 구역")
+    mime, data = _preview.image(p)
+    assert mime == "image/png" and data.startswith(b"\x89PNG")
+
+
+def test_preview_docx_and_pptx(tmp_path):
+    d = _zip(tmp_path / "a.docx", {"word/document.xml": "<w:document><w:p><w:r><w:t>공문 본문</w:t></w:r></w:p></w:document>",
+                                    "word/styles.xml": "<w:styles>스타일</w:styles>"})
+    r = _preview.info(d)
+    assert r["kind"] == "doc" and r["text"] == "공문 본문" and not r["thumb"]
+    with pytest.raises(_preview.PreviewError):
+        _preview.image(d)                       # 저장된 미리보기 그림이 없다
+    s = _zip(tmp_path / "a.pptx", {"ppt/slides/slide2.xml": "<p:sld><a:t>둘째 장</a:t></p:sld>",
+                                    "ppt/slides/slide1.xml": "<p:sld><a:t>첫 장</a:t></p:sld>"})
+    text = _preview.info(s)["text"]
+    assert text.index("슬라이드 1") < text.index("첫 장") < text.index("슬라이드 2") < text.index("둘째 장")
+
+
+def test_preview_excel_sheets(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "명단"
+    ws.append(["이름", "부서"])
+    ws.append(["홍길동", None])
+    for i in range(_preview.MAX_ROWS + 5):
+        wb.create_sheet("긴 시트") if i == 0 else None
+        wb["긴 시트"].append([i])
+    wb.save(tmp_path / "a.xlsx")
+    sheets = _preview.info(str(tmp_path / "a.xlsx"))["sheets"]
+    assert sheets[0] == {"name": "명단", "rows": [["이름", "부서"], ["홍길동"]], "more": False}
+    assert sheets[1]["more"] and len(sheets[1]["rows"]) == _preview.MAX_ROWS
+
+
+def test_preview_text_image_and_others(tmp_path):
+    t = tmp_path / "메모.txt"
+    t.write_text("첫 줄\n\n\n\n둘째 줄", encoding="utf-8")
+    r = _preview.info(str(t))
+    assert r["kind"] == "text" and r["text"] == "첫 줄\n\n둘째 줄"
+    big = tmp_path / "big.txt"
+    big.write_text("가" * (_preview.MAX_TEXT + 10), encoding="utf-8")
+    r = _preview.info(str(big))
+    assert r["cut"] and len(r["text"]) == _preview.MAX_TEXT
+    png = tmp_path / "사진.png"
+    png.write_bytes(_png(2400, 1200))
+    assert _preview.info(str(png))["kind"] == "image"
+    mime, data = _preview.image(str(png), width=99999)
+    assert mime == "image/png" and data == png.read_bytes()         # 작은 그림은 그대로
+    bmp = tmp_path / "그림.bmp"
+    from PIL import Image
+    Image.new("RGB", (2400, 1200)).save(bmp)
+    mime, data = _preview.image(str(bmp), width=500)
+    import io
+    assert mime == "image/jpeg" and Image.open(io.BytesIO(data)).size[0] <= 500
+    other = tmp_path / "a.exe"
+    other.write_bytes(b"MZ")
+    assert _preview.info(str(other))["kind"] == "none" and _preview.info(str(other))["note"]
+    with pytest.raises(_preview.PreviewError):
+        _preview.info(str(tmp_path / "없음.txt"))
+
+
+def test_preview_pdf_pages(tmp_path):
+    pymupdf = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
+    for i in range(3):
+        doc.new_page().insert_text((72, 72), f"page {i}")
+    doc.save(tmp_path / "a.pdf")
+    doc.close()
+    p = str(tmp_path / "a.pdf")
+    r = _preview.info(p)
+    assert r["kind"] == "pdf" and r["pages"] == 3
+    mime, data = _preview.image(p, page=2, width=300)
+    from PIL import Image
+    import io
+    assert mime == "image/png" and Image.open(io.BytesIO(data)).size[0] == 300
+    with pytest.raises(_preview.PreviewError):
+        _preview.image(p, page=3)
+    (tmp_path / "broken.pdf").write_bytes(b"%PDF-1.4 broken")
+    assert _preview.info(str(tmp_path / "broken.pdf"))["note"]
+
+
+def test_api_preview_needs_token(web, tmp_path):
+    png = tmp_path / "a.png"
+    png.write_bytes(_png())
+    status, r = web("preview", {"path": str(png)})
+    assert status == 200 and r["kind"] == "image"
+    assert web("preview", {"path": str(tmp_path / "없음.png")})[0] == 400
+    from urllib.parse import quote
+    url = f"{web.base}/preview?path={quote(str(png))}&page=0&w=400"
+    assert get(url)[0] == 403 and get(url + "&t=wrong")[0] == 403
+    status, body, headers = get(url + f"&t={web.api.token}")
+    assert status == 200 and body == png.read_bytes() and headers["Content-Type"] == "image/png"
+    assert get(f"{web.base}/preview?t={web.api.token}&path={quote(str(tmp_path / 'x.png'))}")[0] == 404
+
+
+# ---------------------------------------------------------------- 업무수첩 업데이트
+
+from worknote import updates as _updates
+
+
+def _rel(tag, assets=("WorkNote.exe", "WorkNote-SHA256SUMS.txt"), **kw):
+    return {"tag_name": tag, "html_url": f"https://github.com/x/releases/tag/{tag}", "body": "고친 점",
+            "assets": [{"name": n, "browser_download_url": f"https://github.com/x/releases/download/{tag}/{n}"} for n in assets], **kw}
+
+
+def test_update_picks_newest_worknote_release():
+    releases = [_rel("v9.0.0"), _rel("worknote-v1.10.0"), _rel("worknote-v1.9.3"),
+                _rel("worknote-v2.0.0", draft=True), _rel("worknote-v3.0.0", prerelease=True), "bad", {}]
+    best = _updates.pick_latest([r for r in releases if isinstance(r, dict)])
+    assert best.version == "1.10.0" and best.can_self_update and best.notes == "고친 점"
+    assert _updates.pick_latest([_rel("worknote-v1.0.0", assets=("WorkNote.exe",))]).can_self_update is False
+    evil = _rel("worknote-v1.0.0")
+    evil["assets"][0]["browser_download_url"] = "https://evil.example/WorkNote.exe"
+    assert not _updates.pick_latest([evil]).can_self_update          # github.com 이 아닌 주소는 받지 않는다
+    assert _updates.pick_latest({"message": "rate limit"}) is None
+    assert _updates.is_newer("1.10.0", "1.9.9") and not _updates.is_newer("1.5.0", "1.5.0")
+    assert _updates.parse_version("worknote-v1.5.0") == (1, 5, 0)
+
+
+def test_update_check_states(monkeypatch):
+    monkeypatch.setattr(_updates, "latest_release", lambda: _updates.pick_latest([_rel("worknote-v99.0.0")]))
+    result, release = _updates.check()
+    assert result["state"] == "new" and release.version == "99.0.0" and result["self_update"] is False
+    monkeypatch.setattr(_updates, "latest_release", lambda: _updates.pick_latest([_rel("worknote-v0.1.0")]))
+    assert _updates.check() == ({"state": "latest", "current": _updates.__version__}, None)
+
+    def offline():
+        raise urllib.error.URLError("막힘")
+    monkeypatch.setattr(_updates, "latest_release", offline)
+    result, release = _updates.check()
+    assert result["state"] == "error" and "막힘" in result["error"] and release is None
+
+
+class _Resp:
+    def __init__(self, data):
+        import io
+        self.body, self.headers = io.BytesIO(data), {"Content-Length": str(len(data))}
+
+    def read(self, n=-1):
+        return self.body.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_update_download_checks_hash(monkeypatch, tmp_path):
+    import hashlib
+    exe = b"MZ new program" * 1000
+    good = hashlib.sha256(exe).hexdigest()
+    sums = {"text": f"{'0' * 64}  PDF-Masker.exe\n{good} *WorkNote.exe\n"}
+    monkeypatch.setattr(_updates, "_open", lambda url, timeout: _Resp(sums["text"].encode() if url.endswith(".txt") else exe))
+    release = _updates.pick_latest([_rel("worknote-v9.0.0")])
+    seen = []
+    path = _updates.download(release, tmp_path, progress=seen.append)
+    assert path.read_bytes() == exe and seen[-1] == 1.0
+    sums["text"] = f"{'a' * 64}  WorkNote.exe\n"
+    with pytest.raises(_updates.UpdateError, match="체크섬"):
+        _updates.download(release, tmp_path)
+    assert not (tmp_path / "WorkNote.new.exe").exists()
+    sums["text"] = "nothing here"
+    with pytest.raises(_updates.UpdateError):
+        _updates.download(release, tmp_path)
+
+
+def test_update_install_and_rollback(tmp_path, monkeypatch):
+    exe, new = tmp_path / "WorkNote.exe", tmp_path / "WorkNote.new.exe"
+    exe.write_bytes(b"old")
+    new.write_bytes(b"new")
+    _updates.install(new, exe)
+    assert exe.read_bytes() == b"new" and (tmp_path / "WorkNote.old.exe").read_bytes() == b"old" and not new.exists()
+    assert _updates.cleanup_old(exe) and not (tmp_path / "WorkNote.old.exe").exists() and not _updates.cleanup_old(exe)
+    new.write_bytes(b"newer")
+    real = os.replace
+
+    def flaky(a, b):
+        if str(a).endswith("new.exe"):
+            raise PermissionError("잠김")
+        return real(a, b)
+    monkeypatch.setattr(_updates.os, "replace", flaky)
+    with pytest.raises(_updates.UpdateError, match="되돌렸"):
+        _updates.install(new, exe)
+    assert exe.read_bytes() == b"new"                               # 원래 프로그램이 제자리에
+
+
+def test_api_update_flow(web, tmp_path, monkeypatch):
+    api = web.api
+    fake = _updates.pick_latest([_rel("worknote-v9.0.0")])
+    monkeypatch.setattr(api.updates, "check", lambda: ({"state": "new", "release": fake.as_dict()}, fake))
+    status, r = web("update_start")
+    assert status == 400 and "파이썬" in r["error"]                  # 파이썬으로 실행 중
+    exe = tmp_path / "WorkNote.exe"
+    exe.write_bytes(b"old")
+    monkeypatch.setattr(api.updates, "current_exe", lambda: exe)
+    assert "확인" in web("update_start")[1]["error"]                 # 아직 확인 전
+    assert web("update_check")[1]["state"] == "new"
+    api.web_opener = web.opened.append
+    web("update_page")
+    assert web.opened[-1] == fake.url
+
+    def fake_download(release, folder, progress=None, cancel=None):
+        progress(0.5)
+        (folder / "WorkNote.new.exe").write_bytes(b"new")
+        return folder / "WorkNote.new.exe"
+    monkeypatch.setattr(api.updates, "download", fake_download)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    status, r = web("update_start")
+    assert status == 200 and r["state"] in ("downloading", "restarting")
+    for _ in range(100):
+        if api.restart_to:
+            break
+        _threading.Event().wait(0.02)
+    assert api.restart_to == exe and exe.read_bytes() == b"new" and web("update_poll")[1]["state"] == "restarting"
+
+    def broken(*a, **k):
+        raise _updates.UpdateError("체크섬이 다릅니다")
+    api.restart_to = None
+    monkeypatch.setattr(api.updates, "download", broken)
+    web("update_start")
+    for _ in range(100):
+        if api.update["state"] == "error":
+            break
+        _threading.Event().wait(0.02)
+    assert api.update["error"] == "체크섬이 다릅니다" and api.restart_to is None

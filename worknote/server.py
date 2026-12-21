@@ -17,12 +17,13 @@ import sys
 import tempfile
 import threading
 import time
+import webbrowser
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, doctools, filesearch
+from . import __version__, doctools, filesearch, preview, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
@@ -67,6 +68,11 @@ class Api:
         self.bye_at: float | None = None       # 창이 닫히며 알려 온 시각
         self.notice = ""                        # 켤 때 생긴 일(자료 복구 등)을 화면에 한 번 알린다
         self.opener, self.revealer = open_path, reveal      # 시험할 때 바꿔 끼운다
+        self.web_opener = webbrowser.open
+        self.updates = updates                              # 시험할 때 바꿔 끼운다
+        self.release: updates.Release | None = None         # 마지막으로 확인한 새 버전
+        self.update: dict = {"state": "idle"}               # 내려받는 중인 업데이트의 상태
+        self.restart_to: Path | None = None                 # 업데이트를 마쳤으면 다시 켤 exe (app.run 이 본다)
 
     # ------------------------------------------------------------ 자료
 
@@ -315,6 +321,58 @@ class Api:
         self.jobs.stop()
         return {}
 
+    # ------------------------------------------------------------ 새 버전 (업데이트)
+
+    def do_update_check(self, _):
+        result, self.release = self.updates.check()
+        return result
+
+    def do_update_page(self, _):
+        """릴리스 페이지를 기본 브라우저로 연다 (파이썬으로 실행 중이거나 직접 받을 때)."""
+        self.web_opener(self.release.url if self.release else updates.RELEASES_URL)
+        return {}
+
+    def do_update_start(self, _):
+        exe = self.updates.current_exe()
+        if exe is None:
+            raise ApiError("파이썬으로 실행 중이라 직접 업데이트할 수 없습니다. 릴리스 페이지에서 받아 주세요.")
+        if self.release is None:
+            raise ApiError("먼저 새 버전을 확인해 주세요.")
+        if self.update.get("state") == "downloading":
+            return self.update
+        if self.jobs.busy():
+            raise ApiError("문서 도구가 처리 중입니다. 끝난 뒤 업데이트해 주세요.")
+        release = self.release
+        state = self.update = {"state": "downloading", "pct": 0, "error": "", "version": release.version}
+
+        def work():
+            try:
+                path = self.updates.download(release, exe.parent, progress=lambda f: state.update(pct=int(f * 100)))
+                self.updates.install(path, exe)
+            except self.updates.UpdateError as e:
+                state.update(state="error", error=str(e))
+                return
+            except Exception as e:             # noqa: BLE001 — 인터넷이 끊김 등
+                state.update(state="error", error=f"내려받지 못했습니다. ({getattr(e, 'reason', None) or e})")
+                return
+            state.update(state="restarting", pct=100)
+            time.sleep(1.5)                     # 화면이 '다시 여는 중'을 받아 갈 틈
+            self.restart_to = exe               # app.run 이 자료를 닫고 새 exe 를 켠다
+
+        threading.Thread(target=work, daemon=True).start()
+        return state
+
+    def do_update_poll(self, _):
+        return self.update
+
+    # ------------------------------------------------------------ 미리보기 (파일 찾기)
+
+    def do_preview(self, body):
+        try:
+            return preview.info(str(body.get("path") or ""))
+        except preview.PreviewError as e:
+            raise ApiError(str(e)) from None
+
     def do_mask_kinds(self, _):
         """가릴 수 있는 항목. 마스킹 엔진(PyMuPDF)이 없는 실행 환경이면 available 이 거짓."""
         try:
@@ -411,6 +469,16 @@ class Handler(BaseHTTPRequestHandler):
 
             return self._send(200, data, "application/octet-stream",
                               {"Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"})
+        if url.path == "/preview":                      # 미리보기 그림 (PDF 쪽, 그림 파일, 문서 속 미리보기 그림)
+            if not self._allowed(token):
+                return self._send(403, b"", MIME[".txt"])
+            try:
+                page = int((query.get("page") or ["0"])[0])
+                width = int((query.get("w") or ["900"])[0])
+                mime, data = preview.image((query.get("path") or [""])[0], page, width)
+            except (ValueError, OSError):           # PreviewError 도 ValueError
+                return self._send(404, b"", MIME[".txt"])
+            return self._send(200, data, mime)
         target = (WEB / url.path.lstrip("/")).resolve()
         if WEB.resolve() in target.parents and target.is_file() and target.suffix in MIME:
             return self._send(200, target.read_bytes(), MIME[target.suffix])

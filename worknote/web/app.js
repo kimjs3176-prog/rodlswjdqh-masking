@@ -259,6 +259,8 @@ function render() {
   const { page, id } = route();
   savedLabel = null;
   closeLayer();
+  document.body.classList.remove('previewing');   // 다른 화면으로 가면 파일 찾기의 미리보기는 닫는다
+  if (page !== 'files') V.files.preview = null;
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)[1]} · 업무수첩`;
   ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, stickies: stickiesPage, files: filesPage, tools: toolsPage })[page](id);
@@ -704,6 +706,7 @@ const jsonSetting = (key) => { try { const v = JSON.parse(S.settings[key] || '[]
 const asFile = (path) => { const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')); return { path, name: path.slice(cut + 1), folder: path.slice(0, cut) || path, where: '이름' }; };
 let findTimer = null, findSeq = 0;
 
+let closePreview = () => false;                 // 파일 찾기의 미리보기를 닫는다 (열려 있었으면 true)
 function filesPage() {
   const view = V.files;
   const status = h('p', { class: 'status', 'aria-live': 'polite' });
@@ -723,7 +726,14 @@ function filesPage() {
     const pinned = pins().includes(f.path);
     const star = h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(pinned), title: pinned ? '고정 풀기' : '자주 쓰는 파일로 고정', 'aria-label': pinned ? `${f.name} 고정 풀기` : `${f.name} 고정`,
       onclick: async () => { await setting('file_pins', JSON.stringify(pinned ? pins().filter((p) => p !== f.path) : [f.path, ...pins()].slice(0, 30))); draw(); } }, pinned ? '★' : '☆');
-    return h('div', { class: 'file', ondblclick: () => open(f) },
+    return h('div', { class: 'file', tabindex: '0', 'data-path': f.path, 'aria-current': view.preview === f.path ? 'true' : null, ondblclick: () => open(f),
+      onclick: (e) => { if (!e.target.closest('button, a, input')) showPreview(f); },
+      onkeydown: (e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === ' ') { e.preventDefault(); view.preview === f.path ? closePreview() : showPreview(f); }
+        else if (e.key === 'Enter') { e.preventDefault(); open(f); }
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); step(f, e.key === 'ArrowDown' ? 1 : -1); }
+      } },
       h('span', { class: `ext ${EXT_KIND[ext] || ''}`, 'aria-hidden': 'true' }, ext.slice(0, 5).toUpperCase() || '파일'),
       h('div', { style: 'min-width:0' },
         h('div', { class: 'n' }, highlight(f.name, view.text.replace(/(^|\s)-\S+/g, ' ')), f.where === '내용' ? h('span', { class: 'badge' }, '내용에 있음') : null),
@@ -747,6 +757,7 @@ function filesPage() {
     }));
     if (idle()) {
       const recent = jsonSetting('file_recent');
+      view.shown = [...pins(), ...jsonSetting('file_opened').filter((p) => !pins().includes(p))].map(asFile);
       sorts.replaceChildren();
       status.textContent = view.indexed ? `파일 ${view.indexed.toLocaleString()}개를 바로 찾을 수 있습니다${view.building ? ' (폴더를 훑는 중…)' : ''}` : view.building ? '폴더를 훑는 중…' : '';
       list.replaceChildren(...shelf('고정한 파일', pins()), ...shelf('최근에 연 파일', jsonSetting('file_opened').filter((p) => !pins().includes(p))),
@@ -756,6 +767,7 @@ function filesPage() {
       return;
     }
     const all = [...view.hits, ...view.deep];
+    view.shown = all;
     sorts.replaceChildren(...(all.length > 1 ? [choice('sort', 'new', '최근 고친 순', instant), choice('sort', 'name', '이름순', instant), choice('sort', 'size', '큰 파일순', instant)] : []));
     const parts = [];
     if (view.running) parts.push('파일 내용을 읽는 중…');
@@ -813,6 +825,93 @@ function filesPage() {
   button.addEventListener('click', submit);
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { clearTimeout(findTimer); submit(); } });
 
+  // ------------------------------------------------ 미리보기 (파일을 누르면 오른쪽에 내용을 보여 준다)
+  const pane = h('aside', { class: 'preview', 'aria-label': '미리보기', hidden: true, tabindex: '-1',
+    onkeydown: (e) => { if (e.key === 'Escape') { e.stopPropagation(); closePreview(); } } });
+  let previewSeq = 0;
+  const mark = () => { for (const el of list.querySelectorAll('.file[data-path]')) el.setAttribute('aria-current', String(el.dataset.path === view.preview)); };
+  function showPreview(f) {
+    view.preview = f.path;
+    mark();
+    drawPreview(f);
+  }
+  closePreview = () => {
+    if (!view.preview || !pane.isConnected) return false;
+    const was = view.preview;
+    view.preview = null;
+    pane.hidden = true;
+    document.body.classList.remove('previewing');
+    mark();
+    list.querySelector(`.file[data-path="${CSS.escape(was)}"]`)?.focus();
+    return true;
+  };
+  function step(f, by) {                         // ↑↓ 로 앞뒤 파일 (미리보기가 열려 있으면 그 파일을 보여 준다)
+    const files = view.shown || [];
+    const at = files.findIndex((x) => x.path === f.path);
+    const next = files[at + by];
+    if (!next) return;
+    const el = list.querySelector(`.file[data-path="${CSS.escape(next.path)}"]`);
+    el?.focus();
+    el?.scrollIntoView({ block: 'nearest' });
+    if (view.preview) showPreview(next);
+  }
+  async function drawPreview(f) {
+    const seq = ++previewSeq;
+    const ext = (f.name.includes('.') ? f.name.split('.').pop() : '').toLowerCase();
+    pane.hidden = false;
+    document.body.classList.add('previewing');
+    const head = h('div', { class: 'preview-head' },
+      h('span', { class: `ext ${EXT_KIND[ext] || ''}`, 'aria-hidden': 'true' }, ext.slice(0, 5).toUpperCase() || '파일'),
+      h('div', { style: 'min-width:0' }, h('div', { class: 'n', title: f.name }, f.name), h('div', { class: 'p', title: f.folder }, f.folder)),
+      h('button', { class: 'btn', type: 'button', onclick: () => open(f) }, '열기'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
+      h('button', { class: 'btn ghost close', type: 'button', 'aria-label': '미리보기 닫기', title: '닫기 (Esc)', onclick: closePreview }, '✕'));
+    const body = h('div', { class: 'preview-body' }, h('p', { class: 'sub' }, '불러오는 중…'));
+    pane.replaceChildren(head, body);
+    let r;
+    try { r = await api('preview', { path: f.path }); } catch (e) { if (seq === previewSeq) body.replaceChildren(h('p', { class: 'sub' }, e.message)); return; }
+    if (seq !== previewSeq) return;
+    const width = Math.min(1600, Math.round((pane.clientWidth || 560) * (window.devicePixelRatio || 1)));
+    const img = (page, alt) => h('img', { class: 'preview-img', alt, loading: 'lazy', src: `/preview?t=${TOKEN}&path=${encodeURIComponent(f.path)}&page=${page}&w=${width}`,
+      onerror: (e) => e.target.replaceWith(h('p', { class: 'sub' }, '그림을 그리지 못했습니다.')) });
+    const words = view.text.replace(/(^|\s)-\S+/g, ' ');
+    const parts = [];
+    if (r.kind === 'pdf') {
+      let shown = 0;
+      const pages = h('div', { class: 'preview-pages' });
+      const more = h('button', { class: 'btn more-pages', type: 'button' });
+      const add = (n) => {
+        for (const last = Math.min(r.pages, shown + n); shown < last; shown++) pages.append(h('figure', null, img(shown, `${shown + 1}쪽`), h('figcaption', null, `${shown + 1} / ${r.pages}쪽`)));
+        more.hidden = shown >= r.pages;
+        more.textContent = `다음 쪽 더 보기 (${r.pages - shown}쪽 남음)`;
+      };
+      more.addEventListener('click', () => add(5));
+      add(3);
+      parts.push(pages, more);
+    } else if (r.kind === 'image') {
+      parts.push(img(0, f.name));
+    } else if (r.kind === 'doc' || r.kind === 'text') {
+      if (r.thumb) parts.push(h('figure', { class: 'thumb' }, img(0, '문서에 저장된 첫 쪽 그림'), h('figcaption', null, '문서에 저장된 첫 쪽 그림')));
+      for (const sheet of r.sheets || []) {
+        if (!sheet.rows.length) continue;
+        parts.push(h('h3', { class: 'sheet-name' }, sheet.name), h('div', { class: 'sheet-table' }, h('table', null,
+          sheet.rows.map((row) => h('tr', null, row.map((c) => h('td', null, highlight(c, words))))))),
+        sheet.more ? h('p', { class: 'fine' }, '앞의 200줄까지만 보여 줍니다.') : null);
+      }
+      if (r.text.trim()) parts.push(h('div', { class: `preview-text ${r.kind === 'text' ? 'mono' : ''}` }, highlight(r.text, words)));
+      if (r.cut) parts.push(h('p', { class: 'fine' }, '글이 길어 앞부분만 보여 줍니다. 전체는 ‘열기’로 보세요.'));
+    }
+    if (r.note) parts.push(h('p', { class: 'sub preview-note' }, r.note));
+    const meta = [size(r.size), r.pages ? `${r.pages}쪽` : '', r.mtime ? `${when(stampOf(r.mtime))} 고침` : ''].filter(Boolean).join(' · ');
+    const tools = h('div', { class: 'preview-tools' }, h('span', { class: 'fine' }, meta), h('span', { class: 'grow' }),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
+      fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
+      ext === 'hwpx' ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null);
+    body.replaceChildren(tools, ...parts.filter(Boolean));
+    body.scrollTop = 0;
+    body.querySelector('mark')?.scrollIntoView({ block: 'center' });   // 찾은 말이 있는 곳으로
+  }
+
   main.replaceChildren(h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('h1', null, h('span', { class: 'hl' }, '파일 찾기'))),
     h('div', { class: 'finder' }, input, button),
@@ -825,8 +924,11 @@ function filesPage() {
       h('div', { class: 'line' }, h('span', null, '고친 때'), h('div', { class: 'chips' }, PERIODS.map(([v, l]) => choice('period', v, l)), h('span', { style: 'width:10px' }),
         h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.content), onclick: () => { view.content = !view.content; if (!view.content) view.deep = []; filesPage(); } }, '내용에서도 찾기')))),
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px' }, status, sorts),
-    list));
+    list, pane));
+  document.body.classList.remove('previewing');
   draw();
+  const again = view.preview && (view.shown || []).find((x) => x.path === view.preview);
+  if (again) drawPreview(again); else view.preview = null;
   instant();
   if (!view.hits.length) input.focus();
 }
@@ -1222,6 +1324,74 @@ function pickDocs(done, wholeFolder, tool) {    // 폴더를 돌아다니며 파
   show('');
 }
 
+// ====================================================================== 새 버전 (업데이트)
+
+const UPD = { result: null, polling: false };
+const autoUpdate = () => S.settings.update_auto !== '0';
+function drawAbout() {
+  const r = UPD.result;
+  $('#about').replaceChildren(`v${S.version} · `, r?.state === 'new' ? h('strong', { class: 'new-version' }, `새 버전 ${r.release.version}`) : '이 PC 에만 저장');
+}
+async function checkUpdate(quiet) {
+  let r;
+  try { r = await api('update_check'); } catch (e) { if (!quiet) toast(e.message); return null; }
+  UPD.result = r;
+  drawAbout();
+  if (quiet && r.state === 'new') toast(`업무수첩 새 버전 ${r.release.version} 이 나왔습니다`, '살펴보기', openUpdate, 12000);
+  return r;
+}
+function openUpdate() {
+  const body = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '업무수첩 업데이트' });
+  const draw = (busy) => {
+    const r = UPD.result, up = UPD.state;
+    const lines = [];
+    const foot = [h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기')];
+    if (up?.state === 'downloading') {
+      lines.push(h('p', null, `새 버전 ${up.version} 을 내려받는 중… ${up.pct}%`), h('progress', { max: 100, value: up.pct, style: 'width:100%' }),
+        h('p', { class: 'sub' }, '다 받으면 맞는 파일인지 확인한 뒤 업무수첩을 다시 엽니다. 적던 글은 저장해 둡니다.'));
+      foot.length = 0;
+    } else if (up?.state === 'restarting') {
+      lines.push(h('p', null, h('strong', null, '새 버전으로 다시 여는 중입니다…')), h('p', { class: 'sub' }, '잠시 뒤 새 창이 열립니다. 이 창은 닫혀도 됩니다.'));
+      foot.length = 0;
+    } else if (busy) {
+      lines.push(h('p', { class: 'sub' }, '새 버전을 확인하는 중…'));
+    } else if (!r) {
+      lines.push(h('p', null, `지금 버전은 ${S.version} 입니다.`));
+    } else if (r.state === 'error') {
+      lines.push(h('p', null, '새 버전을 확인하지 못했습니다.'), h('p', { class: 'sub' }, `인터넷이 막혀 있을 수 있습니다. (${r.error})`));
+    } else if (r.state === 'latest') {
+      lines.push(h('p', null, `지금 버전 ${S.version} 이 가장 새 버전입니다.`));
+    } else {
+      lines.push(h('p', null, h('strong', null, `새 버전 ${r.release.version}`), ` 이 나왔습니다. (지금 ${S.version})`));
+      if (r.release.notes) lines.push(h('pre', { class: 'release-notes' }, r.release.notes));
+      if (up?.state === 'error') lines.push(h('p', { class: 'look' }, up.error));
+      if (r.self_update && r.release.can_self_update) foot.push(h('button', { class: 'btn primary', type: 'button', onclick: start }, '지금 업데이트'));
+      else lines.push(h('p', { class: 'sub' }, r.self_update ? '이 버전은 자동으로 바꿀 수 없습니다. 릴리스 페이지에서 WorkNote.exe 를 받아 바꿔 주세요.' : '파이썬으로 실행 중이라 직접 바꿀 수 없습니다. 저장소를 새로 받아 주세요.'));
+      foot.splice(1, 0, h('button', { class: 'btn ghost', type: 'button', onclick: () => api('update_page').catch((e) => toast(e.message)) }, '릴리스 페이지'));
+    }
+    if (foot.length && !(r?.state === 'new')) foot.push(h('button', { class: 'btn primary', type: 'button', disabled: !!busy, onclick: async () => { draw(true); await checkUpdate(false); draw(); } }, '새 버전 확인'));
+    body.replaceChildren(h('h2', null, '업무수첩 업데이트'), ...lines,
+      up?.state === 'downloading' || up?.state === 'restarting' ? null : h('label', { class: 'check-line', style: 'margin:12px 0 0' },
+        h('input', { type: 'checkbox', checked: autoUpdate(), onchange: (e) => setting('update_auto', e.target.checked ? '1' : '0') }), '켤 때 새 버전이 있는지 확인하기'),
+      h('p', { class: 'fine', style: 'margin-top:10px' }, '버전 번호만 확인하며, 문서나 자료는 보내지 않습니다.'),
+      foot.length ? h('div', { class: 'dialog-foot' }, foot) : null);
+  };
+  async function start() {
+    await flushAll();
+    try { UPD.state = await api('update_start'); } catch (e) { toast(e.message); return; }
+    draw();
+    while (UPD.state.state === 'downloading') {
+      await new Promise((ok) => setTimeout(ok, 400));
+      try { UPD.state = await api('update_poll'); } catch { UPD.state = { ...UPD.state, state: UPD.state.pct >= 100 ? 'restarting' : 'error', error: '프로그램과 연결이 끊겼습니다.' }; }
+      if (body.isConnected) draw();
+    }
+    if (UPD.state.state === 'restarting' && !body.isConnected) { openScrim(body); draw(); }
+  }
+  openScrim(body);
+  draw();
+  body.querySelector('.btn.primary, .btn')?.focus();
+}
+
 // ====================================================================== 통합 검색 (Ctrl+K)
 
 function openPalette() {
@@ -1236,6 +1406,7 @@ function openPalette() {
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
     { kind: '자료', title: '자료 백업 (파일로 내려받기)', run: () => { download('backup.db'); toast('백업 파일을 내려받습니다'); } },
     { kind: '자료', title: '백업에서 되살리기', run: restoreBackup },
+    { kind: '설정', title: '새 버전 확인 (업데이트)', run: openUpdate },
   ];
   const find = (q) => {
     if (!q.trim()) return commands;
@@ -1318,12 +1489,13 @@ async function restoreBackup() {                 // 자동으로 남긴 백업�
 
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
-  else if (e.key === 'Escape') { if (!closeScrim()) closeLayer(); }
+  else if (e.key === 'Escape') { if (!closeScrim() && !closePreview()) closeLayer(); }
 });
 $('#palette-open').addEventListener('click', openPalette);
 $('#theme').addEventListener('click', toggleTheme);
 $('#backup').addEventListener('click', () => { download('backup.db'); toast('백업 파일을 내려받습니다'); });
 $('#restore').addEventListener('click', restoreBackup);
+$('#about').addEventListener('click', openUpdate);
 window.addEventListener('beforeunload', (e) => { if (docRunning()) e.preventDefault(); });     // 문서 도구가 처리 중일 때 닫으면 묻는다
 window.addEventListener('dragover', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });    // 창 아무 데나 놓아도 파일이 브라우저로 열리지 않게
 window.addEventListener('drop', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });
@@ -1338,10 +1510,11 @@ setInterval(() => api('ping').catch(() => {}), 20000);
     return;
   }
   if (S.backup_dir) $('#backup').title = `날마다 한 번 자동으로도 백업합니다 (최근 7일)\n${S.backup_dir}`;
-  $('#about').textContent = `v${S.version} · 이 PC 에만 저장`;
+  drawAbout();
   applyTheme();
   render();
   const notice = sessionStorage.getItem('notice');
   if (notice) { sessionStorage.removeItem('notice'); toast(notice); }
   if (S.notice) toast(S.notice, '알겠습니다', () => {}, 60000);
+  if (autoUpdate()) setTimeout(() => checkUpdate(true), 4000);       // 켤 때 새 버전 확인 (조용히, 실패해도 알리지 않는다)
 })();
