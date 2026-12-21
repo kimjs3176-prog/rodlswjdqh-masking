@@ -195,7 +195,9 @@ async function create(table, values = {}) {
 async function remove(table, rec, label) {       // 바로 지우고, 되돌릴 기회를 준다
   await flushAll();
   const actions = table === 'meetings' ? S.actions.filter((a) => a.meeting_id === rec.id) : [];
+  const ink = table === 'meetings' && inkPagesOf(rec.id) ? (await api('ink_get', { id: rec.id })).data : '';     // 되돌릴 때 손글씨도 살린다
   await api('delete', { table, id: rec.id });
+  if (table === 'meetings') { INK.delete(rec.id); delete S.ink_pages?.[rec.id]; }
   S[table] = S[table].filter((r) => r !== rec);
   S.actions = S.actions.filter((a) => !actions.includes(a));
   render();
@@ -203,6 +205,7 @@ async function remove(table, rec, label) {       // 바로 지우고, 되돌릴 
     const { id, created, updated, ...values } = rec;
     const back = await create(table, values);
     for (const a of actions) { const { id: _i, created: _c, updated: _u, ...v } = a; await create('actions', { ...v, meeting_id: back.id }); }
+    if (ink) { const r = await api('ink_set', { id: back.id, data: ink }); (S.ink_pages ||= {})[back.id] = r.pages; }
     if (['notes', 'contacts', 'meetings'].includes(table)) go(table, back.id); else render();
   });
 }
@@ -527,7 +530,7 @@ function meetingsPage(id) {
       const left = todoOf(m).filter((a) => !a.done).length;
       return h('a', { class: 'item', href: `#/meetings/${m.id}`, 'aria-current': m === current ? 'true' : null },
         h('div', { class: 't' }, h('span', null, highlight(m.title || '제목 없는 회의', view.q))),
-        h('div', { class: 'm' }, h('span', { class: 'when' }, dayLabel(m.date)), left ? h('span', null, `남은 일 ${left}`) : null));
+        h('div', { class: 'm' }, h('span', { class: 'when' }, dayLabel(m.date)), inkPagesOf(m.id) ? h('span', null, `✎ ${inkPagesOf(m.id)}쪽`) : null, left ? h('span', null, `남은 일 ${left}`) : null));
     }),
     current,
     detail: (m, draw) => {
@@ -555,7 +558,8 @@ function meetingsPage(id) {
       const local = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(m.date) ? m.date.slice(0, 16).replace(' ', 'T') : '';
       return h('div', { class: 'sheet' },
         sheetBar(
-          h('button', { class: 'btn', type: 'button', onclick: async () => { await flushAll(); copy((await api('meeting_text', { id: m.id })).text, '회의록을'); } }, '글로 복사'),
+          h('button', { class: 'btn', type: 'button', title: '적은 글과 손글씨를 안건·결정 사항·할 일로 나눕니다', onclick: () => openOrganize(m) }, '정리하기'),
+          h('button', { class: 'btn ghost', type: 'button', onclick: async () => { await flushAll(); copy((await api('meeting_text', { id: m.id })).text, '회의록을'); } }, '글로 복사'),
           h('button', { class: 'btn ghost', type: 'button', title: '인쇄하거나, 인쇄 창에서 ‘PDF로 저장’을 고르면 PDF 파일이 됩니다', onclick: () => printMeeting(m) }, '인쇄·PDF'),
           h('button', { class: 'btn ghost', type: 'button', title: '이름·장소·참석자를 옮기고, 끝내지 못한 할 일을 넘겨 새 회의록을 만듭니다', onclick: () => nextMeeting(m) }, '다음 회의 만들기'),
           h('button', { class: 'btn ghost danger', type: 'button', onclick: () => remove('meetings', m, '회의록을') }, '삭제')),
@@ -566,6 +570,7 @@ function meetingsPage(id) {
           field('참석자', h('input', { type: 'text', value: m.attendees, placeholder: '쉼표로 나눠 적기 (연락처의 이름을 골라 넣을 수 있습니다)', list: 'attendee-picks', autocomplete: 'off',
             oninput: (e) => { edit('meetings', m, { attendees: e.target.value }); attendeePicks(e.target.value); }, onfocus: (e) => attendeePicks(e.target.value) }), 'wide')),
         h('datalist', { id: 'attendee-picks' }), peopleList(),
+        h('div', { class: 'section-label' }, '손글씨 메모'), inkStrip(m),
         area('agenda', '안건', '무엇을 이야기하나요'), area('content', '회의 내용', '오간 이야기'), area('decisions', '결정 사항', '정해진 것'),
         h('div', { class: 'section-label' }, '할 일'), todo, adder);
     },
@@ -595,8 +600,9 @@ async function nextMeeting(m) {
   toast(left ? `새 회의록을 만들고 끝내지 못한 할 일 ${left}개를 넘겼습니다` : '새 회의록을 만들었습니다');
 }
 
-function printMeeting(m) {                       // 인쇄용 종이 한 장을 따로 만들어 인쇄한다 (화면의 입력 칸은 인쇄하지 않는다)
-  flushAll();
+async function printMeeting(m) {                 // 인쇄용 종이 한 장을 따로 만들어 인쇄한다 (화면의 입력 칸은 인쇄하지 않는다)
+  await flushAll();
+  const inked = inkPagesOf(m.id) ? (await loadInk(m.id)).pages.filter((p) => p.length) : [];
   const section = (label, text) => (text.trim() ? h('section', null, h('h2', null, label), h('div', { class: 'pre' }, text.trim())) : null);
   const meta = [['일시', m.date], ['장소', m.place], ['참석자', m.attendees]].filter(([, v]) => v.trim());
   const todo = S.actions.filter((a) => a.meeting_id === m.id);
@@ -604,6 +610,7 @@ function printMeeting(m) {                       // 인쇄용 종이 한 장을 
     h('h1', null, m.title || '회의록'),
     meta.length ? h('table', { class: 'meta' }, meta.map(([k, v]) => h('tr', null, h('th', null, k), h('td', null, v)))) : null,
     section('안건', m.agenda), section('회의 내용', m.content), section('결정 사항', m.decisions),
+    inked.length ? h('section', { class: 'print-ink' }, h('h2', null, '손글씨 메모'), inked.map((pg) => h('img', { src: pageImage(pg, 1400), alt: '손글씨 쪽' }))) : null,
     todo.length ? h('section', null, h('h2', null, '할 일'), h('table', { class: 'todo-table' },
       h('tr', null, h('th', null, '할 일'), h('th', null, '담당'), h('th', null, '기한'), h('th', null, '완료')),
       todo.map((a) => h('tr', null, h('td', null, a.task), h('td', null, a.owner), h('td', null, a.due), h('td', null, a.done ? '완료' : ''))))) : null);
@@ -612,6 +619,7 @@ function printMeeting(m) {                       // 인쇄용 종이 한 장을 
   const title = document.title;
   document.title = `회의록_${(m.date || '').slice(0, 10)}_${m.title || ''}`.replace(/[\\/:*?"<>|]/g, ' ').trim();     // PDF로 저장할 때 파일 이름이 된다
   window.addEventListener('afterprint', () => { document.title = title; $('#print')?.remove(); }, { once: true });
+  await Promise.all([...$('#print').querySelectorAll('img')].map((i) => i.decode().catch(() => {})));
   window.print();
 }
 
@@ -1489,7 +1497,7 @@ async function restoreBackup() {                 // 자동으로 남긴 백업�
 
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
-  else if (e.key === 'Escape') { if (!closeScrim() && !closePreview()) closeLayer(); }
+  else if (e.key === 'Escape') { if (!closeScrim() && !closeInkPad() && !closePreview()) closeLayer(); }
 });
 $('#palette-open').addEventListener('click', openPalette);
 $('#theme').addEventListener('click', toggleTheme);

@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, doctools, filesearch, preview, updates
+from . import __version__, doctools, filesearch, organize, preview, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
@@ -89,7 +89,9 @@ class Api:
         data["data_path"] = str(self.store.path or "")
         data["backup_dir"] = str(self.store.backup_dir() or "")
         data["notice"] = self.notice
-        self.notice = ""                        # 한 번만 보여 준다
+        self.notice = ""
+        with self.lock:
+            data["ink_pages"] = self.store.ink_pages()                        # 한 번만 보여 준다
         return data
 
     def _table(self, body) -> str:
@@ -146,6 +148,61 @@ class Api:
     def do_meeting_text(self, body):
         with self.lock:
             return {"text": self.store.meeting_text(int(body["id"]))}
+
+    # ------------------------------------------------------------ 회의록 손글씨와 정리
+
+    MAX_INK = 8 * 1024 * 1024
+
+    def do_ink_get(self, body):
+        with self.lock:
+            return {"data": self.store.ink(int(body["id"]))}
+
+    def do_ink_set(self, body):
+        data = body.get("data") or ""
+        if not isinstance(data, str) or len(data) > self.MAX_INK:
+            raise ApiError("손글씨가 너무 큽니다. 쪽을 나눠 새 회의록에 적어 주세요.")
+        if data:
+            try:
+                pages = json.loads(data).get("pages")
+            except (ValueError, AttributeError):
+                pages = None
+            if not isinstance(pages, list):
+                raise ApiError("손글씨를 저장하지 못했습니다.")
+            if not any(pages):
+                data = ""                       # 다 지웠으면 손글씨를 없앤다
+        with self.lock:
+            if self.store.get("meetings", int(body["id"])) is None:
+                raise ApiError("이미 지워진 회의록입니다.")
+            self.store.set_ink(int(body["id"]), data)
+            return {"pages": self.store.ink_pages().get(int(body["id"]), 0)}
+
+    def do_organize(self, body):
+        """적은 글을 규칙으로 나눈다 (인터넷을 쓰지 않음)."""
+        return organize.organize_text(str(body.get("text") or ""))
+
+    def do_ai_status(self, _):
+        return {"sdk": organize.sdk_ok(), "has_key": bool(organize.saved_key() or os.environ.get("ANTHROPIC_API_KEY")),
+                "model": organize.MODEL}
+
+    def do_ai_key(self, body):
+        key = str(body.get("key") or "").strip()
+        if key and (len(key) > 300 or not key.isprintable() or " " in key):
+            raise ApiError("API 키 모양이 아닙니다. 복사한 키를 그대로 붙여 넣어 주세요.")
+        organize.save_key(key)
+        return self.do_ai_status(None)
+
+    def do_ai_organize(self, body):
+        """손글씨 그림과 적은 글을 Claude 로 정리한다. 화면이 'AI 정리'를 켜고 보낼 것을 보여 준 뒤에만 부른다."""
+        images = body.get("images") or []
+        if not isinstance(images, list) or not all(isinstance(i, str) for i in images):
+            raise ApiError("손글씨 그림을 읽을 수 없습니다.")
+        fields = body.get("fields") if isinstance(body.get("fields"), dict) else {}
+        if not images and not any(str(v).strip() for v in fields.values()):
+            raise ApiError("정리할 글이나 손글씨가 없습니다.")
+        try:
+            return organize.ai_organize(images, {k: str(v) for k, v in fields.items()}, organize.saved_key())
+        except organize.OrganizeError as e:
+            raise ApiError(str(e)) from None
 
     def do_import_contacts(self, raw: bytes):
         with self.lock:

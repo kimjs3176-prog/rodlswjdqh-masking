@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import re
 import sqlite3
@@ -140,6 +141,8 @@ class Store:
                     if c not in have:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column(c)}")
             self.db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            # 회의록 손글씨 (쪽마다 획 목록, JSON). 크기가 커서 처음 불러올 때 보내지 않고 회의록을 열 때 따로 읽는다.
+            self.db.execute("CREATE TABLE IF NOT EXISTS inks (meeting_id INTEGER PRIMARY KEY, data TEXT NOT NULL, updated TEXT NOT NULL DEFAULT '')")
 
     def close(self) -> None:
         self.db.close()
@@ -174,6 +177,7 @@ class Store:
         with self.db:
             if table == "meetings":
                 self.db.execute("DELETE FROM actions WHERE meeting_id = ?", [row_id])
+                self.db.execute("DELETE FROM inks WHERE meeting_id = ?", [row_id])
             self.db.execute(f"DELETE FROM {table} WHERE id = ?", [row_id])
 
     def get(self, table: str, row_id: int) -> dict | None:
@@ -195,7 +199,7 @@ class Store:
             )
             self.db.execute(
                 "DELETE FROM meetings WHERE trim(title || place || attendees || agenda || content || decisions) = '' "
-                "AND id NOT IN (SELECT meeting_id FROM actions)"
+                "AND id NOT IN (SELECT meeting_id FROM actions) AND id NOT IN (SELECT meeting_id FROM inks)"
             )
             self.db.execute("DELETE FROM stickies WHERE trim(body) = ''")
             self.db.execute("DELETE FROM actions WHERE meeting_id = 0 AND trim(task) = ''")
@@ -221,6 +225,29 @@ class Store:
             "SELECT count(*) FROM actions WHERE meeting_id = ? AND done = 0", [meeting_id]
         ).fetchone()[0]
 
+    def ink(self, meeting_id: int) -> str:
+        row = self.db.execute("SELECT data FROM inks WHERE meeting_id = ?", [meeting_id]).fetchone()
+        return row["data"] if row else ""
+
+    def set_ink(self, meeting_id: int, data: str) -> None:
+        """손글씨를 저장한다. 빈 값이면 지운다."""
+        with self.db:
+            if data:
+                self.db.execute("INSERT OR REPLACE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)", [meeting_id, data, now()])
+                self.db.execute("UPDATE meetings SET updated = ? WHERE id = ?", [now(), meeting_id])
+            else:
+                self.db.execute("DELETE FROM inks WHERE meeting_id = ?", [meeting_id])
+
+    def ink_pages(self) -> dict[int, int]:
+        """손글씨가 있는 회의록과 그 쪽 수."""
+        out = {}
+        for r in self.db.execute("SELECT meeting_id, data FROM inks"):
+            try:
+                out[r["meeting_id"]] = len(json.loads(r["data"]).get("pages") or [])
+            except (ValueError, AttributeError):
+                pass
+        return out
+
     def next_meeting(self, meeting_id: int, when: str) -> int:
         """이 회의를 이어 다음 회의를 만든다: 이름·장소·참석자를 옮기고, 끝내지 못한 할 일은 새 회의로 넘긴다."""
         m = self.get("meetings", meeting_id)
@@ -244,6 +271,9 @@ class Store:
         for label, key in (("안건", "agenda"), ("회의 내용", "content"), ("결정 사항", "decisions")):
             if (m[key] or "").strip():
                 lines += ["", f"■ {label}", m[key].strip()]
+        pages = self.ink_pages().get(meeting_id, 0)
+        if pages:
+            lines += ["", f"■ 손글씨 메모 {pages}쪽 (업무수첩에 그림으로 있음)"]
         todo = self.actions(meeting_id)
         if todo:
             lines += ["", "■ 할 일"]

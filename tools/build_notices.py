@@ -40,6 +40,43 @@ RULE = "=" * 78
 TK_ONLY = {"tkinterdnd2", "tkdnd", "Tcl/Tk", "libtommath (Tcl 9 에 포함)"}     # 업무수첩 exe 에는 들어가지 않는다
 
 
+def _tree(root: str) -> list:
+    """root 패키지와, 이 환경에 설치되어 함께 묶이는 의존 패키지 (이름순)."""
+    import re
+
+    from packaging.requirements import Requirement
+
+    found, todo = {}, [root]
+    while todo:
+        try:
+            dist = distribution(todo.pop())
+        except PackageNotFoundError:
+            continue
+        key = re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower()
+        if key in found:
+            continue
+        found[key] = dist
+        for raw in dist.requires or []:
+            req = Requirement(raw)
+            if req.marker is None or req.marker.evaluate({"extra": ""}):
+                todo.append(req.name)
+    return [found[k] for k in sorted(found)]
+
+
+def _dist_license(dist) -> tuple:
+    """패키지에 든 라이선스 파일의 글. 없으면 메타데이터의 라이선스 이름."""
+    texts = []
+    for f in dist.files or []:
+        name = f.name.upper()
+        if ".DIST-INFO" in str(f).upper() and (name.startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE"))):
+            try:
+                texts.append(f.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                pass
+    meta = dist.metadata.get("License-Expression") or dist.metadata.get("License") or ""
+    return ("dist", "\n\n".join(texts) if texts else f"라이선스: {meta} (패키지에 전문이 없음 — 소스 배포본 참고)")
+
+
 def worknote_notice() -> str:
     from pdf_masker.about import COPYRIGHT, REPO_URL
     from worknote import __version__
@@ -57,7 +94,7 @@ def worknote_notice() -> str:
 이 버전의 소스: {REPO_URL}/releases/tag/worknote-v{__version__}
 
 이 프로그램에는 PyMuPDF(AGPL-3.0), openpyxl(MIT), Pillow(MIT-CMU), Pretendard 글꼴(OFL-1.1),
-Tesseract 언어 데이터(Apache-2.0) 등 제3자 구성 요소가 포함되어 있습니다."""
+Tesseract 언어 데이터(Apache-2.0), Anthropic Python SDK(Apache-2.0) 등 제3자 구성 요소가 포함되어 있습니다."""
 
 
 def main(out: Path, worknote: bool = False) -> None:
@@ -73,6 +110,11 @@ def main(out: Path, worknote: bool = False) -> None:
         version = dist.version
         lines.append(f"- {name} {version}  소스: https://pypi.org/project/{name}/{version}/#files")
         texts.append((f"{name} {version}", lic or "../LICENSE"))
+    if worknote:                                 # 회의록 'AI로 정리'의 Claude API 구성 요소와 그 의존 패키지
+        for dist in _tree("anthropic"):
+            name, version = dist.metadata["Name"], dist.version
+            lines.append(f"- {name} {version}  소스: https://pypi.org/project/{name}/{version}/#files")
+            texts.append((f"{name} {version}", _dist_license(dist)))
     for name, url, lic in EXTRA:
         if worknote and name in TK_ONLY:
             continue
@@ -91,8 +133,11 @@ def main(out: Path, worknote: bool = False) -> None:
 
     seen: set[str] = set()
     for title, lic in texts:
-        path = (ROOT / "licenses" / lic).resolve()
         lines += ["", RULE, f"{title} 라이선스", RULE]
+        if isinstance(lic, tuple):                  # 설치된 패키지에 든 라이선스 전문
+            lines.append(lic[1])
+            continue
+        path = (ROOT / "licenses" / lic).resolve()
         if str(path) in seen:
             lines.append("(위와 같은 라이선스 전문 — GNU AGPL 3.0)")
             continue

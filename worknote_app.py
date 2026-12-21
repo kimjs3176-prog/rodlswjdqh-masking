@@ -119,6 +119,17 @@ def selftest() -> int:
         if (updates.current_exe() is not None) != bool(getattr(sys, "frozen", False)):
             return 18
 
+        # 회의록 정리: 규칙 정리와, AI 정리 구성 요소(Claude API)가 exe 에 들어갔는지 (인터넷에는 나가지 않음)
+        import anthropic
+
+        from worknote import organize
+
+        r = organize.organize_text("결정: 확정\n할 일: 보고 @홍길동 12/24까지")
+        if r["decisions"] != ["확정"] or r["actions"][0]["owner"] != "홍길동" or not organize.sdk_ok():
+            return 19
+        if not callable(anthropic.Anthropic(api_key="selftest-not-a-key").beta.messages.create):     # 늦게 불러오는 모듈까지
+            return 19
+
         # 화면 파일(웹·글꼴)이 exe 에 들어갔고, 서버를 거쳐 읽고 쓸 수 있는지
         import json
         import threading

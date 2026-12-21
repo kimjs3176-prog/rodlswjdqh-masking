@@ -1366,3 +1366,125 @@ def test_api_update_flow(web, tmp_path, monkeypatch):
             break
         _threading.Event().wait(0.02)
     assert api.update["error"] == "체크섬이 다릅니다" and api.restart_to is None
+
+
+# ---------------------------------------------------------------- 회의록 손글씨와 정리
+
+from datetime import date as _date
+
+from worknote import organize as _organize
+
+
+def test_organize_rules():
+    r = _organize.organize_text(
+        "안건 1: 내년 예산\n- 부서별 요구액 검토\n결정: 상반기 60% 집행\n→ 설명회 개최\n"
+        "할 일: 초안 작성 @김민수 12/24까지\n□ 장소 섭외 (이영희) ~2027-01-10\nTODO: 공유\n기타 의견", _date(2026, 12, 21))
+    assert r["agenda"] == ["내년 예산"] and r["decisions"] == ["상반기 60% 집행", "설명회 개최"]
+    assert r["actions"] == [{"task": "초안 작성", "owner": "김민수", "due": "2026-12-24"},
+                            {"task": "장소 섭외", "owner": "이영희", "due": "2027-01-10"},
+                            {"task": "공유", "owner": "", "due": ""}]
+    assert r["content"] == "- 부서별 요구액 검토\n기타 의견"
+    assert _organize.organize_text("할 일: 보고 1월 5일까지", _date(2026, 12, 21))["actions"][0]["due"] == "2027-01-05"     # 지난 달이면 내년
+    assert _organize.organize_text("할 일: 보고 13/45까지", _date(2026, 12, 21))["actions"][0]["due"] == ""                 # 없는 날짜
+    plain = _organize.organize_text("그냥 메모\n두 줄")
+    assert plain["content"] == "그냥 메모\n두 줄" and not plain["actions"] and not plain["decisions"]
+
+
+def test_ink_is_saved_apart_and_removed_with_meeting(store):
+    m = store.add("meetings", title="손글씨 회의")
+    data = json.dumps({"v": 1, "pages": [[{"c": "#000", "w": 3, "p": [1, 2, .5]}], []]})
+    store.set_ink(m, data)
+    assert store.ink(m) == data and store.ink_pages() == {m: 2}
+    assert "손글씨 메모 2쪽" in store.meeting_text(m)
+    store.purge_empty()
+    assert store.get("meetings", m) is not None                    # 손글씨만 있는 회의록은 빈 것이 아니다
+    store.delete("meetings", m)
+    assert store.ink(m) == "" and store.ink_pages() == {}
+
+
+def test_api_ink_and_organize(web, store):
+    m = web("add", {"table": "meetings", "values": {"title": "손글씨"}})[1]
+    page = [{"c": "#17202E", "w": 3.4, "p": [10, 20, .5, 30, 40, .6]}]
+    status, r = web("ink_set", {"id": m["id"], "data": json.dumps({"v": 1, "pages": [page, page]})})
+    assert status == 200 and r["pages"] == 2
+    assert web("boot")[1]["ink_pages"] == {str(m["id"]): 2}
+    assert json.loads(web("ink_get", {"id": m["id"]})[1]["data"])["pages"] == [page, page]
+    assert web("ink_set", {"id": m["id"], "data": json.dumps({"pages": [[], []]})})[1]["pages"] == 0      # 다 지우면 없앤다
+    assert store.ink(m["id"]) == ""
+    assert web("ink_set", {"id": m["id"], "data": "not json"})[0] == 400
+    assert web("ink_set", {"id": 999, "data": json.dumps({"pages": [page]})})[0] == 400
+    r = web("organize", {"text": "결정: 확정\n할 일: 보고 @홍길동"})[1]
+    assert r["decisions"] == ["확정"] and r["actions"][0]["owner"] == "홍길동"
+
+
+def test_ai_key_is_kept_out_of_the_data_file(web, store, tmp_path, monkeypatch):
+    monkeypatch.setenv("WORKNOTE_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert web("ai_status")[1]["has_key"] is False
+    assert web("ai_key", {"key": "has space"})[0] == 400
+    assert web("ai_key", {"key": "sk-ant-test-key"})[1]["has_key"] is True
+    assert "sk-ant-test-key" in (tmp_path / "home" / "ai.json").read_text("utf-8")
+    assert "sk-ant" not in json.dumps(web("boot")[1])
+    assert web("ai_key", {"key": ""})[1]["has_key"] is False and not (tmp_path / "home" / "ai.json").exists()
+    assert web("ai_organize", {"images": [], "fields": {}})[0] == 400                        # 보낼 것이 없음
+
+
+class _FakeMessages:
+    def __init__(self, reply, seen):
+        self.reply, self.seen = reply, seen
+
+    def create(self, **kw):
+        self.seen.append(kw)
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        import types
+        text, stop = self.reply
+        return types.SimpleNamespace(stop_reason=stop, content=[types.SimpleNamespace(type="text", text=text)])
+
+
+def _fake_client(monkeypatch, reply):
+    anthropic = pytest.importorskip("anthropic")
+    import types
+    seen = []
+
+    def make(api_key=None, **_):
+        seen.append({"api_key": api_key})
+        return types.SimpleNamespace(beta=types.SimpleNamespace(messages=_FakeMessages(reply, seen)))
+    monkeypatch.setattr(anthropic, "Anthropic", make)
+    return seen
+
+
+def test_ai_organize_sends_pages_and_cleans_reply(monkeypatch):
+    import base64
+    png = "data:image/png;base64," + base64.b64encode(_png(10, 10)).decode()
+    reply = json.dumps({"agenda": ["예산"], "content": "내용", "decisions": ["확정", " "],
+                        "actions": [{"task": "보고", "owner": "김", "due": "12/24"}, {"task": " ", "owner": "", "due": ""}], "unclear": []})
+    seen = _fake_client(monkeypatch, (reply, "end_turn"))
+    r = _organize.ai_organize([png, png], {"title": "주간 회의", "content": "적은 글"}, "sk-ant-x", _date(2026, 12, 21))
+    assert r == {"agenda": ["예산"], "content": "내용", "decisions": ["확정"],
+                 "actions": [{"task": "보고", "owner": "김", "due": ""}], "unclear": [], "source": "ai"}
+    call = seen[1]
+    assert seen[0]["api_key"] == "sk-ant-x" and call["model"] == "claude-opus-5-5" and call["fallbacks"] == "default"
+    parts = call["messages"][0]["content"]
+    assert [p["type"] for p in parts].count("image") == 2 and "적은 글" in parts[-1]["text"] and "2026-12-21" in parts[-1]["text"]
+    assert call["output_config"]["format"]["schema"]["required"] == ["agenda", "content", "decisions", "actions", "unclear"]
+
+
+def test_ai_organize_errors_are_friendly(monkeypatch):
+    anthropic = pytest.importorskip("anthropic")
+    _fake_client(monkeypatch, ("{}", "refusal"))
+    with pytest.raises(_organize.OrganizeError, match="규칙으로"):
+        _organize.ai_organize([], {"content": "글"}, "k")
+    _fake_client(monkeypatch, ("not json", "end_turn"))
+    with pytest.raises(_organize.OrganizeError, match="읽지 못했"):
+        _organize.ai_organize([], {"content": "글"}, "k")
+    import httpx2
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    _fake_client(monkeypatch, anthropic.APIConnectionError(request=request))
+    with pytest.raises(_organize.OrganizeError, match="인터넷"):
+        _organize.ai_organize([], {"content": "글"}, "k")
+    _fake_client(monkeypatch, anthropic.AuthenticationError("bad", response=httpx2.Response(401, request=request), body=None))
+    with pytest.raises(_organize.OrganizeError, match="키가 맞지"):
+        _organize.ai_organize([], {"content": "글"}, "k")
+    with pytest.raises(_organize.OrganizeError, match="그림"):
+        _organize.ai_organize(["data:image/png;base64,AAAA"], {}, "k")
