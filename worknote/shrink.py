@@ -197,7 +197,8 @@ def _load(src: Path) -> _Package:
         if len(infos) > MAX_ENTRIES or sum(i.file_size for i in infos) > MAX_EXPANDED:
             raise ValueError("파일 안의 항목이 너무 많거나 너무 커서 안전하게 처리할 수 없습니다.")
         names = [i.filename for i in infos]
-        if not all(_safe_name(n) for n in names):
+        # 윈도우의 zipfile은 이름 속 '\\'를 '/'로 바꿔 읽으므로, 파일에 적힌 원래 이름도 함께 본다
+        if not all(_safe_name(i.filename) and _safe_name(i.orig_filename) for i in infos):
             raise ValueError("파일 내부 구조가 안전하지 않아 처리할 수 없습니다.")
         if len({n.lower() for n in names}) != len(names):
             raise ValueError("파일 안에 같은 이름의 항목이 겹쳐 있어 처리할 수 없습니다.")

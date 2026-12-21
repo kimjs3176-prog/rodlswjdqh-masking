@@ -67,7 +67,9 @@ def make(path, images: dict, section: str, header: str = "", extra: dict | None 
         for name, data in images.values():
             z.writestr(zipfile.ZipInfo(f"BinData/{name}"), data)          # 한글처럼 그림은 압축하지 않고 넣는다
         for name, data in (extra or {}).items():
-            z.writestr(name, data)
+            info = zipfile.ZipInfo(name)
+            info.filename = name        # 윈도우에서도 '\\'를 '/'로 바꾸지 않고 적힌 그대로 넣는다
+            z.writestr(info, data)
     return path
 
 
