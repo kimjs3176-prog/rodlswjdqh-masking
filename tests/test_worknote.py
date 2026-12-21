@@ -5,6 +5,7 @@ import shutil
 import threading
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -1488,3 +1489,93 @@ def test_ai_organize_errors_are_friendly(monkeypatch):
         _organize.ai_organize([], {"content": "글"}, "k")
     with pytest.raises(_organize.OrganizeError, match="그림"):
         _organize.ai_organize(["data:image/png;base64,AAAA"], {}, "k")
+
+
+# ---------------------------------------------------------------- 휴대폰판과 주고받기 (옮기기 파일)
+
+def _move(tables, inks=None):
+    return {"app": "worknote", "v": 1, "exported": "2026-12-21 10:00:00", "tables": tables, "inks": inks or {}}
+
+
+def test_export_and_merge_round_trip(tmp_path):
+    a, b = Store(tmp_path / "a.db"), Store(tmp_path / "b.db")
+    try:
+        mid = a.add("meetings", title="현장 점검", content="결정: 3월")
+        a.add("actions", meeting_id=mid, task="점검표 정리", owner="박서연")
+        a.add("notes", title="", body="휴대폰 메모")
+        a.set_ink(mid, json.dumps({"v": 1, "pages": [[{"c": "#000", "w": 2, "p": [1, 2, .5]}]]}))
+        data = json.loads(json.dumps(a.export_data()))              # 파일로 갔다 오는 것과 같게
+        assert data["app"] == "worknote" and len(data["tables"]["meetings"]) == 1 and str(mid) in data["inks"]
+        assert b.merge_data(data) == {"added": 3, "updated": 0}
+        bm = b.all("meetings")[0]
+        assert b.all("actions")[0]["meeting_id"] == bm["id"] and b.ink_pages() == {bm["id"]: 1}
+        assert b.merge_data(data) == {"added": 0, "updated": 0}      # 같은 파일을 또 합쳐도 그대로
+        # 받은 쪽에서 고친 것이 더 새것이면 남는다, 보낸 쪽이 더 새것이면 바뀐다
+        b.db.execute("UPDATE meetings SET place = '2층', updated = '2999-01-01 00:00:00' WHERE id = ?", [bm["id"]])
+        assert b.merge_data(data)["updated"] == 0 and b.get("meetings", bm["id"])["place"] == "2층"
+        back = json.loads(json.dumps(b.export_data()))
+        assert a.merge_data(back) == {"added": 0, "updated": 1} and a.get("meetings", mid)["place"] == "2층"
+    finally:
+        a.close(), b.close()
+
+
+def test_merge_keeps_items_made_in_the_same_second_apart(store):
+    stamp = "2026-12-01 09:00:00"
+    rows = [{"id": i, "title": t, "body": "", "pinned": 0, "color": "", "created": stamp, "updated": stamp}
+            for i, t in ((1, "가"), (2, "나"), (3, "다"))]
+    assert store.merge_data(_move({"notes": rows}))["added"] == 3
+    assert sorted(n["title"] for n in store.all("notes")) == ["가", "나", "다"]
+    assert store.merge_data(_move({"notes": rows}))["added"] == 0
+    # 그때 만든 것이 하나뿐이면 이름을 고쳤어도 같은 항목으로 본다
+    one = [{"id": 9, "name": "홍길동", "created": "2026-12-02 09:00:00", "updated": "2026-12-02 09:00:00"}]
+    store.merge_data(_move({"contacts": one}))
+    renamed = [{**one[0], "name": "홍길동 과장", "updated": "2026-12-03 09:00:00"}]
+    assert store.merge_data(_move({"contacts": renamed})) == {"added": 0, "updated": 1}
+    assert [c["name"] for c in store.all("contacts")] == ["홍길동 과장"]
+
+
+def test_merge_rejects_other_files_and_skips_orphans(store):
+    for bad in ({}, {"app": "other", "tables": {}}, {"app": "worknote", "tables": []}, []):
+        with pytest.raises(ValueError):
+            store.merge_data(bad)
+    got = store.merge_data(_move({"actions": [{"id": 1, "meeting_id": 77, "task": "주인 없는 할 일"}],
+                                  "notes": [{"id": 1, "title": "x", "pinned": "많이"}]},   # 숫자 칸에 글자 → 0
+                                 inks={"55": "{}"}))
+    assert got == {"added": 1, "updated": 0} and store.all("actions") == [] and store.all("notes")[0]["pinned"] == 0
+
+
+def test_merge_over_http_backs_up_first(web, store, tmp_path, monkeypatch):
+    monkeypatch.setenv("WORKNOTE_HOME", str(tmp_path / "home"))
+    store.add("notes", title="원래 있던 메모", body="")
+    assert web("merge", raw=b"not json")[0] == 400
+    assert web("merge", raw=json.dumps({"app": "x"}).encode())[0] == 400
+    move = _move({"notes": [{"id": 1, "title": "휴대폰에서", "created": "2026-12-01 08:00:00", "updated": "2026-12-01 08:00:00"}]})
+    status, r = web("merge", raw=b"\xef\xbb\xbf" + json.dumps(move, ensure_ascii=False).encode())
+    assert status == 200 and r["result"] == {"added": 1, "updated": 0}
+    folder = store.backup_dir()
+    assert folder is not None and any(folder.glob("worknote_*.db"))
+    status, body, headers = get(f"{web.base}/download/move.json?t={web.api.token}")
+    data = json.loads(body)
+    assert status == 200 and {n["title"] for n in data["tables"]["notes"]} == {"원래 있던 메모", "휴대폰에서"}
+    assert "%EC%98%AE%EA%B8%B0%EA%B8%B0" in headers["Content-Disposition"] or "옮기기" in headers["Content-Disposition"]
+
+
+def test_mobile_build(tmp_path):
+    pytest.importorskip("PIL")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build_mobile", Path(__file__).resolve().parent.parent / "tools" / "build_mobile.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = mod.build(tmp_path / "site")
+    html = (out / "index.html").read_text("utf-8")
+    assert 'content="local"' in html and html.index("local.js") < html.index("ink.js") < html.index("app.js")
+    assert 'id="backup"' not in html and 'id="restore"' not in html and "__TOKEN__" not in html
+    assert "Content-Security-Policy" in html and 'rel="manifest"' in html
+    from worknote import __version__
+    assert f"'{__version__}'" in (out / "local.js").read_text("utf-8")
+    manifest = json.loads((out / "manifest.webmanifest").read_text("utf-8"))
+    for icon in manifest["icons"]:
+        assert (out / icon["src"]).is_file()
+    sw = (out / "sw.js").read_text("utf-8")
+    cached = json.loads(sw.split("const FILES = ", 1)[1].split(";\n", 1)[0])
+    assert all((out / f).is_file() for f in cached if f != "./") and __version__ in sw

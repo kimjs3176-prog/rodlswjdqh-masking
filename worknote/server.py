@@ -30,7 +30,7 @@ WEB = Path(__file__).parent / "web"
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".woff2": "font/woff2", ".svg": "image/svg+xml", ".txt": "text/plain; charset=utf-8"}
 MAX_BODY = 20 * 1024 * 1024
-RAW_BODY = {"import_contacts", "restore"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
+RAW_BODY = {"import_contacts", "restore", "merge"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
 PERIOD_DAYS = {"today": 1, "week": 7, "month": 31, "year": 366}
 
 
@@ -217,6 +217,20 @@ class Api:
         with self.lock:
             try:
                 return {"counts": self.store.restore(raw)}
+            except ValueError as e:
+                raise ApiError(str(e)) from None
+
+    def do_merge(self, raw: bytes):
+        """휴대폰판(또는 다른 PC)에서 내보낸 옮기기 파일을 지금 자료에 합친다."""
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError):
+            raise ApiError("업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.") from None
+        with self.lock:
+            try:
+                if not self.store.is_empty():
+                    self.store.auto_backup()        # 합치기 전 자료를 오늘 백업으로 남겨 둔다 (이미 있으면 그대로)
+                return {"result": self.store.merge_data(data)}
             except ValueError as e:
                 raise ApiError(str(e)) from None
 
@@ -460,6 +474,8 @@ class Api:
                 return f"연락처_{date.today():%Y%m%d}.csv", self.store.contacts_csv()
             if name == "contacts.vcf":
                 return f"연락처_{date.today():%Y%m%d}.vcf", self.store.contacts_vcf()
+            if name == "move.json":
+                return f"업무수첩_옮기기_{date.today():%Y%m%d}.json", json.dumps(self.store.export_data(), ensure_ascii=False).encode("utf-8")
             if name == "backup.db":
                 with tempfile.TemporaryDirectory() as tmp:
                     target = Path(tmp) / "b.db"

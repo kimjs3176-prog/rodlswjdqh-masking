@@ -88,6 +88,12 @@ def format_phone(text: str) -> str:
     return raw
 
 
+def merge_key(table: str, row: dict) -> str:
+    """두 기기의 자료에서 같은 항목을 알아보는 열쇠: 만든 때 + 이름(제목·이름·할 일·쪽지 첫 줄)."""
+    name = {"notes": "title", "contacts": "name", "meetings": "title", "actions": "task", "stickies": "body"}[table]
+    return f"{row.get('created', '')}|{str(row.get(name, '')).strip()[:40]}"
+
+
 def matches(row: dict, query: str) -> bool:
     """찾을 말(띄어 쓴 낱말 모두)이 이 줄에 들어 있는지. 첫소리(ㅎㄱㄷ)와 줄표 없는 전화번호로도 찾는다."""
     words = query.casefold().split()
@@ -420,6 +426,91 @@ class Store:
                                 [*values.values(), stamp, stamp])
                 added += 1
         return added, skipped
+
+    # ------------------------------------------------------------ 휴대폰판과 주고받기 (JSON)
+
+    def export_data(self) -> dict:
+        """휴대폰판·다른 PC 로 옮길 자료 전체. 설정과 API 키는 넣지 않는다."""
+        inks = {str(r["meeting_id"]): r["data"] for r in self.db.execute("SELECT meeting_id, data FROM inks")}
+        return {"app": "worknote", "v": 1, "exported": now(), "tables": {t: self.all(t) for t in SCHEMA}, "inks": inks}
+
+    def merge_data(self, data: dict) -> dict[str, int]:
+        """옮겨 온 자료를 지금 자료에 합친다. 같은 항목(만든 때가 같은 것)은 더 늦게 고친 쪽을 남기고,
+        없는 항목은 더한다. 지운 것은 옮겨지지 않는다. 더한 수와 바꾼 수를 돌려준다."""
+        if not isinstance(data, dict) or data.get("app") != "worknote" or not isinstance(data.get("tables"), dict):
+            raise ValueError("업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.")
+        added = updated = 0
+        ids: dict[str, dict[int, int]] = {t: {} for t in SCHEMA}
+        newer: dict[int, bool] = {}                     # 회의록마다 받은 쪽이 더 새것인지 (손글씨를 바꿀지)
+
+        def rows(table):
+            got = data["tables"].get(table) or []
+            return [r for r in got if isinstance(r, dict)] if isinstance(got, list) else []
+
+        def clean(table, r):
+            out = {}
+            for c in SCHEMA[table]:
+                v = r.get(c, 0 if c in INT_COLUMNS else "")
+                out[c] = (int(v) if str(v).lstrip("-").isdigit() else 0) if c in INT_COLUMNS else ("" if v is None else str(v))
+            return out
+
+        with self.db:
+            for table in ("notes", "contacts", "meetings", "stickies", "actions"):
+                mine: dict[str, list[dict]] = {}
+                for r in self.all(table):
+                    mine.setdefault(r["created"], []).append(r)
+                incoming = rows(table)
+                stamps: dict[str, int] = {}
+                for r in incoming:
+                    stamps[str(r.get("created") or "")] = stamps.get(str(r.get("created") or ""), 0) + 1
+                used: set[int] = set()                  # 이미 짝을 지은 항목 (하나에 둘을 겹쳐 쓰지 않게)
+                for r in incoming:
+                    values = clean(table, r)
+                    if table == "actions" and values["meeting_id"]:
+                        values["meeting_id"] = ids["meetings"].get(values["meeting_id"], -1)
+                        if values["meeting_id"] < 0:
+                            continue                    # 회의록을 못 찾은 할 일
+                    stamp_c, stamp_u = str(r.get("created") or now()), str(r.get("updated") or now())
+                    # 같은 항목 찾기: 만든 때가 같고 이름도 같으면 같은 것. 이름이 다르면(고친 경우) 그때 만든 것이
+                    # 양쪽에 하나씩뿐일 때만 같은 것으로 본다. 헷갈리면 덮어쓰지 않고 새로 더한다.
+                    same = [o for o in mine.get(stamp_c, []) if o["id"] not in used]
+                    named = [o for o in same if merge_key(table, o) == merge_key(table, {**values, "created": stamp_c})]
+                    alone = len(same) == 1 and len(mine.get(stamp_c, [])) == 1 and stamps.get(stamp_c, 0) == 1
+                    old = named[0] if named else (same[0] if alone else None)
+                    their = int(r["id"]) if str(r.get("id", "")).isdigit() else None
+                    if old is not None:
+                        used.add(old["id"])
+                        is_newer = stamp_u > old["updated"]
+                        if is_newer and any(values[c] != old[c] for c in values):
+                            sets = ", ".join(f"{c} = ?" for c in [*values, "updated"])
+                            self.db.execute(f"UPDATE {table} SET {sets} WHERE id = ?", [*values.values(), stamp_u, old["id"]])
+                            updated += 1
+                        if their is not None:
+                            ids[table][their] = old["id"]
+                            if table == "meetings":
+                                newer[old["id"]] = is_newer
+                        continue
+                    cols = [*values, "created", "updated"]
+                    cur = self.db.execute(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                                          [*values.values(), stamp_c, stamp_u])
+                    mine.setdefault(stamp_c, []).append({**values, "id": cur.lastrowid, "created": stamp_c, "updated": stamp_u})
+                    used.add(cur.lastrowid)
+                    if their is not None:
+                        ids[table][their] = cur.lastrowid
+                        if table == "meetings":
+                            newer[cur.lastrowid] = True
+                    added += 1
+            inks = data.get("inks") if isinstance(data.get("inks"), dict) else {}
+            for their_id, ink in inks.items():
+                mid = ids["meetings"].get(int(their_id)) if str(their_id).isdigit() else None
+                if not mid or not isinstance(ink, str) or not ink:
+                    continue
+                here = self.db.execute("SELECT data FROM inks WHERE meeting_id = ?", [mid]).fetchone()
+                if here is None or (newer.get(mid) and here["data"] != ink):
+                    self.db.execute("INSERT OR REPLACE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)", [mid, ink, now()])
+                    if here is not None:
+                        updated += 1
+        return {"added": added, "updated": updated}
 
     # ------------------------------------------------------------ 백업
 

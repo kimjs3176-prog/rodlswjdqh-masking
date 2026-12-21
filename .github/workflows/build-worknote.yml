@@ -6,9 +6,9 @@ name: 업무수첩 exe 빌드
 on:
   push:
     branches: [main]
-    paths: ["worknote/**", "worknote_app.py", "pdf_masker/**", "tools/build_notices.py", "tests/test_worknote.py", "tests/test_shrink.py", ".github/workflows/build-worknote.yml"]
+    paths: ["worknote/**", "worknote_app.py", "pdf_masker/**", "tools/build_notices.py", "tools/build_mobile.py", "tests/test_worknote.py", "tests/test_shrink.py", ".github/workflows/build-worknote.yml"]
   pull_request:
-    paths: ["worknote/**", "worknote_app.py", "pdf_masker/**", "tools/build_notices.py", "tests/test_worknote.py", "tests/test_shrink.py", ".github/workflows/build-worknote.yml"]
+    paths: ["worknote/**", "worknote_app.py", "pdf_masker/**", "tools/build_notices.py", "tools/build_mobile.py", "tests/test_worknote.py", "tests/test_shrink.py", ".github/workflows/build-worknote.yml"]
   workflow_dispatch:
 
 permissions:

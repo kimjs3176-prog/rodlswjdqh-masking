@@ -3,6 +3,7 @@
 'use strict';
 
 const TOKEN = document.querySelector('meta[name=token]').content;
+const MOBILE = typeof window.LOCAL_API === 'function';      // 휴대폰·태블릿판: 자료를 이 기기 브라우저에 둔다 (local.js)
 const $ = (sel, root = document) => root.querySelector(sel);
 const main = $('#main');
 let S = null;                                   // 받아 온 자료 전체
@@ -23,7 +24,8 @@ const ICONS = {
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
-const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['files', '파일 찾기'], ['tools', '문서 도구']];
+const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['files', '파일 찾기'], ['tools', '문서 도구']]
+  .filter(([key]) => !MOBILE || !['files', 'tools'].includes(key));      // 파일 찾기·문서 도구는 PC 에서만
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'lilac'];
 const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', lilac: '보라' };
 const TEMPLATES = [
@@ -121,6 +123,7 @@ const growing = (el) => { el.addEventListener('input', () => autosize(el)); requ
 // ====================================================================== 서버와 주고받기
 
 async function api(name, body, raw) {
+  if (MOBILE) return window.LOCAL_API(name, body, raw);
   let response;
   const payload = raw || JSON.stringify(body || {});
   try {
@@ -155,7 +158,7 @@ function edit(table, rec, values) {              // 화면의 자료를 바로 �
   const job = pending.get(key) || { table, rec, values: {} };
   Object.assign(job.values, values);
   clearTimeout(job.timer);
-  job.timer = setTimeout(() => flush(key), 450);
+  job.timer = setTimeout(() => flush(key), MOBILE ? 120 : 450);   // 휴대폰은 기기 안에 바로 쓰므로 거의 곧바로 저장한다 (앱을 내리면 곧 멈출 수 있다)
   pending.set(key, job);
   if (savedLabel) savedLabel.textContent = '저장 중…';
   drawNav();
@@ -211,6 +214,17 @@ async function remove(table, rec, label) {       // 바로 지우고, 되돌릴 
 }
 async function download(name) {                  // 고치던 것을 먼저 저장한 뒤 내려받는다
   await flushAll();
+  if (MOBILE) {
+    const { filename, blob } = window.LOCAL_DOWNLOAD(name);
+    const file = new File([blob], filename, { type: blob.type });
+    if (name === 'move.json' && navigator.canShare?.({ files: [file] })) {       // 휴대폰: 메신저·메일·드라이브로 바로 보내기
+      try { await navigator.share({ files: [file], title: filename }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = h('a', { href: URL.createObjectURL(blob), download: filename });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    return;
+  }
   const a = h('a', { href: `/download/${name}?t=${TOKEN}` });       // 서버가 붙인 이름(연락처_날짜.csv 등)으로 저장된다
   document.body.append(a); a.click(); a.remove();
 }
@@ -281,14 +295,15 @@ function split({ title, addLabel, onAdd, view, placeholder, chips, items, curren
   const filter = h('input', { class: 'input filter', type: 'search', placeholder, value: view.q, oninput: (e) => { view.q = e.target.value; draw(); },
     onkeydown: (e) => { if (e.key === 'Escape' && view.q) { e.stopPropagation(); view.q = ''; filter.value = ''; draw(); } } });
   // 번호 없이 들어왔으면(#/notes) 지금 보이는 것의 번호를 주소에 적어 둔다. 고정·즐겨찾기로 순서가 바뀌어도 보던 것이 그대로 남는다
+  const chosen = route().id != null;              // 좁은 화면(휴대폰)에서는 고른 것이 있을 때만 편집 화면을 보인다
   if (current && route().id !== current.id) history.replaceState(null, '', `#/${route().page}/${current.id}`);
   const hidden = !current && (view.q || view.tag);
   draw();
-  main.replaceChildren(h('div', { class: 'split' },
+  main.replaceChildren(h('div', { class: `split ${chosen && current ? 'chosen' : ''}` },
     h('section', { class: 'pane' },
       h('div', { class: 'pane-head' }, h('h1', null, h('span', { class: 'hl' }, title)), h('button', { class: 'btn primary', type: 'button', onclick: onAdd }, addLabel)),
       filter, chipBox, list),
-    h('section', { class: 'detail' }, current ? detail(current, draw)
+    h('section', { class: 'detail' }, current ? h('a', { class: 'back-link', href: `#/${route().page}` }, `← ${title} 목록`) : null, current ? detail(current, draw)
       : hidden ? h('div', { class: 'empty' }, h('strong', null, '찾는 것이 없습니다'), h('button', { class: 'btn', type: 'button', style: 'margin-top:10px', onclick: () => { view.q = ''; view.tag = ''; render(); } }, '찾을 말 지우기'))
         : h('div', { class: 'empty' }, h('strong', null, empty), '왼쪽 위 버튼으로 새로 만드세요.'))));
   $('.item[aria-current]')?.scrollIntoView({ block: 'nearest' });
@@ -312,7 +327,7 @@ function homePage() {
   const before = $('.capture textarea');         // 다시 그리기 전에 적던 글과 자리
   const keep = before && !before.disabled ? { text: before.value, focus: document.activeElement === before, at: before.selectionStart } : null;
   const wasOpen = !!$('details.done-tasks')?.open;
-  const input = h('textarea', { rows: 2, placeholder: '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모', value: keep ? keep.text : '' });
+  const input = h('textarea', { rows: 2, placeholder: MOBILE ? '떠오른 것을 적고 저장을 누르세요' : '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모', value: keep ? keep.text : '' });
   const save = async () => {
     const text = input.value.trim();
     if (!text || input.disabled) return;
@@ -350,7 +365,10 @@ function homePage() {
         h('section', { class: 'block', style: 'margin-top:0' }, h('h2', null, pinned.length ? '고정한 메모' : '최근 메모'),
           notes.length ? h('div', { class: 'cards' }, notes.map((n) => h('a', { class: 'card', href: `#/notes/${n.id}` }, h('div', { class: 't' }, noteTitle(n)), h('div', { class: 'd' }, n.title.trim() ? n.body : n.body.split('\n').slice(1).join('\n')))))
             : h('p', { class: 'sub' }, '아직 메모가 없습니다. 위 칸에 적어 보세요.')),
-        favoritesBlock(), recentMeetingsBlock()))));
+        favoritesBlock(), recentMeetingsBlock())),
+    MOBILE ? h('p', { class: 'device-note' }, `v${S.version} · 자료는 이 기기에만 저장됩니다. `,
+      h('button', { class: 'linkish', type: 'button', onclick: openTransfer }, 'PC와 주고받기'), ' · ',
+      h('button', { class: 'linkish', type: 'button', onclick: toggleTheme }, '밝게·어둡게')) : null));
   if (wasOpen && $('details.done-tasks')) $('details.done-tasks').open = true;
   if (keep?.focus) { input.focus(); input.setSelectionRange(keep.at, keep.at); }
 }
@@ -636,6 +654,9 @@ function openMenu(anchor, entries) {
   } },
     entries.map((e) => h('button', { type: 'button', role: 'menuitem', onclick: () => { closeLayer(); e.run(); } }, e.label, e.hint ? h('small', null, e.hint) : null)));
   $('#layer').append(menu);
+  const room = innerWidth - menu.offsetWidth - 8;              // 좁은 화면에서 오른쪽 끝을 넘지 않게
+  if (box.left > room) menu.style.left = `${Math.max(8, room)}px`;
+  if (box.bottom + 6 + menu.offsetHeight > innerHeight - 8 && box.top - 6 - menu.offsetHeight > 8) menu.style.top = `${box.top - 6 - menu.offsetHeight}px`;
   menu.firstChild.focus();
   const closer = menuCloser = () => { if (menu.isConnected) { closeLayer(); anchor.focus?.(); } };
   setTimeout(() => { if (menu.isConnected) document.addEventListener('click', closer, { once: true }); });
@@ -1412,9 +1433,12 @@ function openPalette() {
     { kind: '만들기', title: '새 쪽지', run: async () => { await create('stickies', { color: 'yellow' }); go('stickies'); } },
     { kind: '만들기', title: '새 회의록', run: async () => { const d = new Date(); go('meetings', (await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
-    { kind: '자료', title: '자료 백업 (파일로 내려받기)', run: () => { download('backup.db'); toast('백업 파일을 내려받습니다'); } },
-    { kind: '자료', title: '백업에서 되살리기', run: restoreBackup },
-    { kind: '설정', title: '새 버전 확인 (업데이트)', run: openUpdate },
+    ...(MOBILE ? [] : [
+      { kind: '자료', title: '자료 백업 (파일로 내려받기)', run: () => { download('backup.db'); toast('백업 파일을 내려받습니다'); } },
+      { kind: '자료', title: '백업에서 되살리기', run: restoreBackup },
+      { kind: '설정', title: '새 버전 확인 (업데이트)', run: openUpdate }]),
+    { kind: '자료', title: MOBILE ? 'PC 와 자료 주고받기' : '휴대폰과 자료 주고받기', run: openTransfer },
+    { kind: '설정', title: 'AI 정리 설정 (회의록)', run: () => (MOBILE ? toast('AI 정리는 PC 의 업무수첩에서 씁니다') : openAiSettings()) },
   ];
   const find = (q) => {
     if (!q.trim()) return commands;
@@ -1425,7 +1449,7 @@ function openPalette() {
     for (const a of S.actions) if (matches(`${a.task} ${a.owner}`, q)) out.push({ kind: '할 일', title: a.task, desc: [a.owner, a.done ? '완료' : ''].filter(Boolean).join(' · '), run: () => (a.meeting_id ? go('meetings', a.meeting_id) : go('home')) });
     for (const s of S.stickies) if (matches(s.body, q)) out.push({ kind: '쪽지', title: firstLine(s.body, '빈 쪽지'), run: () => go('stickies') });
     out.sort((x, y) => matches(y.title, q) - matches(x.title, q));      // 이름·제목에 맞는 것을 먼저 (나머지 순서는 그대로)
-    out.push({ kind: '파일', title: `‘${q.trim()}’ 파일 찾기`, desc: '내 PC 에서', run: () => { Object.assign(V.files, { text: q.trim(), hits: [], deep: [], limit: 200 }); go('files'); } });
+    if (!MOBILE) out.push({ kind: '파일', title: `‘${q.trim()}’ 파일 찾기`, desc: '내 PC 에서', run: () => { Object.assign(V.files, { text: q.trim(), hits: [], deep: [], limit: 200 }); go('files'); } });
     return out.slice(0, 40);
   };
   let found = [], at = 0;
@@ -1495,20 +1519,51 @@ async function restoreBackup() {                 // 자동으로 남긴 백업�
   box.querySelector('button').focus();
 }
 
+function openTransfer() {                        // 휴대폰판 ↔ PC: 옮기기 파일(.json)로 자료를 주고받아 합친다
+  const other = MOBILE ? 'PC' : '휴대폰·태블릿';
+  const picker = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    try {
+      await flushAll();
+      const { result } = await api('merge', null, await file.arrayBuffer());
+      sessionStorage.setItem('notice', result.added || result.updated ? `${file.name} 을 합쳤습니다. 새 항목 ${result.added}개, 고친 항목 ${result.updated}개` : `${file.name} 에 새로운 것이 없었습니다`);
+      location.reload();
+    } catch (e) { toast(e.message); }
+  } });
+  const box = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${other}와 자료 주고받기` },
+    h('h2', null, `${other}와 자료 주고받기`),
+    h('p', { class: 'sub', style: 'margin:0' }, `메모·연락처·회의록(손글씨 포함)·할 일·쪽지를 옮기기 파일(.json) 하나로 주고받습니다. 받은 쪽에서 ‘합치기’를 하면 새 항목은 더하고, 같은 항목은 더 늦게 고친 쪽을 남깁니다. 지운 것은 옮겨지지 않습니다.`),
+    h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '보내기'), h('p', { class: 'sub' }, MOBILE ? '파일을 만들어 메일·메신저·USB 로 PC 에 보냅니다.' : '파일을 내려받아 휴대폰으로 보냅니다.')),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => download('move.json') }, '옮기기 파일 만들기')),
+    h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '받기'), h('p', { class: 'sub' }, `${other}에서 만든 옮기기 파일을 지금 자료에 합칩니다.${MOBILE ? '' : ' 합치기 전 자료는 오늘 날짜 자동 백업으로 남깁니다.'}`)),
+      h('button', { class: 'btn', type: 'button', onclick: () => picker.click() }, '받은 파일 합치기…')),
+    h('p', { class: 'fine', style: 'margin:0' }, '옮기기 파일에는 회의 내용과 연락처가 그대로 들어 있습니다. 보낸 뒤에는 메신저·메일에서 지워 주세요. 설정과 AI 키는 들어가지 않습니다.'),
+    h('div', { class: 'dialog-foot' }, picker, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기')));
+  openScrim(box);
+  box.querySelector('.btn.primary').focus();
+}
+
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
   else if (e.key === 'Escape') { if (!closeScrim() && !closeInkPad() && !closePreview()) closeLayer(); }
 });
 $('#palette-open').addEventListener('click', openPalette);
 $('#theme').addEventListener('click', toggleTheme);
-$('#backup').addEventListener('click', () => { download('backup.db'); toast('백업 파일을 내려받습니다'); });
-$('#restore').addEventListener('click', restoreBackup);
-$('#about').addEventListener('click', openUpdate);
+$('#backup')?.addEventListener('click', () => { download('backup.db'); toast('백업 파일을 내려받습니다'); });
+$('#restore')?.addEventListener('click', restoreBackup);
+$('#about').addEventListener('click', () => (MOBILE ? openTransfer() : openUpdate()));
 window.addEventListener('beforeunload', (e) => { if (docRunning()) e.preventDefault(); });     // 문서 도구가 처리 중일 때 닫으면 묻는다
 window.addEventListener('dragover', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });    // 창 아무 데나 놓아도 파일이 브라우저로 열리지 않게
 window.addEventListener('drop', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });
-window.addEventListener('pagehide', () => { flushAll(); navigator.sendBeacon(`/api/bye?t=${TOKEN}`, '{}'); });
-setInterval(() => api('ping').catch(() => {}), 20000);
+$('#transfer').addEventListener('click', openTransfer);
+if (MOBILE) {
+  window.addEventListener('pagehide', () => { flushAll(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); });     // 휴대폰은 앱을 내릴 때 저장한다
+} else {
+  window.addEventListener('pagehide', () => { flushAll(); navigator.sendBeacon(`/api/bye?t=${TOKEN}`, '{}'); });
+  setInterval(() => api('ping').catch(() => {}), 20000);
+}
 
 (async function boot() {
   try {
@@ -1517,12 +1572,12 @@ setInterval(() => api('ping').catch(() => {}), 20000);
     main.replaceChildren(h('div', { class: 'empty' }, h('strong', null, '자료를 불러오지 못했습니다'), '업무수첩을 다시 실행해 주세요.'));
     return;
   }
-  if (S.backup_dir) $('#backup').title = `날마다 한 번 자동으로도 백업합니다 (최근 7일)\n${S.backup_dir}`;
-  drawAbout();
+  if (S.backup_dir && $('#backup')) $('#backup').title = `날마다 한 번 자동으로도 백업합니다 (최근 7일)\n${S.backup_dir}`;
+  if (MOBILE) $('#about').textContent = `v${S.version} · 이 기기에만 저장`; else drawAbout();
   applyTheme();
   render();
   const notice = sessionStorage.getItem('notice');
   if (notice) { sessionStorage.removeItem('notice'); toast(notice); }
   if (S.notice) toast(S.notice, '알겠습니다', () => {}, 60000);
-  if (autoUpdate()) setTimeout(() => checkUpdate(true), 4000);       // 켤 때 새 버전 확인 (조용히, 실패해도 알리지 않는다)
+  if (!MOBILE && autoUpdate()) setTimeout(() => checkUpdate(true), 4000);       // 켤 때 새 버전 확인 (조용히, 실패해도 알리지 않는다)
 })();

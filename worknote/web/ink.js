@@ -331,14 +331,15 @@ async function openOrganize(m) {
     const option = (title, text, label, run, primary) => h('div', { class: 'organize-option' },
       h('div', null, h('strong', null, title), h('p', { class: 'sub' }, text)),
       h('button', { class: `btn ${primary ? 'primary' : ''}`, type: 'button', onclick: run }, label));
-    const aiText = !ai?.sdk ? 'AI 정리 구성 요소가 없는 실행 환경입니다. WorkNote.exe 에서 쓸 수 있습니다.'
+    const aiText = ai?.mobile ? 'AI 정리는 PC 의 업무수첩에서 씁니다. ‘PC 와 자료 주고받기’로 이 회의록을 PC 에 보낸 뒤 정리하세요.'
+      : !ai?.sdk ? 'AI 정리 구성 요소가 없는 실행 환경입니다. WorkNote.exe 에서 쓸 수 있습니다.'
       : ai.has_key ? `${pages.length ? `손글씨 ${pages.length}쪽 그림과 ` : ''}적은 글(회의 이름·참석자·안건·내용·결정)을 Anthropic 의 Claude 로 보내 ${pages.length ? '글자로 옮기고 ' : ''}나눕니다. 이 회의 내용이 회사 밖으로 나가니, 기관의 보안 규정을 확인하고 쓰세요.`
         : 'Anthropic API 키를 넣으면 손글씨를 글자로 옮겨 정리할 수 있습니다. 넣기 전에는 아무것도 보내지 않습니다.';
     show(h('h2', null, '회의록 정리'),
       h('p', { class: 'sub', style: 'margin:0' }, '적은 글을 안건·결정 사항·할 일로 나눕니다. 결과를 보고 고른 것만 회의록에 넣습니다.'),
       option('규칙으로 정리', `회의 내용에 적은 ‘결정:’ ‘→’ ‘할 일:’ ‘□’ ‘@이름’ ‘12/24까지’ 같은 표시를 읽습니다. 인터넷을 쓰지 않습니다.${pages.length ? ' 손글씨는 글자로 바꾸지 않습니다.' : ''}`, '규칙으로 정리', rules, !pages.length),
       option(`AI로 정리${pages.length ? ` (손글씨 ${pages.length}쪽 포함)` : ''}`, aiText,
-        ai?.has_key ? '보내고 정리' : 'AI 정리 설정…', ai?.has_key ? runAi : () => openAiSettings(choose), pages.length && ai?.has_key),
+        ai?.has_key ? '보내고 정리' : ai?.mobile ? 'PC 와 주고받기' : 'AI 정리 설정…', ai?.has_key ? runAi : ai?.mobile ? () => { closeScrim(); openTransfer(); } : () => openAiSettings(choose), pages.length && ai?.has_key),
       foot(ai?.has_key ? h('button', { class: 'btn ghost', type: 'button', onclick: () => openAiSettings(choose) }, 'AI 정리 설정') : null, h('span', { class: 'grow' }), cancel()));
     box.querySelector('.organize-option .btn')?.focus();
   }

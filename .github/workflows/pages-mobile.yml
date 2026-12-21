@@ -1,0 +1,45 @@
+name: 업무수첩 휴대폰판 올리기
+
+# main 의 업무수첩 화면이 바뀌면 휴대폰·태블릿판(설치형 웹 앱)을 만들어 GitHub Pages 에 올린다.
+# 처음 한 번은 저장소 Settings → Pages → Source 를 'GitHub Actions' 로 바꿔야 올라간다.
+# 휴대폰판은 화면 파일만 올라가고, 사용자의 자료는 각자 기기 안(브라우저 저장소)에만 있다.
+on:
+  push:
+    branches: [main]
+    paths: ["worknote/web/**", "worknote/__init__.py", "tools/build_mobile.py", ".github/workflows/pages-mobile.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-mobile
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: 휴대폰판 만들기
+        run: |
+          pip install pillow==13.0.0
+          python tools/build_mobile.py site
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

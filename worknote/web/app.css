@@ -419,3 +419,35 @@ body.inking { overflow: hidden; }
 .dialog-foot .grow { flex: 1; }
 .organize .warn { margin: 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--danger) 9%, var(--surface)); color: var(--ink); font-size: 13.5px; }
 .organize .warn ul { margin: 4px 0 0; padding-left: 18px; }
+
+/* ---------------------------------------------------------------- 휴대폰 (좁은 화면)
+   왼쪽 막대는 아래 탭으로 내리고, 목록과 편집 화면은 한 번에 하나만 보인다. */
+.back-link { display: none; }
+@media (max-width: 640px) {
+  html, body { height: 100%; }
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .rail { order: 2; flex-direction: row; align-items: stretch; gap: 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+    border-right: 0; border-top: 1px solid var(--line); background: var(--surface); }
+  .search-open { order: 2; margin: 0; padding: 6px 4px; width: 56px; flex: none; border: 0; background: none; justify-content: center;
+    flex-direction: column; gap: 2px; font-size: 11px; color: var(--sub); }
+  .search-open::before { font-size: 20px; line-height: 18px; }
+  .search-open span { display: block; }
+  #nav { display: flex; flex: 1; gap: 0; justify-content: space-around; }
+  #nav a { flex-direction: column; gap: 2px; padding: 6px 4px; font-size: 11px; flex: 1; min-width: 0; justify-content: center; }
+  #nav a .label { display: block; background: none !important; padding: 0; margin: 0; white-space: nowrap; }
+  #nav a[aria-current] svg { color: var(--pen); }
+  #nav a[aria-current] .label { color: var(--ink); font-weight: 700; }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .split .pane { padding: 18px 14px 0; }
+  .split.chosen .pane { display: none; }
+  .split:not(.chosen) .detail { display: none; }
+  .detail { padding: 14px 16px 28px; }
+  .back-link { display: inline-block; margin-bottom: 10px; color: var(--sub); font-size: 14px; padding: 6px 0; }
+  .page { padding: 18px 14px; }
+  h1 { font-size: 22px; }
+  #toasts { bottom: calc(72px + env(safe-area-inset-bottom)); width: calc(100% - 24px); }
+  .toast { justify-content: space-between; }
+  input, select, textarea { font-size: 16px; }    /* iPhone 이 글 칸을 누를 때 화면을 확대하지 않게 */
+}
+.device-note { margin: 36px 0 0; color: var(--faint); font-size: 13px; }
+.linkish { border: 0; background: none; padding: 4px 0; color: var(--pen); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
