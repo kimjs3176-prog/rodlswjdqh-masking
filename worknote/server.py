@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, filesearch
+from . import __version__, doctools, filesearch
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
@@ -62,6 +62,7 @@ class Api:
         self.lock = threading.Lock()
         self.job: dict | None = None
         self.index = filesearch.Index()
+        self.jobs = doctools.Jobs()
         self.last_seen = time.monotonic()
         self.bye_at: float | None = None       # 창이 닫히며 알려 온 시각
         self.notice = ""                        # 켤 때 생긴 일(자료 복구 등)을 화면에 한 번 알린다
@@ -271,6 +272,48 @@ class Api:
         if not stripped or parent == stripped or not os.path.splitdrive(stripped)[1]:      # 맨 위(/ 또는 C:\)
             parent = ""
         return {"path": os.path.normpath(path), "parent": parent, "dirs": dirs}
+
+    # ------------------------------------------------------------ 문서 도구 (용량 줄이기)
+
+    @staticmethod
+    def _exts(body) -> tuple[str, ...]:
+        exts = tuple(str(e).lower() for e in body.get("exts") or () if str(e).startswith("."))
+        return exts or (".hwpx",)
+
+    def do_doc_folder(self, body):
+        """폴더 고르기 창에 보여 줄 하위 폴더와 맞는 파일. recursive 면 하위 폴더의 파일까지 모두."""
+        path = str(body.get("path") or "")
+        if not os.path.isdir(path):
+            raise ApiError("폴더를 찾을 수 없습니다.")
+        files = doctools.list_folder(path, self._exts(body), recursive=bool(body.get("recursive")))
+        return {"files": files, "truncated": len(files) >= doctools.MAX_FILES}
+
+    def do_doc_files(self, body):
+        """경로 목록 중 있는 파일의 정보 (파일 찾기에서 넘겨받을 때)."""
+        out = []
+        for path in body.get("paths") or []:
+            if isinstance(path, str) and os.path.isfile(path) and path.lower().endswith(self._exts(body)):
+                out.append(doctools.file_info(path))
+        return {"files": out}
+
+    def do_doc_locate(self, body):
+        files = [f for f in body.get("files") or [] if isinstance(f, dict)][:500]
+        folders = [f for f in body.get("folders") or [] if isinstance(f, str) and os.path.isdir(f)] or filesearch.default_folders()
+        paths = doctools.locate(self.index, folders, files)
+        return {"files": [doctools.file_info(p) if p else None for p in paths]}
+
+    def do_doc_start(self, body):
+        try:
+            return self.jobs.start(str(body.get("tool") or ""), list(body.get("paths") or []), dict(body.get("options") or {}))
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+
+    def do_doc_poll(self, body):
+        return self.jobs.poll(str(body.get("job") or ""))
+
+    def do_doc_stop(self, _):
+        self.jobs.stop()
+        return {}
 
     # ------------------------------------------------------------ 창이 살아 있는지
 

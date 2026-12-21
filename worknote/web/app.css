@@ -267,3 +267,38 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   .print-sheet .meta th { width: 18%; }
   .todo-table td:nth-child(2), .todo-table td:nth-child(3), .todo-table td:nth-child(4) { white-space: nowrap; width: 1%; }
 }
+
+/* ---------------------------------------------------------------- 문서 도구 */
+.tool-title { font-size: 17px; margin: 4px 0 12px; }
+.dropzone { display: grid; gap: 6px; justify-items: center; text-align: center; padding: 26px 20px 20px; border: 2px dashed var(--line); border-radius: 14px;
+  background: var(--surface); color: var(--sub); transition: border-color .15s, background .15s; }
+.dropzone strong { color: var(--ink); font-size: 15.5px; }
+.dropzone .chips { margin-top: 8px; }
+.dropzone.over { border-color: var(--pen); background: var(--pen-soft); }
+.mb-box { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--sub); }
+.input.mb { width: 76px; padding: 4px 8px; }
+.tool-bar { display: flex; gap: 8px; align-items: center; margin: 14px 0 6px; }
+.tool-bar .status { margin: 0; }
+.file.doc { align-items: start; }
+.file.doc .acts { padding-top: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.file.bad .doc-status { color: var(--danger); }
+.doc-status { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--sub); margin-top: 3px; }
+.doc-status progress { width: 120px; height: 6px; accent-color: var(--pen); }
+.saved-pct { color: var(--pen); font-weight: 650; }
+.doc-details { grid-column: 2 / -1; margin-top: 2px; padding: 10px 12px; background: var(--sunk); border-radius: 10px; font-size: 13px; }
+.doc-details p { margin: 0 0 6px; }
+.doc-details table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.doc-details th { text-align: left; font-weight: 600; color: var(--sub); padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.doc-details td { padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.doc-details tr.kept td { color: var(--sub); }
+.dialog.wide { width: min(620px, 92vw); }
+.dirs .dir::before { content: '▸ '; color: var(--faint); }
+.dirs .pick { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-radius: 7px; cursor: pointer; }
+.dirs .pick:hover { background: var(--sunk); }
+.dirs .pick small { color: var(--faint); font-variant-numeric: tabular-nums; }
+.tool-bar .grow, .dirs .pick .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mode-hint { font-size: 12.5px; color: var(--faint); margin-left: 4px; }
+.check-line { display: inline-flex; gap: 7px; align-items: center; font-size: 13.5px; color: var(--sub); cursor: pointer; }
+.doc-details td { white-space: nowrap; }
+.doc-details td:last-child { white-space: normal; }
+.doc-details { overflow-x: auto; }

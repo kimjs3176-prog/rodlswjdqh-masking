@@ -1,6 +1,7 @@
 """업무수첩(worknote)의 저장·찾기 시험. 창은 띄우지 않는다."""
 
 import os
+import shutil
 import threading
 import time
 import zipfile
@@ -926,3 +927,80 @@ def test_next_meeting_and_vcf_over_http(web):
     store.add("contacts", name="홍길동")
     status, data, headers = get(f"{web.base}/download/contacts.vcf?t={web.api.token}")
     assert status == 200 and b"FN:\xed\x99\x8d\xea\xb8\xb8\xeb\x8f\x99" in data and ".vcf" in headers["Content-Disposition"]
+
+
+# ---------------------------------------------------------------- 1.4.0: 문서 도구 (한글 용량 줄이기)
+
+
+def _hwpx(path, big=True):
+    from test_shrink import make, photo, pic
+    return make(path, {"a": ("a.png", photo(1800, 1200) if big else photo(300, 200))}, pic("a", 3, 2))
+
+
+def _wait_job(web, job, timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        status, body = web("doc_poll", {"job": job})
+        if body["done"]:
+            return body
+        time.sleep(0.1)
+    raise AssertionError("작업이 끝나지 않음")
+
+
+def test_doc_folder_and_files(web, tmp_path):
+    root = tmp_path / "보낼 문서"
+    (root / "하위").mkdir(parents=True)
+    _hwpx(root / "보고서.hwpx")
+    _hwpx(root / "하위" / "첨부.hwpx")
+    (root / "메모.txt").write_text("x")
+    (root / "~$보고서.hwpx").write_bytes(b"lock")
+    status, body = web("doc_folder", {"path": str(root)})
+    assert status == 200 and [f["name"] for f in body["files"]] == ["보고서.hwpx"]
+    _, body = web("doc_folder", {"path": str(root), "recursive": True})
+    assert sorted(f["name"] for f in body["files"]) == ["보고서.hwpx", "첨부.hwpx"]
+    assert web("doc_folder", {"path": str(root / "없음")})[0] == 400
+    _, body = web("doc_files", {"paths": [str(root / "보고서.hwpx"), str(root / "메모.txt"), str(root / "없음.hwpx"), 3]})
+    assert [f["name"] for f in body["files"]] == ["보고서.hwpx"] and body["files"][0]["size"] > 0
+
+
+def test_doc_shrink_job(web, tmp_path):
+    a, b = _hwpx(tmp_path / "가.hwpx"), tmp_path / "나.hwpx"
+    b.write_bytes(b"not a zip")
+    status, body = web("doc_start", {"tool": "shrink", "paths": [str(a), str(b), str(a)], "options": {"preset": "small"}})
+    assert status == 200
+    result = _wait_job(web, body["job"])
+    first, second = result["items"]                             # 같은 경로는 한 번만
+    assert first["status"] == "완료" and first["result"]["output"].endswith("가_용량줄임.hwpx") and first["result"]["saved"] > 0
+    assert second["status"] == "오류" and "hwpx" in second["error"]
+    assert (tmp_path / "가_용량줄임.hwpx").exists()
+    assert web("doc_start", {"tool": "shrink", "paths": []})[0] == 400
+    assert web("doc_start", {"tool": "없는기능", "paths": [str(a)]})[0] == 400
+    assert web("doc_poll", {"job": "old"})[1]["stale"]
+
+
+def test_doc_job_stop_and_busy(web, tmp_path):
+    paths = [str(_hwpx(tmp_path / f"{i}.hwpx")) for i in range(6)]
+    _, body = web("doc_start", {"tool": "shrink", "paths": paths, "options": {"target_mb": 0.001}})
+    assert "진행 중" in web("doc_start", {"tool": "shrink", "paths": paths[:1]})[1]["error"]
+    web("doc_stop")
+    result = _wait_job(web, body["job"])
+    assert result["stopped"] and any(i["status"] == "취소됨" for i in result["items"])
+    assert not list(tmp_path.glob("*.partial"))
+
+
+def test_doc_locate_dropped_files(web, tmp_path):
+    root = tmp_path / "찾을 곳"
+    root.mkdir()
+    a = _hwpx(root / "보고서.hwpx")
+    copy = tmp_path / "다른곳"
+    copy.mkdir()
+    st = a.stat()
+    files = [{"name": "보고서.hwpx", "size": st.st_size, "mtime": st.st_mtime * 1000},
+             {"name": "보고서.hwpx", "size": st.st_size + 1},                   # 크기가 다르면 다른 파일
+             {"name": "없는.hwpx", "size": 1}]
+    status, body = web("doc_locate", {"folders": [str(root)], "files": files})
+    assert status == 200 and body["files"][0]["path"] == str(a) and body["files"][1:] == [None, None]
+    shutil.copy2(a, copy / "보고서.hwpx")                          # 이름·크기·고친 때가 같은 사본이 둘이면 고르지 않는다
+    web.api.index.ensure([str(root), str(copy)], refresh=True)
+    _, body = web("doc_locate", {"folders": [str(root), str(copy)], "files": files[:1]})
+    assert body["files"] == [None]
