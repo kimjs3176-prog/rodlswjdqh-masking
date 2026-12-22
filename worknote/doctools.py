@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""문서 도구: 여러 파일을 차례로 처리하는 일(용량 줄이기 등)을 뒤에서 돌리고, 화면이 진행 상황을 받아 간다.
+"""문서 도구: 여러 파일을 차례로 처리하는 일(용량 줄이기, 개인정보 가리기)을 뒤에서 돌리고, 화면이 진행 상황을 받아 간다.
 
 한 번에 하나의 일만 돈다. 화면은 start 로 일을 맡기고 poll 로 파일마다의 상태를 받아 가며,
 stop 으로 멈춘다. 멈추면 처리 중이던 파일은 원본을 그대로 두고 결과 파일을 만들지 않는다.
@@ -58,8 +58,112 @@ def _shrink(path: str, options: dict, progress: Callable[[int, str], None], canc
     return shrink.as_dict(result)
 
 
+# ---------------------------------------------------------------- 개인정보 가리기 (PDF-Masker 의 엔진을 그대로 쓴다)
+
+MASK_EXTS = (".pdf", ".xlsx", ".xlsm", ".hwpx", ".docx", ".docm", ".pptx", ".pptm")
+MAX_FINDINGS = 500          # 화면에 돌려줄 찾은 값 (건수는 모두 센다)
+
+
+def mask_options(options: dict):
+    """화면에서 고른 것을 마스킹 엔진의 설정으로. 모르는 종류는 버린다."""
+    from pdf_masker.masker import MaskOptions
+    from pdf_masker.patterns import KINDS
+
+    def words(key: str) -> list[str]:
+        value = options.get(key) or []
+        if isinstance(value, str):
+            value = value.splitlines()
+        return [w.strip() for w in value if isinstance(w, str) and w.strip()][:200]
+
+    kinds = options.get("kinds")
+    kinds = None if kinds is None else [k for k in kinds if k in KINDS]
+    return MaskOptions(kinds=kinds, keywords=words("keywords"), exceptions=words("exceptions"),
+                       partial=bool(options.get("partial")), clear_metadata=options.get("clear_metadata", True) is not False,
+                       ocr=options.get("ocr", True) is not False)
+
+
+def mask_output(src: str) -> Path:
+    """결과 파일 이름 (이름_마스킹.확장자). 이미 있으면 (2), (3) 을 붙여 덮어쓰지 않는다."""
+    from pdf_masker.masker import default_output_path
+
+    base = default_output_path(src)
+    dst, n = base, 2
+    while dst.exists() or os.path.normcase(str(dst)) == os.path.normcase(src):
+        dst = base.with_name(f"{base.stem}({n}){base.suffix}")
+        n += 1
+    return dst
+
+
+def _mask_dict(result, scanned: bool) -> dict:
+    from pdf_masker.patterns import kind_label
+
+    return {
+        "scanned": scanned,
+        "output": str(result.output) if result.output else "",
+        "pages": result.pages, "unit": result.unit, "total": len(result.findings),
+        "counts": [[kind_label(k), n] for k, n in result.counts.most_common()],
+        "findings": [{"where": f.where or (f"{f.page}쪽" if f.page else ""), "kind": kind_label(f.kind), "value": f.preview}
+                     for f in result.findings[:MAX_FINDINGS]],
+        "ocr_pages": list(result.ocr_pages), "image_only_pages": list(result.image_only_pages),
+        "ocr_error": result.ocr_error, "notes": list(result.notes), "remaining": result.remaining,
+    }
+
+
+def _masking(path: str, options: dict, progress: Callable[[int, str], None], cancel: threading.Event, scan: bool) -> dict:
+    from pdf_masker import settings
+    from pdf_masker.masker import mask_file, scan_file
+
+    from .filesearch import _pdf_lock
+
+    if not os.path.isfile(path):
+        raise ValueError("파일이 없습니다. 옮겨졌거나 지워졌는지 확인해 주세요.")
+    opts = mask_options(options)
+    progress(-1, "검사 중…" if scan else "가리는 중…")
+    try:
+        with _pdf_lock:                         # MuPDF 는 여러 스레드에서 한꺼번에 쓰면 안 된다 (파일 찾기도 쓴다)
+            if scan:
+                return _mask_dict(scan_file(path, opts), True)
+            result = mask_file(path, mask_output(path), opts)
+    except PermissionError as e:                # 암호 걸린 PDF, 다른 프로그램이 연 파일
+        if "암호" in str(e):
+            raise ValueError("암호가 걸린 PDF 입니다. PDF-Masker 에서 암호를 넣어 처리해 주세요.") from None
+        raise ValueError("파일을 열 수 없습니다. 다른 프로그램에서 열려 있으면 닫고 다시 해 주세요.") from None
+    except FileNotFoundError:
+        raise ValueError("파일이 없습니다. 옮겨졌거나 지워졌는지 확인해 주세요.") from None
+    settings.append_ledger(result)              # PDF-Masker 와 같은 처리 대장에 적는다
+    return _mask_dict(result, False)
+
+
+def _scan(path, options, progress, cancel):
+    return _masking(path, options, progress, cancel, scan=True)
+
+
+def _mask(path, options, progress, cancel):
+    return _masking(path, options, progress, cancel, scan=False)
+
+
+def mask_kinds() -> list[list]:
+    """화면에 보여 줄 가릴 항목 [코드, 이름, 기본으로 켤지]."""
+    from pdf_masker.patterns import DEFAULT_OFF, KINDS
+
+    return [[k, v, k not in DEFAULT_OFF] for k, v in KINDS.items()]
+
+
+def ledger_xlsx() -> tuple[int, bytes]:
+    import tempfile
+
+    from pdf_masker.settings import export_ledger
+
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "ledger.xlsx"
+        rows = export_ledger(target)
+        return rows, target.read_bytes()
+
+
 TOOLS: dict[str, tuple[tuple[str, ...], Callable]] = {
     "shrink": ((".hwpx",), _shrink),
+    "scan": (MASK_EXTS, _scan),
+    "mask": (MASK_EXTS, _mask),
 }
 
 

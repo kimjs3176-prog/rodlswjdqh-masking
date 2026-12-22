@@ -5,6 +5,7 @@ import shutil
 import threading
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -1004,3 +1005,594 @@ def test_doc_locate_dropped_files(web, tmp_path):
     web.api.index.ensure([str(root), str(copy)], refresh=True)
     _, body = web("doc_locate", {"folders": [str(root), str(copy)], "files": files[:1]})
     assert body["files"] == [None]
+
+
+# ---------------------------------------------------------------- 문서 도구: 개인정보 가리기
+
+@pytest.fixture
+def masker_home(tmp_path, monkeypatch):
+    """처리 대장이 사용자의 진짜 대장(APPDATA/PDF-Masker)에 적히지 않게 한다."""
+    pytest.importorskip("pymupdf")
+    home = tmp_path / "pm-home"
+    monkeypatch.setenv("PDF_MASKER_HOME", str(home))
+    return home
+
+
+def _pii_pdf(path, text="Tel 010-1234-5678  mail hong@example.com"):
+    import pymupdf
+
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), text)
+        pdf.save(str(path))
+    return path
+
+
+def _pdf_text(path):
+    import pymupdf
+
+    with pymupdf.open(path) as pdf:
+        return pdf[0].get_text()
+
+
+def test_mask_kinds(web, masker_home):
+    status, body = web("mask_kinds")
+    assert status == 200 and body["available"] and ".pdf" in body["exts"] and ".hwpx" in body["exts"]
+    defaults = {code: on for code, _, on in body["kinds"]}
+    assert defaults["rrn"] and defaults["mobile"] and not defaults["biz"] and not defaults["corp"]
+
+
+def test_mask_scan_does_not_write_files(web, tmp_path, masker_home):
+    src = _pii_pdf(tmp_path / "민원.pdf")
+    _, body = web("doc_start", {"tool": "scan", "paths": [str(src)], "options": {}})
+    item = _wait_job(web, body["job"])["items"][0]
+    r = item["result"]
+    assert item["status"] == "완료" and r["scanned"] and r["total"] == 2 and r["output"] == ""
+    assert dict(r["counts"]) == {"휴대전화번호": 1, "이메일 주소": 1}
+    assert all("5678" not in f["value"] and "hong@" not in f["value"] for f in r["findings"])   # 화면에는 일부만
+    assert not list(tmp_path.glob("*_마스킹*"))
+    assert not (masker_home / "ledger.jsonl").exists()                # 검사는 대장에 적지 않는다
+
+
+def test_mask_job_writes_result_and_ledger(web, tmp_path, masker_home):
+    src = _pii_pdf(tmp_path / "민원.pdf")
+    options = {"kinds": ["mobile", "없는종류"], "exceptions": [], "keywords": "", "partial": False}
+    _, body = web("doc_start", {"tool": "mask", "paths": [str(src)], "options": options})
+    r = _wait_job(web, body["job"])["items"][0]["result"]
+    out = tmp_path / "민원_마스킹.pdf"
+    assert r["output"] == str(out) and r["total"] == 1 and r["remaining"] == 0
+    text = _pdf_text(out)
+    assert "010-1234-5678" not in text and "hong@example.com" in text      # 고른 항목만 가린다
+    assert "010-1234-5678" in _pdf_text(src)                                # 원본은 그대로
+    ledger = (masker_home / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(ledger) == 1 and json.loads(ledger[0])["결과 파일"] == str(out)
+
+    # 다시 가리면 앞 결과를 덮어쓰지 않는다
+    _, body = web("doc_start", {"tool": "mask", "paths": [str(src)], "options": options})
+    assert _wait_job(web, body["job"])["items"][0]["result"]["output"] == str(tmp_path / "민원_마스킹(2).pdf")
+
+    status, data, headers = get(f"{web.base}/download/ledger.xlsx?t={web.api.token}")
+    assert status == 200 and data[:2] == b"PK" and "%EC%B2%98%EB%A6%AC%EB%8C%80%EC%9E%A5" in headers["Content-Disposition"]
+    assert get(f"{web.base}/download/ledger.xlsx")[0] == 403
+
+
+def test_mask_keywords_and_exceptions(web, tmp_path, masker_home):
+    src = _pii_pdf(tmp_path / "a.pdf", "Office 02-2100-1234  Mobile 010-1234-5678  Project Alpha")
+    options = {"kinds": ["phone", "mobile"], "keywords": ["Alpha"], "exceptions": ["02-2100-1234"]}
+    _, body = web("doc_start", {"tool": "mask", "paths": [str(src)], "options": options})
+    text = _pdf_text(_wait_job(web, body["job"])["items"][0]["result"]["output"])
+    assert "02-2100-1234" in text and "010-1234-5678" not in text and "Alpha" not in text
+
+
+def test_mask_errors_are_friendly(web, tmp_path, masker_home):
+    import pymupdf
+
+    locked = tmp_path / "암호.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "010-1234-5678")
+        pdf.save(str(locked), encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pw", owner_pw="pw")
+    old = tmp_path / "옛 문서.hwp"
+    old.write_bytes(b"x")
+    _, body = web("doc_start", {"tool": "mask", "paths": [str(locked), str(old), str(tmp_path / "없는.pdf")], "options": {}})
+    first, second, third = _wait_job(web, body["job"])["items"]
+    assert first["status"] == "오류" and "암호" in first["error"]
+    assert second["status"] == "오류" and "다룰 수 없는" in second["error"]
+    assert third["status"] == "오류" and "파일이 없습니다" in third["error"]
+    assert not list(tmp_path.glob("*_마스킹*"))
+
+
+def test_doc_files_for_masking(web, tmp_path):
+    for name in ("a.pdf", "b.xlsx", "c.hwpx", "d.txt"):
+        (tmp_path / name).write_bytes(b"x")
+    paths = [str(tmp_path / n) for n in ("a.pdf", "b.xlsx", "c.hwpx", "d.txt")]
+    _, body = web("doc_files", {"paths": paths, "exts": [".pdf", ".xlsx", ".hwpx"]})
+    assert [f["name"] for f in body["files"]] == ["a.pdf", "b.xlsx", "c.hwpx"]
+    _, body = web("doc_folder", {"path": str(tmp_path), "exts": [".pdf", ".xlsx"]})
+    assert [f["name"] for f in body["files"]] == ["a.pdf", "b.xlsx"]
+
+
+# ---------------------------------------------------------------- 파일 찾기 미리보기
+
+from worknote import preview as _preview
+
+
+def _zip(path, parts: dict):
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+    return str(path)
+
+
+def _png(w=40, h=30):
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (w, h), (200, 30, 30)).save(out, "PNG")
+    return out.getvalue()
+
+
+def test_preview_hwpx_text_in_order_and_thumb(tmp_path):
+    p = _zip(tmp_path / "a.hwpx", {
+        "Contents/section1.xml": "<hs:sec><hp:p><hp:t>둘째 구역</hp:t></hp:p></hs:sec>",
+        "Contents/section0.xml": "<hs:sec><hp:p><hp:t>첫째 구역</hp:t></hp:p><hp:p><hp:t>다음 &amp; 줄</hp:t></hp:p></hs:sec>",
+        "Contents/header.xml": "<hh:head>꾸밈새 정의</hh:head>",
+        "Preview/PrvImage.png": _png(),
+    })
+    r = _preview.info(p)
+    assert r["kind"] == "doc" and r["thumb"] and "꾸밈새" not in r["text"]
+    assert r["text"].index("첫째 구역") < r["text"].index("다음 & 줄") < r["text"].index("둘째 구역")
+    mime, data = _preview.image(p)
+    assert mime == "image/png" and data.startswith(b"\x89PNG")
+
+
+def test_preview_docx_and_pptx(tmp_path):
+    d = _zip(tmp_path / "a.docx", {"word/document.xml": "<w:document><w:p><w:r><w:t>공문 본문</w:t></w:r></w:p></w:document>",
+                                    "word/styles.xml": "<w:styles>스타일</w:styles>"})
+    r = _preview.info(d)
+    assert r["kind"] == "doc" and r["text"] == "공문 본문" and not r["thumb"]
+    with pytest.raises(_preview.PreviewError):
+        _preview.image(d)                       # 저장된 미리보기 그림이 없다
+    s = _zip(tmp_path / "a.pptx", {"ppt/slides/slide2.xml": "<p:sld><a:t>둘째 장</a:t></p:sld>",
+                                    "ppt/slides/slide1.xml": "<p:sld><a:t>첫 장</a:t></p:sld>"})
+    text = _preview.info(s)["text"]
+    assert text.index("슬라이드 1") < text.index("첫 장") < text.index("슬라이드 2") < text.index("둘째 장")
+
+
+def test_preview_excel_sheets(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "명단"
+    ws.append(["이름", "부서"])
+    ws.append(["홍길동", None])
+    for i in range(_preview.MAX_ROWS + 5):
+        wb.create_sheet("긴 시트") if i == 0 else None
+        wb["긴 시트"].append([i])
+    wb.save(tmp_path / "a.xlsx")
+    sheets = _preview.info(str(tmp_path / "a.xlsx"))["sheets"]
+    assert sheets[0] == {"name": "명단", "rows": [["이름", "부서"], ["홍길동"]], "more": False}
+    assert sheets[1]["more"] and len(sheets[1]["rows"]) == _preview.MAX_ROWS
+
+
+def test_preview_text_image_and_others(tmp_path):
+    t = tmp_path / "메모.txt"
+    t.write_text("첫 줄\n\n\n\n둘째 줄", encoding="utf-8")
+    r = _preview.info(str(t))
+    assert r["kind"] == "text" and r["text"] == "첫 줄\n\n둘째 줄"
+    big = tmp_path / "big.txt"
+    big.write_text("가" * (_preview.MAX_TEXT + 10), encoding="utf-8")
+    r = _preview.info(str(big))
+    assert r["cut"] and len(r["text"]) == _preview.MAX_TEXT
+    png = tmp_path / "사진.png"
+    png.write_bytes(_png(2400, 1200))
+    assert _preview.info(str(png))["kind"] == "image"
+    mime, data = _preview.image(str(png), width=99999)
+    assert mime == "image/png" and data == png.read_bytes()         # 작은 그림은 그대로
+    bmp = tmp_path / "그림.bmp"
+    from PIL import Image
+    Image.new("RGB", (2400, 1200)).save(bmp)
+    mime, data = _preview.image(str(bmp), width=500)
+    import io
+    assert mime == "image/jpeg" and Image.open(io.BytesIO(data)).size[0] <= 500
+    other = tmp_path / "a.exe"
+    other.write_bytes(b"MZ")
+    assert _preview.info(str(other))["kind"] == "none" and _preview.info(str(other))["note"]
+    with pytest.raises(_preview.PreviewError):
+        _preview.info(str(tmp_path / "없음.txt"))
+
+
+def test_preview_pdf_pages(tmp_path):
+    pymupdf = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
+    for i in range(3):
+        doc.new_page().insert_text((72, 72), f"page {i}")
+    doc.save(tmp_path / "a.pdf")
+    doc.close()
+    p = str(tmp_path / "a.pdf")
+    r = _preview.info(p)
+    assert r["kind"] == "pdf" and r["pages"] == 3
+    mime, data = _preview.image(p, page=2, width=300)
+    from PIL import Image
+    import io
+    assert mime == "image/png" and Image.open(io.BytesIO(data)).size[0] == 300
+    with pytest.raises(_preview.PreviewError):
+        _preview.image(p, page=3)
+    (tmp_path / "broken.pdf").write_bytes(b"%PDF-1.4 broken")
+    assert _preview.info(str(tmp_path / "broken.pdf"))["note"]
+
+
+def test_api_preview_needs_token(web, tmp_path):
+    png = tmp_path / "a.png"
+    png.write_bytes(_png())
+    status, r = web("preview", {"path": str(png)})
+    assert status == 200 and r["kind"] == "image"
+    assert web("preview", {"path": str(tmp_path / "없음.png")})[0] == 400
+    from urllib.parse import quote
+    url = f"{web.base}/preview?path={quote(str(png))}&page=0&w=400"
+    assert get(url)[0] == 403 and get(url + "&t=wrong")[0] == 403
+    status, body, headers = get(url + f"&t={web.api.token}")
+    assert status == 200 and body == png.read_bytes() and headers["Content-Type"] == "image/png"
+    assert get(f"{web.base}/preview?t={web.api.token}&path={quote(str(tmp_path / 'x.png'))}")[0] == 404
+
+
+# ---------------------------------------------------------------- 업무수첩 업데이트
+
+from worknote import updates as _updates
+
+
+def _rel(tag, assets=("WorkNote.exe", "WorkNote-SHA256SUMS.txt"), **kw):
+    return {"tag_name": tag, "html_url": f"https://github.com/x/releases/tag/{tag}", "body": "고친 점",
+            "assets": [{"name": n, "browser_download_url": f"https://github.com/x/releases/download/{tag}/{n}"} for n in assets], **kw}
+
+
+def test_update_picks_newest_worknote_release():
+    releases = [_rel("v9.0.0"), _rel("worknote-v1.10.0"), _rel("worknote-v1.9.3"),
+                _rel("worknote-v2.0.0", draft=True), _rel("worknote-v3.0.0", prerelease=True), "bad", {}]
+    best = _updates.pick_latest([r for r in releases if isinstance(r, dict)])
+    assert best.version == "1.10.0" and best.can_self_update and best.notes == "고친 점"
+    assert _updates.pick_latest([_rel("worknote-v1.0.0", assets=("WorkNote.exe",))]).can_self_update is False
+    evil = _rel("worknote-v1.0.0")
+    evil["assets"][0]["browser_download_url"] = "https://evil.example/WorkNote.exe"
+    assert not _updates.pick_latest([evil]).can_self_update          # github.com 이 아닌 주소는 받지 않는다
+    assert _updates.pick_latest({"message": "rate limit"}) is None
+    assert _updates.is_newer("1.10.0", "1.9.9") and not _updates.is_newer("1.5.0", "1.5.0")
+    assert _updates.parse_version("worknote-v1.5.0") == (1, 5, 0)
+
+
+def test_update_check_states(monkeypatch):
+    monkeypatch.setattr(_updates, "latest_release", lambda: _updates.pick_latest([_rel("worknote-v99.0.0")]))
+    result, release = _updates.check()
+    assert result["state"] == "new" and release.version == "99.0.0" and result["self_update"] is False
+    monkeypatch.setattr(_updates, "latest_release", lambda: _updates.pick_latest([_rel("worknote-v0.1.0")]))
+    assert _updates.check() == ({"state": "latest", "current": _updates.__version__}, None)
+
+    def offline():
+        raise urllib.error.URLError("막힘")
+    monkeypatch.setattr(_updates, "latest_release", offline)
+    result, release = _updates.check()
+    assert result["state"] == "error" and "막힘" in result["error"] and release is None
+
+
+class _Resp:
+    def __init__(self, data):
+        import io
+        self.body, self.headers = io.BytesIO(data), {"Content-Length": str(len(data))}
+
+    def read(self, n=-1):
+        return self.body.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_update_download_checks_hash(monkeypatch, tmp_path):
+    import hashlib
+    exe = b"MZ new program" * 1000
+    good = hashlib.sha256(exe).hexdigest()
+    sums = {"text": f"{'0' * 64}  PDF-Masker.exe\n{good} *WorkNote.exe\n"}
+    monkeypatch.setattr(_updates, "_open", lambda url, timeout: _Resp(sums["text"].encode() if url.endswith(".txt") else exe))
+    release = _updates.pick_latest([_rel("worknote-v9.0.0")])
+    seen = []
+    path = _updates.download(release, tmp_path, progress=seen.append)
+    assert path.read_bytes() == exe and seen[-1] == 1.0
+    sums["text"] = f"{'a' * 64}  WorkNote.exe\n"
+    with pytest.raises(_updates.UpdateError, match="체크섬"):
+        _updates.download(release, tmp_path)
+    assert not (tmp_path / "WorkNote.new.exe").exists()
+    sums["text"] = "nothing here"
+    with pytest.raises(_updates.UpdateError):
+        _updates.download(release, tmp_path)
+
+
+def test_update_install_and_rollback(tmp_path, monkeypatch):
+    exe, new = tmp_path / "WorkNote.exe", tmp_path / "WorkNote.new.exe"
+    exe.write_bytes(b"old")
+    new.write_bytes(b"new")
+    _updates.install(new, exe)
+    assert exe.read_bytes() == b"new" and (tmp_path / "WorkNote.old.exe").read_bytes() == b"old" and not new.exists()
+    assert _updates.cleanup_old(exe) and not (tmp_path / "WorkNote.old.exe").exists() and not _updates.cleanup_old(exe)
+    new.write_bytes(b"newer")
+    real = os.replace
+
+    def flaky(a, b):
+        if str(a).endswith("new.exe"):
+            raise PermissionError("잠김")
+        return real(a, b)
+    monkeypatch.setattr(_updates.os, "replace", flaky)
+    with pytest.raises(_updates.UpdateError, match="되돌렸"):
+        _updates.install(new, exe)
+    assert exe.read_bytes() == b"new"                               # 원래 프로그램이 제자리에
+
+
+def test_api_update_flow(web, tmp_path, monkeypatch):
+    api = web.api
+    fake = _updates.pick_latest([_rel("worknote-v9.0.0")])
+    monkeypatch.setattr(api.updates, "check", lambda: ({"state": "new", "release": fake.as_dict()}, fake))
+    status, r = web("update_start")
+    assert status == 400 and "파이썬" in r["error"]                  # 파이썬으로 실행 중
+    exe = tmp_path / "WorkNote.exe"
+    exe.write_bytes(b"old")
+    monkeypatch.setattr(api.updates, "current_exe", lambda: exe)
+    assert "확인" in web("update_start")[1]["error"]                 # 아직 확인 전
+    assert web("update_check")[1]["state"] == "new"
+    api.web_opener = web.opened.append
+    web("update_page")
+    assert web.opened[-1] == fake.url
+
+    def fake_download(release, folder, progress=None, cancel=None):
+        progress(0.5)
+        (folder / "WorkNote.new.exe").write_bytes(b"new")
+        return folder / "WorkNote.new.exe"
+    monkeypatch.setattr(api.updates, "download", fake_download)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    status, r = web("update_start")
+    assert status == 200 and r["state"] in ("downloading", "restarting")
+    for _ in range(100):
+        if api.restart_to:
+            break
+        _threading.Event().wait(0.02)
+    assert api.restart_to == exe and exe.read_bytes() == b"new" and web("update_poll")[1]["state"] == "restarting"
+
+    def broken(*a, **k):
+        raise _updates.UpdateError("체크섬이 다릅니다")
+    api.restart_to = None
+    monkeypatch.setattr(api.updates, "download", broken)
+    web("update_start")
+    for _ in range(100):
+        if api.update["state"] == "error":
+            break
+        _threading.Event().wait(0.02)
+    assert api.update["error"] == "체크섬이 다릅니다" and api.restart_to is None
+
+
+# ---------------------------------------------------------------- 회의록 손글씨와 정리
+
+from datetime import date as _date
+
+from worknote import organize as _organize
+
+
+def test_organize_rules():
+    r = _organize.organize_text(
+        "안건 1: 내년 예산\n- 부서별 요구액 검토\n결정: 상반기 60% 집행\n→ 설명회 개최\n"
+        "할 일: 초안 작성 @김민수 12/24까지\n□ 장소 섭외 (이영희) ~2027-01-10\nTODO: 공유\n기타 의견", _date(2026, 12, 21))
+    assert r["agenda"] == ["내년 예산"] and r["decisions"] == ["상반기 60% 집행", "설명회 개최"]
+    assert r["actions"] == [{"task": "초안 작성", "owner": "김민수", "due": "2026-12-24"},
+                            {"task": "장소 섭외", "owner": "이영희", "due": "2027-01-10"},
+                            {"task": "공유", "owner": "", "due": ""}]
+    assert r["content"] == "- 부서별 요구액 검토\n기타 의견"
+    assert _organize.organize_text("할 일: 보고 1월 5일까지", _date(2026, 12, 21))["actions"][0]["due"] == "2027-01-05"     # 지난 달이면 내년
+    assert _organize.organize_text("할 일: 보고 13/45까지", _date(2026, 12, 21))["actions"][0]["due"] == ""                 # 없는 날짜
+    plain = _organize.organize_text("그냥 메모\n두 줄")
+    assert plain["content"] == "그냥 메모\n두 줄" and not plain["actions"] and not plain["decisions"]
+
+
+def test_ink_is_saved_apart_and_removed_with_meeting(store):
+    m = store.add("meetings", title="손글씨 회의")
+    data = json.dumps({"v": 1, "pages": [[{"c": "#000", "w": 3, "p": [1, 2, .5]}], []]})
+    store.set_ink(m, data)
+    assert store.ink(m) == data and store.ink_pages() == {m: 2}
+    assert "손글씨 메모 2쪽" in store.meeting_text(m)
+    store.purge_empty()
+    assert store.get("meetings", m) is not None                    # 손글씨만 있는 회의록은 빈 것이 아니다
+    store.delete("meetings", m)
+    assert store.ink(m) == "" and store.ink_pages() == {}
+
+
+def test_api_ink_and_organize(web, store):
+    m = web("add", {"table": "meetings", "values": {"title": "손글씨"}})[1]
+    page = [{"c": "#17202E", "w": 3.4, "p": [10, 20, .5, 30, 40, .6]}]
+    status, r = web("ink_set", {"id": m["id"], "data": json.dumps({"v": 1, "pages": [page, page]})})
+    assert status == 200 and r["pages"] == 2
+    assert web("boot")[1]["ink_pages"] == {str(m["id"]): 2}
+    assert json.loads(web("ink_get", {"id": m["id"]})[1]["data"])["pages"] == [page, page]
+    assert web("ink_set", {"id": m["id"], "data": json.dumps({"pages": [[], []]})})[1]["pages"] == 0      # 다 지우면 없앤다
+    assert store.ink(m["id"]) == ""
+    assert web("ink_set", {"id": m["id"], "data": "not json"})[0] == 400
+    assert web("ink_set", {"id": 999, "data": json.dumps({"pages": [page]})})[0] == 400
+    r = web("organize", {"text": "결정: 확정\n할 일: 보고 @홍길동"})[1]
+    assert r["decisions"] == ["확정"] and r["actions"][0]["owner"] == "홍길동"
+
+
+def test_ai_key_is_kept_out_of_the_data_file(web, store, tmp_path, monkeypatch):
+    monkeypatch.setenv("WORKNOTE_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert web("ai_status")[1]["has_key"] is False
+    assert web("ai_key", {"key": "has space"})[0] == 400
+    assert web("ai_key", {"key": "sk-ant-test-key"})[1]["has_key"] is True
+    assert "sk-ant-test-key" in (tmp_path / "home" / "ai.json").read_text("utf-8")
+    assert "sk-ant" not in json.dumps(web("boot")[1])
+    assert web("ai_key", {"key": ""})[1]["has_key"] is False and not (tmp_path / "home" / "ai.json").exists()
+    assert web("ai_organize", {"images": [], "fields": {}})[0] == 400                        # 보낼 것이 없음
+
+
+class _FakeMessages:
+    def __init__(self, reply, seen):
+        self.reply, self.seen = reply, seen
+
+    def create(self, **kw):
+        self.seen.append(kw)
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        import types
+        text, stop = self.reply
+        return types.SimpleNamespace(stop_reason=stop, content=[types.SimpleNamespace(type="text", text=text)])
+
+
+def _fake_client(monkeypatch, reply):
+    anthropic = pytest.importorskip("anthropic")
+    import types
+    seen = []
+
+    def make(api_key=None, **_):
+        seen.append({"api_key": api_key})
+        return types.SimpleNamespace(beta=types.SimpleNamespace(messages=_FakeMessages(reply, seen)))
+    monkeypatch.setattr(anthropic, "Anthropic", make)
+    return seen
+
+
+def test_ai_organize_sends_pages_and_cleans_reply(monkeypatch):
+    import base64
+    png = "data:image/png;base64," + base64.b64encode(_png(10, 10)).decode()
+    reply = json.dumps({"agenda": ["예산"], "content": "내용", "decisions": ["확정", " "],
+                        "actions": [{"task": "보고", "owner": "김", "due": "12/24"}, {"task": " ", "owner": "", "due": ""}], "unclear": []})
+    seen = _fake_client(monkeypatch, (reply, "end_turn"))
+    r = _organize.ai_organize([png, png], {"title": "주간 회의", "content": "적은 글"}, "sk-ant-x", _date(2026, 12, 21))
+    assert r == {"agenda": ["예산"], "content": "내용", "decisions": ["확정"],
+                 "actions": [{"task": "보고", "owner": "김", "due": ""}], "unclear": [], "source": "ai"}
+    call = seen[1]
+    assert seen[0]["api_key"] == "sk-ant-x" and call["model"] == "claude-opus-5-5" and call["fallbacks"] == "default"
+    parts = call["messages"][0]["content"]
+    assert [p["type"] for p in parts].count("image") == 2 and "적은 글" in parts[-1]["text"] and "2026-12-21" in parts[-1]["text"]
+    assert call["output_config"]["format"]["schema"]["required"] == ["agenda", "content", "decisions", "actions", "unclear"]
+
+
+def test_ai_organize_errors_are_friendly(monkeypatch):
+    anthropic = pytest.importorskip("anthropic")
+    _fake_client(monkeypatch, ("{}", "refusal"))
+    with pytest.raises(_organize.OrganizeError, match="규칙으로"):
+        _organize.ai_organize([], {"content": "글"}, "k")
+    _fake_client(monkeypatch, ("not json", "end_turn"))
+    with pytest.raises(_organize.OrganizeError, match="읽지 못했"):
+        _organize.ai_organize([], {"content": "글"}, "k")
+    import httpx2
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    _fake_client(monkeypatch, anthropic.APIConnectionError(request=request))
+    with pytest.raises(_organize.OrganizeError, match="인터넷"):
+        _organize.ai_organize([], {"content": "글"}, "k")
+    _fake_client(monkeypatch, anthropic.AuthenticationError("bad", response=httpx2.Response(401, request=request), body=None))
+    with pytest.raises(_organize.OrganizeError, match="키가 맞지"):
+        _organize.ai_organize([], {"content": "글"}, "k")
+    with pytest.raises(_organize.OrganizeError, match="그림"):
+        _organize.ai_organize(["data:image/png;base64,AAAA"], {}, "k")
+
+
+# ---------------------------------------------------------------- 휴대폰판과 주고받기 (옮기기 파일)
+
+def _move(tables, inks=None):
+    return {"app": "worknote", "v": 1, "exported": "2026-12-21 10:00:00", "tables": tables, "inks": inks or {}}
+
+
+def test_export_and_merge_round_trip(tmp_path):
+    a, b = Store(tmp_path / "a.db"), Store(tmp_path / "b.db")
+    try:
+        mid = a.add("meetings", title="현장 점검", content="결정: 3월")
+        a.add("actions", meeting_id=mid, task="점검표 정리", owner="박서연")
+        a.add("notes", title="", body="휴대폰 메모")
+        a.set_ink(mid, json.dumps({"v": 1, "pages": [[{"c": "#000", "w": 2, "p": [1, 2, .5]}]]}))
+        data = json.loads(json.dumps(a.export_data()))              # 파일로 갔다 오는 것과 같게
+        assert data["app"] == "worknote" and len(data["tables"]["meetings"]) == 1 and str(mid) in data["inks"]
+        assert b.merge_data(data) == {"added": 3, "updated": 0}
+        bm = b.all("meetings")[0]
+        assert b.all("actions")[0]["meeting_id"] == bm["id"] and b.ink_pages() == {bm["id"]: 1}
+        assert b.merge_data(data) == {"added": 0, "updated": 0}      # 같은 파일을 또 합쳐도 그대로
+        # 받은 쪽에서 고친 것이 더 새것이면 남는다, 보낸 쪽이 더 새것이면 바뀐다
+        b.db.execute("UPDATE meetings SET place = '2층', updated = '2999-01-01 00:00:00' WHERE id = ?", [bm["id"]])
+        b.db.commit()
+        assert b.merge_data(data)["updated"] == 0 and b.get("meetings", bm["id"])["place"] == "2층"
+        back = json.loads(json.dumps(b.export_data()))
+        assert a.merge_data(back) == {"added": 0, "updated": 1} and a.get("meetings", mid)["place"] == "2층"
+    finally:
+        a.close(), b.close()
+
+
+def test_merge_keeps_items_made_in_the_same_second_apart(store):
+    stamp = "2026-12-01 09:00:00"
+    rows = [{"id": i, "title": t, "body": "", "pinned": 0, "color": "", "created": stamp, "updated": stamp}
+            for i, t in ((1, "가"), (2, "나"), (3, "다"))]
+    assert store.merge_data(_move({"notes": rows}))["added"] == 3
+    assert sorted(n["title"] for n in store.all("notes")) == ["가", "나", "다"]
+    assert store.merge_data(_move({"notes": rows}))["added"] == 0
+    # 그때 만든 것이 하나뿐이면 이름을 고쳤어도 같은 항목으로 본다
+    one = [{"id": 9, "name": "홍길동", "created": "2026-12-02 09:00:00", "updated": "2026-12-02 09:00:00"}]
+    store.merge_data(_move({"contacts": one}))
+    renamed = [{**one[0], "name": "홍길동 과장", "updated": "2026-12-03 09:00:00"}]
+    assert store.merge_data(_move({"contacts": renamed})) == {"added": 0, "updated": 1}
+    assert [c["name"] for c in store.all("contacts")] == ["홍길동 과장"]
+
+
+def test_merge_rejects_other_files_and_skips_orphans(store):
+    for bad in ({}, {"app": "other", "tables": {}}, {"app": "worknote", "tables": []}, []):
+        with pytest.raises(ValueError):
+            store.merge_data(bad)
+    got = store.merge_data(_move({"actions": [{"id": 1, "meeting_id": 77, "task": "주인 없는 할 일"}],
+                                  "notes": [{"id": 1, "title": "x", "pinned": "많이"}]},   # 숫자 칸에 글자 → 0
+                                 inks={"55": "{}"}))
+    assert got == {"added": 1, "updated": 0} and store.all("actions") == [] and store.all("notes")[0]["pinned"] == 0
+
+
+def test_merge_over_http_backs_up_first(web, store, tmp_path, monkeypatch):
+    monkeypatch.setenv("WORKNOTE_HOME", str(tmp_path / "home"))
+    store.add("notes", title="원래 있던 메모", body="")
+    assert web("merge", raw=b"not json")[0] == 400
+    assert web("merge", raw=json.dumps({"app": "x"}).encode())[0] == 400
+    move = _move({"notes": [{"id": 1, "title": "휴대폰에서", "created": "2026-12-01 08:00:00", "updated": "2026-12-01 08:00:00"}]})
+    status, r = web("merge", raw=b"\xef\xbb\xbf" + json.dumps(move, ensure_ascii=False).encode())
+    assert status == 200 and r["result"] == {"added": 1, "updated": 0}
+    folder = store.backup_dir()
+    assert folder is not None and len(list(folder.glob("합치기 전_*.db"))) == 1
+    status, body, headers = get(f"{web.base}/download/move.json?t={web.api.token}")
+    data = json.loads(body)
+    assert status == 200 and {n["title"] for n in data["tables"]["notes"]} == {"원래 있던 메모", "휴대폰에서"}
+    assert "%EC%98%AE%EA%B8%B0%EA%B8%B0" in headers["Content-Disposition"] or "옮기기" in headers["Content-Disposition"]
+
+
+def test_mobile_build(tmp_path):
+    pytest.importorskip("PIL")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build_mobile", Path(__file__).resolve().parent.parent / "tools" / "build_mobile.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = mod.build(tmp_path / "site")
+    html = (out / "index.html").read_text("utf-8")
+    assert 'content="local"' in html and html.index("local.js") < html.index("ink.js") < html.index("app.js")
+    assert 'id="backup"' not in html and 'id="restore"' not in html and "__TOKEN__" not in html
+    assert "Content-Security-Policy" in html and 'rel="manifest"' in html
+    from worknote import __version__
+    assert f"'{__version__}'" in (out / "local.js").read_text("utf-8")
+    manifest = json.loads((out / "manifest.webmanifest").read_text("utf-8"))
+    for icon in manifest["icons"]:
+        assert (out / icon["src"]).is_file()
+    sw = (out / "sw.js").read_text("utf-8")
+    cached = json.loads(sw.split("const FILES = ", 1)[1].split(";\n", 1)[0])
+    assert all((out / f).is_file() for f in cached if f != "./") and __version__ in sw
+
+
+def test_organize_does_not_mistake_numbers_or_headings():
+    today = _date(2026, 12, 22)
+    r = _organize.organize_text("결정:\n- 60% 집행\n할 일: 예산 1.5억 확보\n할 일: 담당자 회의 준비\n□ 초안 1.9까지 담당 김민수\n남은 이야기", today)
+    assert r["actions"] == [{"task": "예산 1.5억 확보", "owner": "", "due": ""}, {"task": "담당자 회의 준비", "owner": "", "due": ""},
+                            {"task": "초안", "owner": "김민수", "due": "2027-01-09"}]
+    assert r["content"] == "결정:\n- 60% 집행\n남은 이야기" and r["decisions"] == []      # 제목만 있는 줄은 버리지 않는다
+    assert r["lines"] == {"agenda": [], "decisions": [], "actions": [2, 3, 4]}
+
+
+def test_merge_accepts_files_larger_than_other_uploads(web):
+    big = _move({"notes": [{"id": 1, "title": "큰 메모", "body": "가" * (7 * 1024 * 1024)}]})
+    raw = json.dumps(big, ensure_ascii=False).encode()
+    assert len(raw) > 20 * 1024 * 1024
+    assert web("merge", raw=raw)[1]["result"]["added"] == 1

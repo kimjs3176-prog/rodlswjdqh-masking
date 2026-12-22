@@ -17,19 +17,21 @@ import sys
 import tempfile
 import threading
 import time
+import webbrowser
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, doctools, filesearch
+from . import __version__, doctools, filesearch, organize, preview, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".woff2": "font/woff2", ".svg": "image/svg+xml", ".txt": "text/plain; charset=utf-8"}
 MAX_BODY = 20 * 1024 * 1024
-RAW_BODY = {"import_contacts", "restore"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
+MAX_MOVE = 200 * 1024 * 1024                  # 옮기기 파일은 손글씨까지 전부 들어 있어 더 크게 받는다
+RAW_BODY = {"import_contacts", "restore", "merge"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
 PERIOD_DAYS = {"today": 1, "week": 7, "month": 31, "year": 366}
 
 
@@ -67,6 +69,11 @@ class Api:
         self.bye_at: float | None = None       # 창이 닫히며 알려 온 시각
         self.notice = ""                        # 켤 때 생긴 일(자료 복구 등)을 화면에 한 번 알린다
         self.opener, self.revealer = open_path, reveal      # 시험할 때 바꿔 끼운다
+        self.web_opener = webbrowser.open
+        self.updates = updates                              # 시험할 때 바꿔 끼운다
+        self.release: updates.Release | None = None         # 마지막으로 확인한 새 버전
+        self.update: dict = {"state": "idle"}               # 내려받는 중인 업데이트의 상태
+        self.restart_to: Path | None = None                 # 업데이트를 마쳤으면 다시 켤 exe (app.run 이 본다)
 
     # ------------------------------------------------------------ 자료
 
@@ -83,7 +90,9 @@ class Api:
         data["data_path"] = str(self.store.path or "")
         data["backup_dir"] = str(self.store.backup_dir() or "")
         data["notice"] = self.notice
-        self.notice = ""                        # 한 번만 보여 준다
+        self.notice = ""
+        with self.lock:
+            data["ink_pages"] = self.store.ink_pages()                        # 한 번만 보여 준다
         return data
 
     def _table(self, body) -> str:
@@ -141,6 +150,61 @@ class Api:
         with self.lock:
             return {"text": self.store.meeting_text(int(body["id"]))}
 
+    # ------------------------------------------------------------ 회의록 손글씨와 정리
+
+    MAX_INK = 8 * 1024 * 1024
+
+    def do_ink_get(self, body):
+        with self.lock:
+            return {"data": self.store.ink(int(body["id"]))}
+
+    def do_ink_set(self, body):
+        data = body.get("data") or ""
+        if not isinstance(data, str) or len(data) > self.MAX_INK:
+            raise ApiError("손글씨가 너무 큽니다. 쪽을 나눠 새 회의록에 적어 주세요.")
+        if data:
+            try:
+                pages = json.loads(data).get("pages")
+            except (ValueError, AttributeError):
+                pages = None
+            if not isinstance(pages, list):
+                raise ApiError("손글씨를 저장하지 못했습니다.")
+            if not any(pages):
+                data = ""                       # 다 지웠으면 손글씨를 없앤다
+        with self.lock:
+            if self.store.get("meetings", int(body["id"])) is None:
+                raise ApiError("이미 지워진 회의록입니다.")
+            self.store.set_ink(int(body["id"]), data)
+            return {"pages": self.store.ink_pages().get(int(body["id"]), 0)}
+
+    def do_organize(self, body):
+        """적은 글을 규칙으로 나눈다 (인터넷을 쓰지 않음)."""
+        return organize.organize_text(str(body.get("text") or ""))
+
+    def do_ai_status(self, _):
+        return {"sdk": organize.sdk_ok(), "has_key": bool(organize.saved_key() or os.environ.get("ANTHROPIC_API_KEY")),
+                "model": organize.MODEL}
+
+    def do_ai_key(self, body):
+        key = str(body.get("key") or "").strip()
+        if key and (len(key) > 300 or not key.isprintable() or " " in key):
+            raise ApiError("API 키 모양이 아닙니다. 복사한 키를 그대로 붙여 넣어 주세요.")
+        organize.save_key(key)
+        return self.do_ai_status(None)
+
+    def do_ai_organize(self, body):
+        """손글씨 그림과 적은 글을 Claude 로 정리한다. 화면이 'AI 정리'를 켜고 보낼 것을 보여 준 뒤에만 부른다."""
+        images = body.get("images") or []
+        if not isinstance(images, list) or not all(isinstance(i, str) for i in images):
+            raise ApiError("손글씨 그림을 읽을 수 없습니다.")
+        fields = body.get("fields") if isinstance(body.get("fields"), dict) else {}
+        if not images and not any(str(v).strip() for v in fields.values()):
+            raise ApiError("정리할 글이나 손글씨가 없습니다.")
+        try:
+            return organize.ai_organize(images, {k: str(v) for k, v in fields.items()}, organize.saved_key())
+        except organize.OrganizeError as e:
+            raise ApiError(str(e)) from None
+
     def do_import_contacts(self, raw: bytes):
         with self.lock:
             try:
@@ -154,6 +218,18 @@ class Api:
         with self.lock:
             try:
                 return {"counts": self.store.restore(raw)}
+            except ValueError as e:
+                raise ApiError(str(e)) from None
+
+    def do_merge(self, raw: bytes):
+        """휴대폰판(또는 다른 PC)에서 내보낸 옮기기 파일을 지금 자료에 합친다."""
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError):
+            raise ApiError("업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.") from None
+        with self.lock:
+            try:
+                return {"result": self.store.merge_data(data)}
             except ValueError as e:
                 raise ApiError(str(e)) from None
 
@@ -273,7 +349,7 @@ class Api:
             parent = ""
         return {"path": os.path.normpath(path), "parent": parent, "dirs": dirs}
 
-    # ------------------------------------------------------------ 문서 도구 (용량 줄이기)
+    # ------------------------------------------------------------ 문서 도구 (용량 줄이기, 개인정보 가리기)
 
     @staticmethod
     def _exts(body) -> tuple[str, ...]:
@@ -315,6 +391,65 @@ class Api:
         self.jobs.stop()
         return {}
 
+    # ------------------------------------------------------------ 새 버전 (업데이트)
+
+    def do_update_check(self, _):
+        result, self.release = self.updates.check()
+        return result
+
+    def do_update_page(self, _):
+        """릴리스 페이지를 기본 브라우저로 연다 (파이썬으로 실행 중이거나 직접 받을 때)."""
+        self.web_opener(self.release.url if self.release else updates.RELEASES_URL)
+        return {}
+
+    def do_update_start(self, _):
+        exe = self.updates.current_exe()
+        if exe is None:
+            raise ApiError("파이썬으로 실행 중이라 직접 업데이트할 수 없습니다. 릴리스 페이지에서 받아 주세요.")
+        if self.release is None:
+            raise ApiError("먼저 새 버전을 확인해 주세요.")
+        if self.update.get("state") == "downloading":
+            return self.update
+        if self.jobs.busy():
+            raise ApiError("문서 도구가 처리 중입니다. 끝난 뒤 업데이트해 주세요.")
+        release = self.release
+        state = self.update = {"state": "downloading", "pct": 0, "error": "", "version": release.version}
+
+        def work():
+            try:
+                path = self.updates.download(release, exe.parent, progress=lambda f: state.update(pct=int(f * 100)))
+                self.updates.install(path, exe)
+            except self.updates.UpdateError as e:
+                state.update(state="error", error=str(e))
+                return
+            except Exception as e:             # noqa: BLE001 — 인터넷이 끊김 등
+                state.update(state="error", error=f"내려받지 못했습니다. ({getattr(e, 'reason', None) or e})")
+                return
+            state.update(state="restarting", pct=100)
+            time.sleep(1.5)                     # 화면이 '다시 여는 중'을 받아 갈 틈
+            self.restart_to = exe               # app.run 이 자료를 닫고 새 exe 를 켠다
+
+        threading.Thread(target=work, daemon=True).start()
+        return state
+
+    def do_update_poll(self, _):
+        return self.update
+
+    # ------------------------------------------------------------ 미리보기 (파일 찾기)
+
+    def do_preview(self, body):
+        try:
+            return preview.info(str(body.get("path") or ""))
+        except preview.PreviewError as e:
+            raise ApiError(str(e)) from None
+
+    def do_mask_kinds(self, _):
+        """가릴 수 있는 항목. 마스킹 엔진(PyMuPDF)이 없는 실행 환경이면 available 이 거짓."""
+        try:
+            return {"available": True, "kinds": doctools.mask_kinds(), "exts": list(doctools.MASK_EXTS)}
+        except ImportError:
+            return {"available": False, "kinds": [], "exts": []}
+
     # ------------------------------------------------------------ 창이 살아 있는지
 
     def alive(self) -> None:
@@ -338,11 +473,15 @@ class Api:
                 return f"연락처_{date.today():%Y%m%d}.csv", self.store.contacts_csv()
             if name == "contacts.vcf":
                 return f"연락처_{date.today():%Y%m%d}.vcf", self.store.contacts_vcf()
+            if name == "move.json":
+                return f"업무수첩_옮기기_{date.today():%Y%m%d}.json", json.dumps(self.store.export_data(), ensure_ascii=False).encode("utf-8")
             if name == "backup.db":
                 with tempfile.TemporaryDirectory() as tmp:
                     target = Path(tmp) / "b.db"
                     self.store.backup(target)
                     return f"업무수첩_백업_{date.today():%Y%m%d}.db", target.read_bytes()
+        if name == "ledger.xlsx":                       # 개인정보 가리기 처리 대장 (PDF-Masker 와 같은 대장)
+            return f"마스킹_처리대장_{date.today():%Y%m%d}.xlsx", doctools.ledger_xlsx()[1]
         raise ApiError("없는 파일입니다.")
 
 
@@ -402,6 +541,16 @@ class Handler(BaseHTTPRequestHandler):
 
             return self._send(200, data, "application/octet-stream",
                               {"Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"})
+        if url.path == "/preview":                      # 미리보기 그림 (PDF 쪽, 그림 파일, 문서 속 미리보기 그림)
+            if not self._allowed(token):
+                return self._send(403, b"", MIME[".txt"])
+            try:
+                page = int((query.get("page") or ["0"])[0])
+                width = int((query.get("w") or ["900"])[0])
+                mime, data = preview.image((query.get("path") or [""])[0], page, width)
+            except (ValueError, OSError):           # PreviewError 도 ValueError
+                return self._send(404, b"", MIME[".txt"])
+            return self._send(200, data, mime)
         target = (WEB / url.path.lstrip("/")).resolve()
         if WEB.resolve() in target.parents and target.is_file() and target.suffix in MIME:
             return self._send(200, target.read_bytes(), MIME[target.suffix])
@@ -415,10 +564,11 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if not self._allowed(token) or not 0 <= length <= MAX_BODY:
+        limit = MAX_MOVE if url.path == "/api/merge" else MAX_BODY
+        if not self._allowed(token) or not 0 <= length <= limit:
             self.close_connection = True        # 본문을 읽지 않았으니 이 연결은 더 쓰지 않는다
-            if length > MAX_BODY:
-                return self._json({"error": "파일이 너무 큽니다. (20MB 까지)"}, 413)
+            if length > limit:
+                return self._json({"error": f"파일이 너무 큽니다. ({limit >> 20}MB 까지)"}, 413)
             return self._json({"error": "허용되지 않은 요청입니다."}, 403)
         raw = self.rfile.read(length)
         name = url.path.removeprefix("/api/")

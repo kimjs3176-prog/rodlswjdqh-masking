@@ -74,6 +74,62 @@ def selftest() -> int:
             if "BinData/i1.jpg" not in z.namelist() or Image.open(io.BytesIO(z.read("BinData/i1.jpg"))).size != (400, 250):
                 return 11
 
+        # 개인정보 가리기: 마스킹 엔진·엑셀 구성 요소·글자 인식 데이터가 exe 에 들어갔는지 (대장은 임시 폴더에)
+        import os
+
+        os.environ["PDF_MASKER_HOME"] = str(tmp / "pdf-masker")
+        import openpyxl
+
+        from pdf_masker import ocr
+        from worknote import doctools
+
+        if ocr.tessdata_dir() is None:
+            return 12
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((72, 72), "Tel 010-1234-5678")
+            pdf.save(str(docs / "민원.pdf"))
+        wb = openpyxl.Workbook()
+        wb.active.append(["휴대전화", "010-9876-5432"])
+        wb.save(docs / "명단.xlsx")
+        jobs = doctools.Jobs()
+        job = jobs.start("mask", [str(docs / "민원.pdf"), str(docs / "명단.xlsx")], {})["job"]
+        import time
+
+        for _ in range(600):
+            if jobs.poll(job)["done"]:
+                break
+            time.sleep(0.05)
+        items = jobs.poll(job)["items"]
+        if [i["status"] for i in items] != ["완료", "완료"] or any(i["result"]["total"] != 1 for i in items):
+            return 13
+        with pymupdf.open(docs / "민원_마스킹.pdf") as pdf:
+            if "1234-5678" in pdf[0].get_text():
+                return 14
+        if openpyxl.load_workbook(docs / "명단_마스킹.xlsx").active["B1"].value == "010-9876-5432":
+            return 15
+        if doctools.ledger_xlsx()[0] != 2:
+            return 16
+
+        # 파일 찾기 미리보기 (PDF 쪽 그림, 한글 문서 글자) 와 업데이트 준비
+        from worknote import preview, updates
+
+        mime, png = preview.image(str(docs / "민원.pdf"), 0, 400)
+        if mime != "image/png" or not png.startswith(b"\x89PNG") or preview.info(str(docs / "사진.hwpx"))["kind"] != "doc":
+            return 17
+        if (updates.current_exe() is not None) != bool(getattr(sys, "frozen", False)):
+            return 18
+
+        # 회의록 정리: 규칙 정리와, AI 정리 구성 요소(Claude API)가 exe 에 들어갔는지 (인터넷에는 나가지 않음)
+        import anthropic
+
+        from worknote import organize
+
+        r = organize.organize_text("결정: 확정\n할 일: 보고 @홍길동 12/24까지")
+        if r["decisions"] != ["확정"] or r["actions"][0]["owner"] != "홍길동" or not organize.sdk_ok():
+            return 19
+        if not callable(anthropic.Anthropic(api_key="selftest-not-a-key").beta.messages.create):     # 늦게 불러오는 모듈까지
+            return 19
+
         # 화면 파일(웹·글꼴)이 exe 에 들어갔고, 서버를 거쳐 읽고 쓸 수 있는지
         import json
         import threading

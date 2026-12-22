@@ -3,13 +3,16 @@
 'use strict';
 
 const TOKEN = document.querySelector('meta[name=token]').content;
+const MOBILE = typeof window.LOCAL_API === 'function';      // 휴대폰·태블릿판: 자료를 이 기기 브라우저에 둔다 (local.js)
 const $ = (sel, root = document) => root.querySelector(sel);
 const main = $('#main');
 let S = null;                                   // 받아 온 자료 전체
 const V = {                                     // 화면마다 기억할 것 (찾을 말, 고른 태그 등)
   notes: { q: '', tag: '' }, contacts: { q: '' }, meetings: { q: '' }, capture: 'notes',
   files: { text: '', type: '모든 파일', period: '', content: false, sort: 'new', limit: 200, hits: [], deep: [], total: 0, counts: {}, indexed: 0, building: false, note: '', running: false, job: null },
-  tools: { files: [], mode: 'standard', target: 10, skip: true, running: false, job: null, open: null },
+  tools: { tab: 'mask',
+    mask: { files: [], kinds: null, running: false, job: null, open: null },
+    shrink: { files: [], mode: 'standard', target: 10, skip: true, running: false, job: null, open: null } },
 };
 
 const ICONS = {
@@ -21,7 +24,8 @@ const ICONS = {
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
-const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['files', '파일 찾기'], ['tools', '문서 도구']];
+const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['files', '파일 찾기'], ['tools', '문서 도구']]
+  .filter(([key]) => !MOBILE || !['files', 'tools'].includes(key));      // 파일 찾기·문서 도구는 PC 에서만
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'lilac'];
 const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', lilac: '보라' };
 const TEMPLATES = [
@@ -119,6 +123,7 @@ const growing = (el) => { el.addEventListener('input', () => autosize(el)); requ
 // ====================================================================== 서버와 주고받기
 
 async function api(name, body, raw) {
+  if (MOBILE) return window.LOCAL_API(name, body, raw);
   let response;
   const payload = raw || JSON.stringify(body || {});
   try {
@@ -153,7 +158,7 @@ function edit(table, rec, values) {              // 화면의 자료를 바로 �
   const job = pending.get(key) || { table, rec, values: {} };
   Object.assign(job.values, values);
   clearTimeout(job.timer);
-  job.timer = setTimeout(() => flush(key), 450);
+  job.timer = setTimeout(() => flush(key), MOBILE ? 120 : 450);   // 휴대폰은 기기 안에 바로 쓰므로 거의 곧바로 저장한다 (앱을 내리면 곧 멈출 수 있다)
   pending.set(key, job);
   if (savedLabel) savedLabel.textContent = '저장 중…';
   drawNav();
@@ -182,7 +187,7 @@ async function send(key, job) {
     if (savedLabel) savedLabel.textContent = '저장하지 못함 · 다시 시도하는 중';
   }
 }
-const flushAll = () => Promise.all([...new Set([...pending.keys(), ...sending.keys()])].map(flush));
+const flushAll = () => Promise.all([flushInk(), ...[...new Set([...pending.keys(), ...sending.keys()])].map(flush)]);
 
 async function create(table, values = {}) {
   const rec = await api('add', { table, values });
@@ -193,7 +198,9 @@ async function create(table, values = {}) {
 async function remove(table, rec, label) {       // 바로 지우고, 되돌릴 기회를 준다
   await flushAll();
   const actions = table === 'meetings' ? S.actions.filter((a) => a.meeting_id === rec.id) : [];
+  const ink = table === 'meetings' && inkPagesOf(rec.id) ? (await api('ink_get', { id: rec.id })).data : '';     // 되돌릴 때 손글씨도 살린다
   await api('delete', { table, id: rec.id });
+  if (table === 'meetings') { INK.delete(rec.id); delete S.ink_pages?.[rec.id]; }
   S[table] = S[table].filter((r) => r !== rec);
   S.actions = S.actions.filter((a) => !actions.includes(a));
   render();
@@ -201,11 +208,23 @@ async function remove(table, rec, label) {       // 바로 지우고, 되돌릴 
     const { id, created, updated, ...values } = rec;
     const back = await create(table, values);
     for (const a of actions) { const { id: _i, created: _c, updated: _u, ...v } = a; await create('actions', { ...v, meeting_id: back.id }); }
+    if (ink) { const r = await api('ink_set', { id: back.id, data: ink }); (S.ink_pages ||= {})[back.id] = r.pages; }
     if (['notes', 'contacts', 'meetings'].includes(table)) go(table, back.id); else render();
   });
 }
 async function download(name) {                  // 고치던 것을 먼저 저장한 뒤 내려받는다
   await flushAll();
+  if (MOBILE) {
+    const { filename, blob } = window.LOCAL_DOWNLOAD(name);
+    const file = new File([blob], filename, { type: blob.type });
+    if (name === 'move.json' && navigator.canShare?.({ files: [file] })) {       // 휴대폰: 메신저·메일·드라이브로 바로 보내기
+      try { await navigator.share({ files: [file], title: filename }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = h('a', { href: URL.createObjectURL(blob), download: filename });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    return;
+  }
   const a = h('a', { href: `/download/${name}?t=${TOKEN}` });       // 서버가 붙인 이름(연락처_날짜.csv 등)으로 저장된다
   document.body.append(a); a.click(); a.remove();
 }
@@ -257,6 +276,8 @@ function render() {
   const { page, id } = route();
   savedLabel = null;
   closeLayer();
+  document.body.classList.remove('previewing');   // 다른 화면으로 가면 파일 찾기의 미리보기는 닫는다
+  if (page !== 'files') V.files.preview = null;
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)[1]} · 업무수첩`;
   ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, stickies: stickiesPage, files: filesPage, tools: toolsPage })[page](id);
@@ -274,14 +295,15 @@ function split({ title, addLabel, onAdd, view, placeholder, chips, items, curren
   const filter = h('input', { class: 'input filter', type: 'search', placeholder, value: view.q, oninput: (e) => { view.q = e.target.value; draw(); },
     onkeydown: (e) => { if (e.key === 'Escape' && view.q) { e.stopPropagation(); view.q = ''; filter.value = ''; draw(); } } });
   // 번호 없이 들어왔으면(#/notes) 지금 보이는 것의 번호를 주소에 적어 둔다. 고정·즐겨찾기로 순서가 바뀌어도 보던 것이 그대로 남는다
+  const chosen = route().id != null;              // 좁은 화면(휴대폰)에서는 고른 것이 있을 때만 편집 화면을 보인다
   if (current && route().id !== current.id) history.replaceState(null, '', `#/${route().page}/${current.id}`);
   const hidden = !current && (view.q || view.tag);
   draw();
-  main.replaceChildren(h('div', { class: 'split' },
+  main.replaceChildren(h('div', { class: `split ${chosen && current ? 'chosen' : ''}` },
     h('section', { class: 'pane' },
       h('div', { class: 'pane-head' }, h('h1', null, h('span', { class: 'hl' }, title)), h('button', { class: 'btn primary', type: 'button', onclick: onAdd }, addLabel)),
       filter, chipBox, list),
-    h('section', { class: 'detail' }, current ? detail(current, draw)
+    h('section', { class: 'detail' }, current ? h('a', { class: 'back-link', href: `#/${route().page}` }, `← ${title} 목록`) : null, current ? detail(current, draw)
       : hidden ? h('div', { class: 'empty' }, h('strong', null, '찾는 것이 없습니다'), h('button', { class: 'btn', type: 'button', style: 'margin-top:10px', onclick: () => { view.q = ''; view.tag = ''; render(); } }, '찾을 말 지우기'))
         : h('div', { class: 'empty' }, h('strong', null, empty), '왼쪽 위 버튼으로 새로 만드세요.'))));
   $('.item[aria-current]')?.scrollIntoView({ block: 'nearest' });
@@ -305,7 +327,7 @@ function homePage() {
   const before = $('.capture textarea');         // 다시 그리기 전에 적던 글과 자리
   const keep = before && !before.disabled ? { text: before.value, focus: document.activeElement === before, at: before.selectionStart } : null;
   const wasOpen = !!$('details.done-tasks')?.open;
-  const input = h('textarea', { rows: 2, placeholder: '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모', value: keep ? keep.text : '' });
+  const input = h('textarea', { rows: 2, placeholder: MOBILE ? '떠오른 것을 적고 저장을 누르세요' : '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모', value: keep ? keep.text : '' });
   const save = async () => {
     const text = input.value.trim();
     if (!text || input.disabled) return;
@@ -324,7 +346,7 @@ function homePage() {
     homePage();
     $('.capture textarea').focus();
   };
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); save(); } });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !MOBILE) { e.preventDefault(); save(); } });      // 휴대폰 자판의 Enter 는 줄바꿈
   const target = (key, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(V.capture === key), onclick: () => { V.capture = key; homePage(); $('.capture textarea').focus(); } }, label);
   const summary = tasks.length ? `남은 할 일 ${tasks.length}건${late ? `, 그중 ${late}건은 기한이 지났습니다` : ''}` : '남은 할 일이 없습니다';
 
@@ -343,7 +365,10 @@ function homePage() {
         h('section', { class: 'block', style: 'margin-top:0' }, h('h2', null, pinned.length ? '고정한 메모' : '최근 메모'),
           notes.length ? h('div', { class: 'cards' }, notes.map((n) => h('a', { class: 'card', href: `#/notes/${n.id}` }, h('div', { class: 't' }, noteTitle(n)), h('div', { class: 'd' }, n.title.trim() ? n.body : n.body.split('\n').slice(1).join('\n')))))
             : h('p', { class: 'sub' }, '아직 메모가 없습니다. 위 칸에 적어 보세요.')),
-        favoritesBlock(), recentMeetingsBlock()))));
+        favoritesBlock(), recentMeetingsBlock())),
+    MOBILE ? h('p', { class: 'device-note' }, `v${S.version} · 자료는 이 기기에만 저장됩니다. `,
+      h('button', { class: 'linkish', type: 'button', onclick: openTransfer }, 'PC와 주고받기'), ' · ',
+      h('button', { class: 'linkish', type: 'button', onclick: toggleTheme }, '밝게·어둡게')) : null));
   if (wasOpen && $('details.done-tasks')) $('details.done-tasks').open = true;
   if (keep?.focus) { input.focus(); input.setSelectionRange(keep.at, keep.at); }
 }
@@ -463,7 +488,7 @@ function contactsPage(id) {
   split({
     title: '연락처', addLabel: '새 연락처', view, placeholder: '이름·소속·전화번호·첫소리(ㅎㄱㄷ)', empty: '아직 연락처가 없습니다',
     onAdd: async () => { view.q = ''; go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); },
-    chips: () => [h('button', { class: 'chip', type: 'button', title: '엑셀 CSV, 휴대전화·아웃룩·구글에서 내보낸 vCard(.vcf)', onclick: () => picker.click() }, '가져오기'),
+    chips: () => [MOBILE ? null : h('button', { class: 'chip', type: 'button', title: '엑셀 CSV, 휴대전화·아웃룩·구글에서 내보낸 vCard(.vcf)', onclick: () => picker.click() }, '가져오기'),
       h('button', { class: 'chip', type: 'button', title: '엑셀에서 바로 열립니다', onclick: () => download('contacts.csv') }, '엑셀로 내보내기'),
       h('button', { class: 'chip', type: 'button', title: '휴대전화·아웃룩·구글 주소록에 넣을 수 있는 vCard(.vcf)', onclick: () => download('contacts.vcf') }, '휴대폰 주소록으로 내보내기'), picker],
     items: () => {
@@ -523,7 +548,7 @@ function meetingsPage(id) {
       const left = todoOf(m).filter((a) => !a.done).length;
       return h('a', { class: 'item', href: `#/meetings/${m.id}`, 'aria-current': m === current ? 'true' : null },
         h('div', { class: 't' }, h('span', null, highlight(m.title || '제목 없는 회의', view.q))),
-        h('div', { class: 'm' }, h('span', { class: 'when' }, dayLabel(m.date)), left ? h('span', null, `남은 일 ${left}`) : null));
+        h('div', { class: 'm' }, h('span', { class: 'when' }, dayLabel(m.date)), inkPagesOf(m.id) ? h('span', null, `✎ ${inkPagesOf(m.id)}쪽`) : null, left ? h('span', null, `남은 일 ${left}`) : null));
     }),
     current,
     detail: (m, draw) => {
@@ -551,7 +576,8 @@ function meetingsPage(id) {
       const local = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(m.date) ? m.date.slice(0, 16).replace(' ', 'T') : '';
       return h('div', { class: 'sheet' },
         sheetBar(
-          h('button', { class: 'btn', type: 'button', onclick: async () => { await flushAll(); copy((await api('meeting_text', { id: m.id })).text, '회의록을'); } }, '글로 복사'),
+          h('button', { class: 'btn', type: 'button', title: '적은 글과 손글씨를 안건·결정 사항·할 일로 나눕니다', onclick: () => openOrganize(m) }, '정리하기'),
+          h('button', { class: 'btn ghost', type: 'button', onclick: async () => { await flushAll(); copy((await api('meeting_text', { id: m.id })).text, '회의록을'); } }, '글로 복사'),
           h('button', { class: 'btn ghost', type: 'button', title: '인쇄하거나, 인쇄 창에서 ‘PDF로 저장’을 고르면 PDF 파일이 됩니다', onclick: () => printMeeting(m) }, '인쇄·PDF'),
           h('button', { class: 'btn ghost', type: 'button', title: '이름·장소·참석자를 옮기고, 끝내지 못한 할 일을 넘겨 새 회의록을 만듭니다', onclick: () => nextMeeting(m) }, '다음 회의 만들기'),
           h('button', { class: 'btn ghost danger', type: 'button', onclick: () => remove('meetings', m, '회의록을') }, '삭제')),
@@ -562,6 +588,7 @@ function meetingsPage(id) {
           field('참석자', h('input', { type: 'text', value: m.attendees, placeholder: '쉼표로 나눠 적기 (연락처의 이름을 골라 넣을 수 있습니다)', list: 'attendee-picks', autocomplete: 'off',
             oninput: (e) => { edit('meetings', m, { attendees: e.target.value }); attendeePicks(e.target.value); }, onfocus: (e) => attendeePicks(e.target.value) }), 'wide')),
         h('datalist', { id: 'attendee-picks' }), peopleList(),
+        h('div', { class: 'section-label' }, '손글씨 메모'), inkStrip(m),
         area('agenda', '안건', '무엇을 이야기하나요'), area('content', '회의 내용', '오간 이야기'), area('decisions', '결정 사항', '정해진 것'),
         h('div', { class: 'section-label' }, '할 일'), todo, adder);
     },
@@ -591,8 +618,9 @@ async function nextMeeting(m) {
   toast(left ? `새 회의록을 만들고 끝내지 못한 할 일 ${left}개를 넘겼습니다` : '새 회의록을 만들었습니다');
 }
 
-function printMeeting(m) {                       // 인쇄용 종이 한 장을 따로 만들어 인쇄한다 (화면의 입력 칸은 인쇄하지 않는다)
-  flushAll();
+async function printMeeting(m) {                 // 인쇄용 종이 한 장을 따로 만들어 인쇄한다 (화면의 입력 칸은 인쇄하지 않는다)
+  await flushAll();
+  const inked = inkPagesOf(m.id) ? (await loadInk(m.id)).pages.filter((p) => p.length) : [];
   const section = (label, text) => (text.trim() ? h('section', null, h('h2', null, label), h('div', { class: 'pre' }, text.trim())) : null);
   const meta = [['일시', m.date], ['장소', m.place], ['참석자', m.attendees]].filter(([, v]) => v.trim());
   const todo = S.actions.filter((a) => a.meeting_id === m.id);
@@ -600,6 +628,7 @@ function printMeeting(m) {                       // 인쇄용 종이 한 장을 
     h('h1', null, m.title || '회의록'),
     meta.length ? h('table', { class: 'meta' }, meta.map(([k, v]) => h('tr', null, h('th', null, k), h('td', null, v)))) : null,
     section('안건', m.agenda), section('회의 내용', m.content), section('결정 사항', m.decisions),
+    inked.length ? h('section', { class: 'print-ink' }, h('h2', null, '손글씨 메모'), inked.map((pg) => h('img', { src: pageImage(pg, 1400), alt: '손글씨 쪽' }))) : null,
     todo.length ? h('section', null, h('h2', null, '할 일'), h('table', { class: 'todo-table' },
       h('tr', null, h('th', null, '할 일'), h('th', null, '담당'), h('th', null, '기한'), h('th', null, '완료')),
       todo.map((a) => h('tr', null, h('td', null, a.task), h('td', null, a.owner), h('td', null, a.due), h('td', null, a.done ? '완료' : ''))))) : null);
@@ -608,6 +637,7 @@ function printMeeting(m) {                       // 인쇄용 종이 한 장을 
   const title = document.title;
   document.title = `회의록_${(m.date || '').slice(0, 10)}_${m.title || ''}`.replace(/[\\/:*?"<>|]/g, ' ').trim();     // PDF로 저장할 때 파일 이름이 된다
   window.addEventListener('afterprint', () => { document.title = title; $('#print')?.remove(); }, { once: true });
+  await Promise.all([...$('#print').querySelectorAll('img')].map((i) => i.decode().catch(() => {})));
   window.print();
 }
 
@@ -624,6 +654,9 @@ function openMenu(anchor, entries) {
   } },
     entries.map((e) => h('button', { type: 'button', role: 'menuitem', onclick: () => { closeLayer(); e.run(); } }, e.label, e.hint ? h('small', null, e.hint) : null)));
   $('#layer').append(menu);
+  const room = innerWidth - menu.offsetWidth - 8;              // 좁은 화면에서 오른쪽 끝을 넘지 않게
+  if (box.left > room) menu.style.left = `${Math.max(8, room)}px`;
+  if (box.bottom + 6 + menu.offsetHeight > innerHeight - 8 && box.top - 6 - menu.offsetHeight > 8) menu.style.top = `${box.top - 6 - menu.offsetHeight}px`;
   menu.firstChild.focus();
   const closer = menuCloser = () => { if (menu.isConnected) { closeLayer(); anchor.focus?.(); } };
   setTimeout(() => { if (menu.isConnected) document.addEventListener('click', closer, { once: true }); });
@@ -702,6 +735,7 @@ const jsonSetting = (key) => { try { const v = JSON.parse(S.settings[key] || '[]
 const asFile = (path) => { const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')); return { path, name: path.slice(cut + 1), folder: path.slice(0, cut) || path, where: '이름' }; };
 let findTimer = null, findSeq = 0;
 
+let closePreview = () => false;                 // 파일 찾기의 미리보기를 닫는다 (열려 있었으면 true)
 function filesPage() {
   const view = V.files;
   const status = h('p', { class: 'status', 'aria-live': 'polite' });
@@ -721,7 +755,14 @@ function filesPage() {
     const pinned = pins().includes(f.path);
     const star = h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(pinned), title: pinned ? '고정 풀기' : '자주 쓰는 파일로 고정', 'aria-label': pinned ? `${f.name} 고정 풀기` : `${f.name} 고정`,
       onclick: async () => { await setting('file_pins', JSON.stringify(pinned ? pins().filter((p) => p !== f.path) : [f.path, ...pins()].slice(0, 30))); draw(); } }, pinned ? '★' : '☆');
-    return h('div', { class: 'file', ondblclick: () => open(f) },
+    return h('div', { class: 'file', tabindex: '0', 'data-path': f.path, 'aria-current': view.preview === f.path ? 'true' : null, ondblclick: () => open(f),
+      onclick: (e) => { if (!e.target.closest('button, a, input')) showPreview(f); },
+      onkeydown: (e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === ' ') { e.preventDefault(); view.preview === f.path ? closePreview() : showPreview(f); }
+        else if (e.key === 'Enter') { e.preventDefault(); open(f); }
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); step(f, e.key === 'ArrowDown' ? 1 : -1); }
+      } },
       h('span', { class: `ext ${EXT_KIND[ext] || ''}`, 'aria-hidden': 'true' }, ext.slice(0, 5).toUpperCase() || '파일'),
       h('div', { style: 'min-width:0' },
         h('div', { class: 'n' }, highlight(f.name, view.text.replace(/(^|\s)-\S+/g, ' ')), f.where === '내용' ? h('span', { class: 'badge' }, '내용에 있음') : null),
@@ -731,7 +772,8 @@ function filesPage() {
         h('button', { class: 'btn', type: 'button', onclick: () => open(f) }, '열기'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
-        ext === 'hwpx' ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: async () => { const r = await api('doc_files', { paths: [f.path] }); if (!r.files.length) { toast('파일을 찾을 수 없습니다'); return; } addDocs(r.files, true); go('tools'); } }, '용량 줄이기') : null));
+        fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
+        ext === 'hwpx' ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null));
   };
   const shelf = (title, paths) => (paths.length ? [h('h2', { style: 'margin:22px 0 8px' }, title), ...paths.map((p) => row(asFile(p)))] : []);
   const choice = (key, value, label, after) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key] === value), onclick: () => { view[key] = value; view.limit = 200; after ? after() : filesPage(); } }, label);
@@ -744,6 +786,7 @@ function filesPage() {
     }));
     if (idle()) {
       const recent = jsonSetting('file_recent');
+      view.shown = [...pins(), ...jsonSetting('file_opened').filter((p) => !pins().includes(p))].map(asFile);
       sorts.replaceChildren();
       status.textContent = view.indexed ? `파일 ${view.indexed.toLocaleString()}개를 바로 찾을 수 있습니다${view.building ? ' (폴더를 훑는 중…)' : ''}` : view.building ? '폴더를 훑는 중…' : '';
       list.replaceChildren(...shelf('고정한 파일', pins()), ...shelf('최근에 연 파일', jsonSetting('file_opened').filter((p) => !pins().includes(p))),
@@ -753,6 +796,7 @@ function filesPage() {
       return;
     }
     const all = [...view.hits, ...view.deep];
+    view.shown = all;
     sorts.replaceChildren(...(all.length > 1 ? [choice('sort', 'new', '최근 고친 순', instant), choice('sort', 'name', '이름순', instant), choice('sort', 'size', '큰 파일순', instant)] : []));
     const parts = [];
     if (view.running) parts.push('파일 내용을 읽는 중…');
@@ -810,6 +854,93 @@ function filesPage() {
   button.addEventListener('click', submit);
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { clearTimeout(findTimer); submit(); } });
 
+  // ------------------------------------------------ 미리보기 (파일을 누르면 오른쪽에 내용을 보여 준다)
+  const pane = h('aside', { class: 'preview', 'aria-label': '미리보기', hidden: true, tabindex: '-1',
+    onkeydown: (e) => { if (e.key === 'Escape') { e.stopPropagation(); closePreview(); } } });
+  let previewSeq = 0;
+  const mark = () => { for (const el of list.querySelectorAll('.file[data-path]')) el.setAttribute('aria-current', String(el.dataset.path === view.preview)); };
+  function showPreview(f) {
+    view.preview = f.path;
+    mark();
+    drawPreview(f);
+  }
+  closePreview = () => {
+    if (!view.preview || !pane.isConnected) return false;
+    const was = view.preview;
+    view.preview = null;
+    pane.hidden = true;
+    document.body.classList.remove('previewing');
+    mark();
+    list.querySelector(`.file[data-path="${CSS.escape(was)}"]`)?.focus();
+    return true;
+  };
+  function step(f, by) {                         // ↑↓ 로 앞뒤 파일 (미리보기가 열려 있으면 그 파일을 보여 준다)
+    const files = view.shown || [];
+    const at = files.findIndex((x) => x.path === f.path);
+    const next = files[at + by];
+    if (!next) return;
+    const el = list.querySelector(`.file[data-path="${CSS.escape(next.path)}"]`);
+    el?.focus();
+    el?.scrollIntoView({ block: 'nearest' });
+    if (view.preview) showPreview(next);
+  }
+  async function drawPreview(f) {
+    const seq = ++previewSeq;
+    const ext = (f.name.includes('.') ? f.name.split('.').pop() : '').toLowerCase();
+    pane.hidden = false;
+    document.body.classList.add('previewing');
+    const head = h('div', { class: 'preview-head' },
+      h('span', { class: `ext ${EXT_KIND[ext] || ''}`, 'aria-hidden': 'true' }, ext.slice(0, 5).toUpperCase() || '파일'),
+      h('div', { style: 'min-width:0' }, h('div', { class: 'n', title: f.name }, f.name), h('div', { class: 'p', title: f.folder }, f.folder)),
+      h('button', { class: 'btn', type: 'button', onclick: () => open(f) }, '열기'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
+      h('button', { class: 'btn ghost close', type: 'button', 'aria-label': '미리보기 닫기', title: '닫기 (Esc)', onclick: closePreview }, '✕'));
+    const body = h('div', { class: 'preview-body' }, h('p', { class: 'sub' }, '불러오는 중…'));
+    pane.replaceChildren(head, body);
+    let r;
+    try { r = await api('preview', { path: f.path }); } catch (e) { if (seq === previewSeq) body.replaceChildren(h('p', { class: 'sub' }, e.message)); return; }
+    if (seq !== previewSeq) return;
+    const width = Math.min(1600, Math.round((pane.clientWidth || 560) * (window.devicePixelRatio || 1)));
+    const img = (page, alt) => h('img', { class: 'preview-img', alt, loading: 'lazy', src: `/preview?t=${TOKEN}&path=${encodeURIComponent(f.path)}&page=${page}&w=${width}`,
+      onerror: (e) => e.target.replaceWith(h('p', { class: 'sub' }, '그림을 그리지 못했습니다.')) });
+    const words = view.text.replace(/(^|\s)-\S+/g, ' ');
+    const parts = [];
+    if (r.kind === 'pdf') {
+      let shown = 0;
+      const pages = h('div', { class: 'preview-pages' });
+      const more = h('button', { class: 'btn more-pages', type: 'button' });
+      const add = (n) => {
+        for (const last = Math.min(r.pages, shown + n); shown < last; shown++) pages.append(h('figure', null, img(shown, `${shown + 1}쪽`), h('figcaption', null, `${shown + 1} / ${r.pages}쪽`)));
+        more.hidden = shown >= r.pages;
+        more.textContent = `다음 쪽 더 보기 (${r.pages - shown}쪽 남음)`;
+      };
+      more.addEventListener('click', () => add(5));
+      add(3);
+      parts.push(pages, more);
+    } else if (r.kind === 'image') {
+      parts.push(img(0, f.name));
+    } else if (r.kind === 'doc' || r.kind === 'text') {
+      if (r.thumb) parts.push(h('figure', { class: 'thumb' }, img(0, '문서에 저장된 첫 쪽 그림'), h('figcaption', null, '문서에 저장된 첫 쪽 그림')));
+      for (const sheet of r.sheets || []) {
+        if (!sheet.rows.length) continue;
+        parts.push(h('h3', { class: 'sheet-name' }, sheet.name), h('div', { class: 'sheet-table' }, h('table', null,
+          sheet.rows.map((row) => h('tr', null, row.map((c) => h('td', null, highlight(c, words))))))),
+        sheet.more ? h('p', { class: 'fine' }, '앞의 200줄까지만 보여 줍니다.') : null);
+      }
+      if (r.text.trim()) parts.push(h('div', { class: `preview-text ${r.kind === 'text' ? 'mono' : ''}` }, highlight(r.text, words)));
+      if (r.cut) parts.push(h('p', { class: 'fine' }, '글이 길어 앞부분만 보여 줍니다. 전체는 ‘열기’로 보세요.'));
+    }
+    if (r.note) parts.push(h('p', { class: 'sub preview-note' }, r.note));
+    const meta = [size(r.size), r.pages ? `${r.pages}쪽` : '', r.mtime ? `${when(stampOf(r.mtime))} 고침` : ''].filter(Boolean).join(' · ');
+    const tools = h('div', { class: 'preview-tools' }, h('span', { class: 'fine' }, meta), h('span', { class: 'grow' }),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
+      fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
+      ext === 'hwpx' ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null);
+    body.replaceChildren(tools, ...parts.filter(Boolean));
+    body.scrollTop = 0;
+    body.querySelector('mark')?.scrollIntoView({ block: 'center' });   // 찾은 말이 있는 곳으로
+  }
+
   main.replaceChildren(h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('h1', null, h('span', { class: 'hl' }, '파일 찾기'))),
     h('div', { class: 'finder' }, input, button),
@@ -822,8 +953,11 @@ function filesPage() {
       h('div', { class: 'line' }, h('span', null, '고친 때'), h('div', { class: 'chips' }, PERIODS.map(([v, l]) => choice('period', v, l)), h('span', { style: 'width:10px' }),
         h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.content), onclick: () => { view.content = !view.content; if (!view.content) view.deep = []; filesPage(); } }, '내용에서도 찾기')))),
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px' }, status, sorts),
-    list));
+    list, pane));
+  document.body.classList.remove('previewing');
   draw();
+  const again = view.preview && (view.shown || []).find((x) => x.path === view.preview);
+  if (again) drawPreview(again); else view.preview = null;
   instant();
   if (!view.hits.length) input.focus();
 }
@@ -848,7 +982,7 @@ function pickFolder(done) {
   show('');
 }
 
-// ====================================================================== 문서 도구 (한글 용량 줄이기)
+// ====================================================================== 문서 도구 (개인정보 가리기 · 한글 용량 줄이기)
 
 const SHRINK_MODES = [
   ['quality', '화질 우선', '인쇄해도 또렷하게 (300 dpi)'],
@@ -857,116 +991,103 @@ const SHRINK_MODES = [
   ['mail', '메일 첨부용', '10MB 아래가 될 때까지'],
   ['target', '목표 용량', '정한 용량 아래가 될 때까지'],
 ];
+const MASK_EXTS = ['.pdf', '.hwpx', '.xlsx', '.xlsm', '.docx', '.docm', '.pptx', '.pptm'];
+const DOC_TOOLS = {
+  mask: { title: '개인정보 가리기', exts: MASK_EXTS, word: 'PDF·한글·엑셀·워드·파워포인트',
+    intro: '주민등록번호·전화번호·계좌번호 같은 개인정보를 찾아 지웁니다. 가린 글자는 복사·검색으로도 되살릴 수 없습니다.' },
+  shrink: { title: '한글 용량 줄이기', exts: ['.hwpx'], word: '한글(hwpx)',
+    intro: '한글(hwpx) 문서 속 큰 그림을 문서에 보이는 크기에 맞춰 줄여, 메일로 보내기 쉬운 용량으로 만듭니다.' },
+};
 const pct = (before, after) => (before ? Math.round((1 - after / before) * 100) : 0);
 const sameFile = (a, b) => a.toLowerCase() === b.toLowerCase();
+const extOf = (name) => (name.includes('.') ? name.split('.').pop() : '').toLowerCase();
+const fits = (tool, name) => DOC_TOOLS[tool].exts.includes(`.${extOf(name)}`);
+const docRunning = () => V.tools.mask.running || V.tools.shrink.running;
 
-function addDocs(files, quiet) {
-  const view = V.tools;
+function oldFormat(names) {                      // 옛 형식이면 새 형식으로 저장하라고 알려 줄 말
+  if (names.some((n) => /\.hwp$/i.test(n))) return 'hwp 파일은 한글에서 ‘다른 이름으로 저장 → hwpx’ 로 바꾼 뒤 넣어 주세요';
+  if (names.some((n) => /\.(xls|doc|ppt)$/i.test(n))) return '옛 형식(xls·doc·ppt)은 엑셀·워드·파워포인트에서 새 형식(xlsx·docx·pptx)으로 저장한 뒤 넣어 주세요';
+  return '';
+}
+
+function addDocs(tool, files, quiet) {
+  const view = V.tools[tool];
   let added = 0;
   for (const f of files) {
-    if (!f || !/\.hwpx$/i.test(f.name) || view.files.some((x) => sameFile(x.path, f.path))) continue;
+    if (!f || !fits(tool, f.name) || view.files.some((x) => sameFile(x.path, f.path))) continue;
     view.files.push({ ...f, status: '대기', pct: 0, message: '', result: null, error: '' });
     added++;
   }
-  if (!quiet) toast(added ? `파일 ${added}개를 넣었습니다` : '새로 넣은 파일이 없습니다 (이미 있거나 hwpx 가 아닙니다)');
+  if (!quiet) toast(added ? `파일 ${added}개를 넣었습니다` : `새로 넣은 파일이 없습니다 (이미 있거나 ${DOC_TOOLS[tool].word} 파일이 아닙니다)`);
   return added;
 }
 
-function toolsPage() {
-  const view = V.tools;
-  const list = h('div', { class: 'files' });
-  const summary = h('p', { class: 'status', 'aria-live': 'polite' });
-  const runBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => (view.running ? api('doc_stop').catch(() => {}) : run()) });
-  const clearBtn = h('button', { class: 'btn ghost', type: 'button', onclick: () => { view.files = []; view.open = null; draw(); } }, '목록 비우기');
-  view.redraw = () => { if (list.isConnected) draw(); };
+async function sendToTool(tool, path) {          // 파일 찾기에서 문서 도구로 넘긴다
+  let r;
+  try { r = await api('doc_files', { paths: [path], exts: DOC_TOOLS[tool].exts }); } catch (e) { toast(e.message); return; }
+  if (!r.files.length) { toast('파일을 찾을 수 없습니다'); return; }
+  if (V.tools[tool].running) { toast('처리가 끝난 뒤 넣어 주세요'); return; }
+  addDocs(tool, r.files, true);
+  V.tools.tab = tool;
+  go('tools');
+}
 
-  const modes = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': '줄이는 방식' });
-  const targetInput = h('input', { class: 'input mb', type: 'number', min: '0.5', step: '0.5', value: view.target, 'aria-label': '목표 용량 (MB)',
-    oninput: (e) => { view.target = e.target.value; } });
-  const drawModes = () => modes.replaceChildren(...SHRINK_MODES.map(([key, label, hint]) => h('button', { class: 'chip', type: 'button', role: 'radio', title: hint,
-    'aria-checked': String(view.mode === key), 'aria-pressed': String(view.mode === key), disabled: view.running,
-    onclick: () => { view.mode = key; drawModes(); if (key === 'target') targetInput.focus(); } }, label)),
-  view.mode === 'target' ? h('span', { class: 'mb-box' }, targetInput, 'MB') : null,
-  h('span', { class: 'mode-hint' }, SHRINK_MODES.find(([k]) => k === view.mode)[2]));
-  const skipBox = h('label', { class: 'check-line' }, h('input', { type: 'checkbox', checked: view.skip, onchange: (e) => { view.skip = e.target.checked; } }),
-    '이미 작은 그림(150KB·1500픽셀 이하)은 손대지 않기');
-
-  const row = (f) => {
-    const r = f.result;
-    const open = view.open === f.path;
-    const status = f.status === '처리 중' ? `${f.pct}% · ${f.message}`
-      : f.status === '완료' ? (r.output ? (r.target && !r.target_reached ? '완료 (목표 용량에는 못 미침)' : '완료') : '그대로 (줄일 것이 없음)')
-        : f.status === '오류' ? f.error : f.status;
-    const sizes = r && r.output ? [size(r.before), ' → ', h('strong', null, size(r.after)), h('span', { class: 'saved-pct' }, ` −${pct(r.before, r.after)}%`)] : [size(f.size)];
-    return h('div', { class: `file doc ${f.status === '오류' ? 'bad' : ''}` },
-      h('span', { class: 'ext doc', 'aria-hidden': 'true' }, 'HWPX'),
-      h('div', { style: 'min-width:0' },
-        h('div', { class: 'n', title: f.path }, f.name),
-        h('div', { class: 'p', title: f.folder }, f.folder),
-        h('div', { class: 'doc-status' }, f.status === '처리 중' ? h('progress', { max: 100, value: f.pct, 'aria-label': `${f.name} 진행` }) : null, h('span', null, status))),
-      h('div', { class: 'acts' }, h('span', { class: 'meta' }, ...sizes),
-        r && r.output ? h('button', { class: 'btn', type: 'button', onclick: () => api('open', { path: r.output }).catch((e) => toast(e.message)) }, '결과 열기') : null,
-        h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: r?.output || f.path }).catch((e) => toast(e.message)) }, '폴더'),
-        r && r.details.length ? h('button', { class: 'btn ghost', type: 'button', 'aria-expanded': String(open), onclick: () => { view.open = open ? null : f.path; draw(); } }, '그림별 결과') : null,
-        view.running ? null : h('button', { class: 'btn ghost', type: 'button', 'aria-label': `${f.name} 빼기`, onclick: () => { view.files = view.files.filter((x) => x !== f); draw(); } }, '빼기')),
-      open && r ? details(r) : null);
-  };
-  const details = (r) => h('div', { class: 'doc-details' },
-    h('p', null, `그림 ${r.images}개 중 ${r.recoded}개를 줄였습니다${r.removed ? `, 쓰지 않는 그림 ${r.removed}개를 뺐습니다` : ''}.${r.steps > 1 ? ` (${r.steps}단계까지 낮춤)` : ''}`),
-    r.notes.length ? h('p', { class: 'sub' }, r.notes.join(' · ')) : null,
-    h('table', null, h('tr', null, h('th', null, '그림'), h('th', null, '크기'), h('th', null, '용량'), h('th', null, '')),
-      r.details.map((d) => h('tr', { class: d.note ? 'kept' : '' },
-        h('td', null, d.name),
-        h('td', null, d.size_before ? (d.note ? d.size_before.join('×') : `${d.size_before.join('×')} → ${d.size_after.join('×')}`) : '—'),
-        h('td', null, d.note && d.after === d.before ? size(d.before) : `${size(d.before)} → ${size(d.after)}`),
-        h('td', null, d.note || `−${pct(d.before, d.after)}%`)))));
-
-  function draw() {
-    runBtn.textContent = view.running ? '멈추기' : '용량 줄이기';
-    runBtn.disabled = !view.running && !view.files.length;
-    clearBtn.hidden = view.running || !view.files.length;
-    drawModes();
-    skipBox.firstChild.disabled = view.running;
-    const done = view.files.filter((f) => f.result?.output);
-    const before = done.reduce((s, f) => s + f.result.before, 0), after = done.reduce((s, f) => s + f.result.after, 0);
-    const bad = view.files.filter((f) => f.status === '오류').length;
-    summary.textContent = !view.files.length ? ''
-      : [view.running ? `처리 중 · ${view.files.filter((f) => ['완료', '오류', '취소됨'].includes(f.status)).length}/${view.files.length}` : `파일 ${view.files.length}개`,
-        done.length ? `줄인 파일 ${done.length}개: ${size(before)} → ${size(after)} (−${pct(before, after)}%)` : '',
-        bad ? `오류 ${bad}개` : ''].filter(Boolean).join(' · ');
-    list.replaceChildren(...(view.files.length ? view.files.map(row) : [h('div', { class: 'empty' }, h('strong', null, '줄일 한글(hwpx) 파일을 넣어 주세요'),
-      '사진이 많이 들어간 문서일수록 많이 줄어듭니다. 원본은 그대로 두고 ‘이름_용량줄임.hwpx’ 로 따로 저장합니다.')]));
-  }
-
-  async function run() {
-    const options = view.mode === 'mail' ? { target_mb: 10 } : view.mode === 'target' ? { target_mb: Number(view.target) } : { preset: view.mode };
-    if (view.mode === 'target' && !(Number(view.target) > 0)) { toast('목표 용량을 MB 로 적어 주세요'); targetInput.focus(); return; }
-    options.skip_small = view.skip;
-    for (const f of view.files) Object.assign(f, { status: '대기', pct: 0, message: '', result: null, error: '' });
-    let job;
-    try { ({ job } = await api('doc_start', { tool: 'shrink', paths: view.files.map((f) => f.path), options })); } catch (e) { toast(e.message); return; }
-    view.running = true; view.job = job; view.redraw();
-    while (view.job === job) {
-      let r;
-      try { r = await api('doc_poll', { job }); } catch { break; }
-      if (r.stale) break;
-      for (const item of r.items) {
-        const f = view.files.find((x) => x.path === item.path);
-        if (f) Object.assign(f, item);
-      }
-      if (r.done) {
-        view.running = false;
-        const ok = r.items.filter((i) => i.result?.output).length, bad = r.items.filter((i) => i.status === '오류').length;
-        toast(r.stopped ? '멈췄습니다. 처리 중이던 파일의 원본은 그대로입니다' : `끝났습니다. ${ok}개를 줄였습니다${bad ? `, ${bad}개는 오류` : ''}`);
-        view.redraw();
-        return;
-      }
-      view.redraw();
-      await new Promise((ok) => setTimeout(ok, 300));
+// 맡긴 일을 서버에 보내고, 끝날 때까지 파일마다의 상태를 받아 온다
+async function runDocJob(view, tool, options, finished) {
+  for (const f of view.files) Object.assign(f, { status: '대기', pct: 0, message: '', result: null, error: '' });
+  let job;
+  try { ({ job } = await api('doc_start', { tool, paths: view.files.map((f) => f.path), options })); } catch (e) { toast(e.message); return; }
+  view.running = tool; view.job = job; view.open = null; view.redraw();
+  while (view.job === job) {
+    let r;
+    try { r = await api('doc_poll', { job }); } catch { break; }
+    if (r.stale) break;
+    for (const item of r.items) {
+      const f = view.files.find((x) => x.path === item.path);
+      if (f) Object.assign(f, item);
     }
-    if (view.job === job) { view.running = false; view.redraw(); }
+    if (r.done) {
+      view.running = false;
+      finished(r);
+      view.redraw();
+      return;
+    }
+    view.redraw();
+    await new Promise((ok) => setTimeout(ok, 300));
   }
+  if (view.job === job) { view.running = false; view.redraw(); }
+}
 
+function toolsPage() {
+  const tab = V.tools.tab;
+  const tabs = h('div', { class: 'tool-tabs', role: 'tablist', 'aria-label': '문서 도구' },
+    Object.entries(DOC_TOOLS).map(([key, t]) => h('button', { class: 'tool-tab', type: 'button', role: 'tab', id: `tab-${key}`, 'aria-selected': String(key === tab),
+      'aria-controls': 'tool-panel', tabindex: key === tab ? '0' : '-1',
+      onclick: () => { V.tools.tab = key; toolsPage(); },
+      onkeydown: (e) => {
+        if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+        const keys = Object.keys(DOC_TOOLS);
+        V.tools.tab = keys[(keys.indexOf(key) + (e.key === 'ArrowRight' ? 1 : keys.length - 1)) % keys.length];
+        toolsPage();
+        $(`#tab-${V.tools.tab}`)?.focus();
+      } },
+    t.title, V.tools[key].running ? h('span', { class: 'busy-dot', title: '처리 중' }) : null)));
+  const panel = h('div', { id: 'tool-panel', role: 'tabpanel', 'aria-labelledby': `tab-${tab}` });
+  main.replaceChildren(h('div', { class: 'page' },
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '문서 도구')),
+      h('p', { class: 'sub', style: 'margin:6px 0 0' }, DOC_TOOLS[tab].intro))),
+    tabs, panel));
+  (tab === 'mask' ? maskPanel : shrinkPanel)(panel);
+}
+
+// 두 도구가 함께 쓰는 틀: 끌어다 놓는 곳, 도구 줄, 파일 목록
+function docFrame(tool, panel, { options, buttons, row, summary, empty }) {
+  const view = V.tools[tool];
+  const cfg = DOC_TOOLS[tool];
+  const list = h('div', { class: 'files' });
+  const status = h('p', { class: 'status', 'aria-live': 'polite' });
+  const clearBtn = h('button', { class: 'btn ghost', type: 'button', onclick: () => { view.files = []; view.open = null; draw(); } }, '목록 비우기');
+  const add = (files) => { addDocs(tool, files); draw(); };
   const drop = h('div', { class: 'dropzone', tabindex: '-1',
     ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); },
     ondragleave: () => drop.classList.remove('over'),
@@ -974,34 +1095,231 @@ function toolsPage() {
       e.preventDefault(); drop.classList.remove('over');
       if (view.running) { toast('처리가 끝난 뒤 넣어 주세요'); return; }
       const files = [...e.dataTransfer.files];
-      const hwpx = files.filter((f) => /\.hwpx$/i.test(f.name));
-      if (!hwpx.length) { toast(files.some((f) => /\.hwp$/i.test(f.name)) ? 'hwp 파일은 한글에서 ‘다른 이름으로 저장 → hwpx’ 로 바꾼 뒤 넣어 주세요' : 'hwpx 파일만 넣을 수 있습니다'); return; }
+      const good = files.filter((f) => fits(tool, f.name));
+      if (!good.length) { toast(oldFormat(files.map((f) => f.name)) || `${cfg.word} 파일만 넣을 수 있습니다`); return; }
       toast('파일 위치를 찾는 중…');
       let r;
-      try { r = await api('doc_locate', { folders: folders(), files: hwpx.map((f) => ({ name: f.name, size: f.size, mtime: f.lastModified })) }); } catch (err) { toast(err.message); return; }
-      const added = addDocs(r.files.filter(Boolean), true);
+      try { r = await api('doc_locate', { folders: folders(), files: good.map((f) => ({ name: f.name, size: f.size, mtime: f.lastModified })) }); } catch (err) { toast(err.message); return; }
+      const added = addDocs(tool, r.files.filter(Boolean), true);
       const missing = r.files.filter((f) => !f).length;
-      toast([added ? `파일 ${added}개를 넣었습니다` : '', missing ? `${missing}개는 위치를 찾지 못했습니다. ‘파일 고르기’로 넣어 주세요 (파일 찾기에 그 폴더를 추가하면 끌어다 놓기로도 됩니다)` : ''].filter(Boolean).join(' · ') || '새로 넣은 파일이 없습니다', null, null, missing ? 7000 : 0);
+      const skipped = files.length - good.length;
+      toast([added ? `파일 ${added}개를 넣었습니다` : '',
+        missing ? `${missing}개는 위치를 찾지 못했습니다. ‘파일 고르기’로 넣어 주세요 (파일 찾기에 그 폴더를 추가하면 끌어다 놓기로도 됩니다)` : '',
+        skipped ? `다룰 수 없는 파일 ${skipped}개는 뺐습니다` : ''].filter(Boolean).join(' · ') || '새로 넣은 파일이 없습니다', null, null, missing || skipped ? 7000 : 0);
       draw();
     } },
-  h('strong', null, '한글(hwpx) 파일을 여기에 끌어다 놓으세요'),
-  h('span', null, '여러 파일을 한꺼번에 놓아도 됩니다. hwp 파일은 한글에서 hwpx 로 저장한 뒤 넣어 주세요.'),
+  h('strong', null, `${cfg.word} 파일을 여기에 끌어다 놓으세요`),
+  h('span', null, '여러 파일을 한꺼번에 놓아도 됩니다. 원본은 그대로 두고 결과를 따로 저장합니다.'),
   h('div', { class: 'chips', style: 'justify-content:center' },
-    h('button', { class: 'btn', type: 'button', onclick: () => pickDocs((files) => { addDocs(files); draw(); }) }, '파일 고르기'),
-    h('button', { class: 'btn ghost', type: 'button', onclick: () => pickDocs((files) => { addDocs(files); draw(); }, true) }, '폴더째 넣기')));
+    h('button', { class: 'btn', type: 'button', onclick: () => pickDocs(add, false, tool) }, '파일 고르기'),
+    h('button', { class: 'btn ghost', type: 'button', onclick: () => pickDocs(add, true, tool) }, '폴더째 넣기')));
 
-  main.replaceChildren(h('div', { class: 'page' },
-    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '문서 도구')),
-      h('p', { class: 'sub', style: 'margin:6px 0 0' }, '한글(hwpx) 문서 속 큰 그림을 문서에 보이는 크기에 맞춰 줄여, 메일로 보내기 쉬운 용량으로 만듭니다.'))),
-    h('h2', { class: 'tool-title' }, '한글 용량 줄이기'),
-    drop,
-    h('div', { class: 'options' }, h('div', { class: 'line' }, h('span', null, '방식'), modes), h('div', { class: 'line' }, h('span', null, '그림'), skipBox)),
-    h('div', { class: 'tool-bar' }, summary, h('span', { class: 'grow' }), clearBtn, runBtn),
-    list));
+  function draw() {
+    clearBtn.hidden = !!view.running || !view.files.length;
+    options.draw?.();
+    buttons.draw();
+    status.textContent = summary();
+    list.replaceChildren(...(view.files.length ? view.files.map((f) => row(f, draw)) : [h('div', { class: 'empty' }, ...empty)]));
+  }
+  view.redraw = () => { if (list.isConnected) draw(); const dot = $(`#tab-${tool}`); if (dot && !!dot.querySelector('.busy-dot') !== !!view.running) toolsPage(); };
+  panel.replaceChildren(drop, options.el, h('div', { class: 'tool-bar' }, status, h('span', { class: 'grow' }), ...buttons.extra || [], clearBtn, ...buttons.el), list);
   draw();
 }
 
-function pickDocs(done, wholeFolder) {          // 폴더를 돌아다니며 hwpx 파일을 골라 넣는다
+// 파일 한 줄의 공통 모양
+function docRow(f, { badge, status, meta, actions, details, warn }) {
+  return h('div', { class: `file doc ${f.status === '오류' ? 'bad' : warn ? 'warn' : ''}` },
+    h('span', { class: `ext ${EXT_KIND[extOf(f.name)] || ''}`, 'aria-hidden': 'true' }, badge),
+    h('div', { style: 'min-width:0' },
+      h('div', { class: 'n', title: f.path }, f.name),
+      h('div', { class: 'p', title: f.folder }, f.folder),
+      h('div', { class: 'doc-status' }, f.status === '처리 중' ? h('progress', f.pct >= 0 ? { max: 100, value: f.pct, 'aria-label': `${f.name} 진행` } : { 'aria-label': `${f.name} 처리 중` }) : null,
+        h('span', null, status))),
+    h('div', { class: 'acts' }, h('span', { class: 'meta' }, ...meta), ...actions),
+    details);
+}
+
+const openBtn = (path, label) => h('button', { class: 'btn', type: 'button', onclick: () => api('open', { path }).catch((e) => toast(e.message)) }, label);
+const folderBtn = (path) => h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path }).catch((e) => toast(e.message)) }, '폴더');
+const removeBtn = (view, f, draw) => (view.running ? null
+  : h('button', { class: 'btn ghost', type: 'button', 'aria-label': `${f.name} 빼기`, onclick: () => { view.files = view.files.filter((x) => x !== f); draw(); } }, '빼기'));
+const toggleBtn = (view, f, label, draw) => h('button', { class: 'btn ghost', type: 'button', 'aria-expanded': String(view.open === f.path),
+  onclick: () => { view.open = view.open === f.path ? null : f.path; draw(); } }, label);
+
+// ---------------------------------------------------------------------- 개인정보 가리기
+
+const MASK_SAVED = () => { try { const v = JSON.parse(S.settings.mask_options || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
+
+function maskPanel(panel) {
+  const view = V.tools.mask;
+  if (!view.kinds) {                             // 가릴 수 있는 항목은 서버(마스킹 엔진)에서 받아 온다
+    panel.replaceChildren(h('p', { class: 'sub' }, '불러오는 중…'));
+    api('mask_kinds').then((r) => {
+      if (!r.available) { panel.replaceChildren(h('div', { class: 'empty' }, h('strong', null, '이 실행 환경에서는 개인정보 가리기를 쓸 수 없습니다'), 'PDF 를 다루는 구성 요소(PyMuPDF)가 없습니다. WorkNote.exe 로 실행해 주세요.')); return; }
+      const saved = MASK_SAVED();
+      view.kinds = r.kinds;
+      view.on = new Set(Array.isArray(saved.kinds) ? saved.kinds.filter((k) => r.kinds.some(([c]) => c === k)) : r.kinds.filter((k) => k[2]).map((k) => k[0]));
+      Object.assign(view, { partial: !!saved.partial, meta: saved.clear_metadata !== false, ocr: saved.ocr !== false,
+        keywords: saved.keywords || '', exceptions: saved.exceptions || '' });
+      if (panel.isConnected) maskPanel(panel);
+    }).catch((e) => panel.replaceChildren(h('p', { class: 'sub' }, e.message)));
+    return;
+  }
+  const save = () => setting('mask_options', JSON.stringify({ kinds: [...view.on], partial: view.partial, clear_metadata: view.meta, ocr: view.ocr,
+    keywords: view.keywords, exceptions: view.exceptions })).catch(() => {});
+  const words = (text) => text.split(/[,\n]/).map((w) => w.trim()).filter(Boolean);
+
+  const kindChips = h('div', { class: 'chips', role: 'group', 'aria-label': '가릴 항목' });
+  const drawKinds = () => kindChips.replaceChildren(...view.kinds.map(([code, label]) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.on.has(code)),
+    disabled: !!view.running, onclick: () => { view.on.has(code) ? view.on.delete(code) : view.on.add(code); save(); drawKinds(); } }, label)),
+  h('button', { class: 'chip link', type: 'button', disabled: !!view.running, onclick: () => { view.on = new Set(view.kinds.filter((k) => k[2]).map((k) => k[0])); save(); drawKinds(); } }, '기본으로'));
+  const check = (key, label, title) => h('label', { class: 'check-line', title }, h('input', { type: 'checkbox', checked: view[key],
+    onchange: (e) => { view[key] = e.target.checked; save(); } }), label);
+  const text = (key, label, placeholder) => h('input', { class: 'input', type: 'text', value: view[key], placeholder, 'aria-label': label,
+    oninput: (e) => { view[key] = e.target.value; }, onchange: save });
+  const optEl = h('div', { class: 'options' },
+    h('div', { class: 'line' }, h('span', null, '항목'), kindChips),
+    h('div', { class: 'line' }, h('span', null, '더 가릴 말'), text('keywords', '더 가릴 말', '쉼표로 나눠 적기 (예: 홍길동, 사업 이름)')),
+    h('div', { class: 'line' }, h('span', null, '두고 볼 값'), text('exceptions', '가리지 않을 값', '가리지 않을 값 (예: 기관 대표번호 02-1234-5678)')),
+    h('div', { class: 'line' }, h('span', null, '방법'), h('div', { class: 'checks' },
+      check('partial', '일부만 가리기 (주민번호 뒷자리 등)', '알아볼 수 있게 앞부분은 남기고 나머지만 가립니다'),
+      check('meta', '작성자 같은 문서 정보도 지우기', '파일 속성의 작성자·마지막 저장한 사람 등을 지웁니다'),
+      check('ocr', '스캔한 쪽은 글자 인식으로 찾기', '그림으로만 된 쪽(스캔)의 글자를 인식해서 찾습니다. 시간이 더 걸립니다'))));
+  const inputs = () => optEl.querySelectorAll('input');
+  const options = { el: optEl, draw: () => { drawKinds(); for (const i of inputs()) i.disabled = !!view.running; } };
+
+  const scanBtn = h('button', { class: 'btn', type: 'button', title: '파일을 바꾸지 않고 무엇이 몇 건 있는지만 봅니다', onclick: () => start('scan') }, '검사만 하기');
+  const maskBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => (view.running ? stop() : start('mask')) });
+  const ledgerBtn = h('button', { class: 'btn ghost', type: 'button', title: '가린 파일과 건수를 적어 둔 대장 (PDF-Masker 와 같은 대장)', onclick: () => { download('ledger.xlsx'); toast('처리 대장을 엑셀 파일로 내려받습니다'); } }, '처리 대장');
+  const buttons = { el: [scanBtn, maskBtn], extra: [ledgerBtn], draw: () => {
+    scanBtn.hidden = !!view.running;
+    scanBtn.disabled = maskBtn.disabled = !view.running && !view.files.length;
+    maskBtn.textContent = view.running ? '멈추기' : '가리기';
+  } };
+  const stop = () => { api('doc_stop').catch(() => {}); toast('지금 처리 중인 파일을 마치고 멈춥니다'); };
+
+  function start(tool) {
+    if (!view.on.size && !words(view.keywords).length) { toast('가릴 항목을 하나 이상 고르거나 더 가릴 말을 적어 주세요'); return; }
+    const options = { kinds: [...view.on], keywords: words(view.keywords), exceptions: words(view.exceptions), partial: view.partial, clear_metadata: view.meta, ocr: view.ocr };
+    runDocJob(view, tool, options, (r) => {
+      const done = r.items.filter((i) => i.status === '완료');
+      const found = done.reduce((s, i) => s + i.result.total, 0);
+      const bad = r.items.filter((i) => i.status === '오류').length;
+      const check = done.filter((i) => needsLook(i.result)).length;
+      const tail = [bad ? `${bad}개는 오류` : '', check ? `${check}개는 직접 확인이 필요합니다` : ''].filter(Boolean).join(', ');
+      if (r.stopped) toast('멈췄습니다. 처리하지 않은 파일은 그대로입니다');
+      else if (tool === 'scan') toast(`검사를 마쳤습니다. 파일 ${done.length}개에서 ${found}건을 찾았습니다${tail ? ` (${tail})` : ''}`, null, null, tail ? 7000 : 0);
+      else toast(`끝났습니다. 파일 ${done.length}개에서 ${found}건을 가려 ‘이름_마스킹’ 파일로 저장했습니다${tail ? ` (${tail})` : ''}`, null, null, 7000);
+    });
+  }
+
+  const needsLook = (r) => r.remaining > 0 || r.image_only_pages.length > 0 || !!r.ocr_error || r.ocr_pages.length > 0;
+  const lookNotes = (r) => [
+    r.remaining ? `다시 검사했더니 ${r.remaining}건이 남아 있습니다. 결과 파일을 꼭 확인하세요.` : '',
+    r.image_only_pages.length ? `글자 정보가 없는 쪽(스캔 그림): ${r.image_only_pages.join(', ')}쪽 — 찾지 못했을 수 있으니 직접 확인하세요.` : '',
+    r.ocr_pages.length ? `글자 인식으로 찾은 쪽: ${r.ocr_pages.join(', ')}쪽 — 인식이 틀려 빠졌을 수 있으니 확인하세요.` : '',
+    r.ocr_error ? `글자 인식 실패: ${r.ocr_error}` : '',
+    ...r.notes].filter(Boolean);
+  const row = (f, draw) => {
+    const r = f.result;
+    const status = f.status === '처리 중' ? f.message
+      : f.status === '완료' ? (r.scanned ? (r.total ? `${r.total}건 찾음 (아직 가리지 않음)` : '찾은 개인정보가 없습니다') : (r.total ? `${r.total}건 가림` : '가릴 것이 없어 정리만 했습니다'))
+          + (r.remaining ? ` · ${r.remaining}건 남음` : needsLook(r) ? ' · 확인 필요' : '')
+        : f.status === '오류' ? f.error : f.status;
+    const counts = r ? r.counts.slice(0, 3).map(([k, n]) => `${k} ${n}`).join(' · ') + (r.counts.length > 3 ? ` 외 ${r.counts.length - 3}종` : '') : '';
+    const open = view.open === f.path;
+    return docRow(f, {
+      badge: extOf(f.name).slice(0, 4).toUpperCase(), status, warn: r && needsLook(r),
+      meta: [counts || size(f.size)],
+      actions: [r && r.output ? openBtn(r.output, '결과 열기') : r && r.scanned ? openBtn(f.path, '열기') : null,
+        folderBtn(r?.output || f.path),
+        r && (r.total || lookNotes(r).length) ? toggleBtn(view, f, r.scanned ? '찾은 것' : '가린 것', draw) : null,
+        removeBtn(view, f, draw)],
+      details: open && r ? h('div', { class: 'doc-details' },
+        lookNotes(r).map((n) => h('p', { class: 'look' }, n)),
+        r.total ? h('table', null, h('tr', null, h('th', null, '위치'), h('th', null, '종류'), h('th', null, '값 (일부만 보임)')),
+          r.findings.map((x) => h('tr', null, h('td', null, x.where || '—'), h('td', null, x.kind), h('td', null, x.value)))) : null,
+        r.total > r.findings.length ? h('p', { class: 'sub' }, `외 ${r.total - r.findings.length}건은 줄였습니다.`) : null) : null,
+    });
+  };
+  const summary = () => {
+    if (!view.files.length) return '';
+    const done = view.files.filter((f) => f.status === '완료');
+    const bad = view.files.filter((f) => f.status === '오류').length;
+    return [view.running ? `${view.running === 'scan' ? '검사' : '가리는'} 중 · ${view.files.filter((f) => ['완료', '오류', '취소됨'].includes(f.status)).length}/${view.files.length}` : `파일 ${view.files.length}개`,
+      done.length ? `${done.reduce((s, f) => s + f.result.total, 0)}건 ${done.every((f) => f.result.scanned) ? '찾음' : '처리'}` : '',
+      bad ? `오류 ${bad}개` : ''].filter(Boolean).join(' · ');
+  };
+  docFrame('mask', panel, { options, buttons, row, summary,
+    empty: [h('strong', null, '개인정보를 가릴 파일을 넣어 주세요'), '‘검사만 하기’로 무엇이 몇 건 있는지 먼저 보고, ‘가리기’로 ‘이름_마스킹’ 파일을 만듭니다. 결과 파일은 보내기 전에 한 번 열어 확인해 주세요.'] });
+}
+
+// ---------------------------------------------------------------------- 한글 용량 줄이기
+
+function shrinkPanel(panel) {
+  const view = V.tools.shrink;
+  const modes = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': '줄이는 방식' });
+  const targetInput = h('input', { class: 'input mb', type: 'number', min: '0.5', step: '0.5', value: view.target, 'aria-label': '목표 용량 (MB)',
+    oninput: (e) => { view.target = e.target.value; } });
+  const drawModes = () => modes.replaceChildren(...SHRINK_MODES.map(([key, label, hint]) => h('button', { class: 'chip', type: 'button', role: 'radio', title: hint,
+    'aria-checked': String(view.mode === key), 'aria-pressed': String(view.mode === key), disabled: !!view.running,
+    onclick: () => { view.mode = key; drawModes(); if (key === 'target') targetInput.focus(); } }, label)),
+  view.mode === 'target' ? h('span', { class: 'mb-box' }, targetInput, 'MB') : null,
+  h('span', { class: 'mode-hint' }, SHRINK_MODES.find(([k]) => k === view.mode)[2]));
+  const skipBox = h('label', { class: 'check-line' }, h('input', { type: 'checkbox', checked: view.skip, onchange: (e) => { view.skip = e.target.checked; } }),
+    '이미 작은 그림(150KB·1500픽셀 이하)은 손대지 않기');
+  const options = { el: h('div', { class: 'options' }, h('div', { class: 'line' }, h('span', null, '방식'), modes), h('div', { class: 'line' }, h('span', null, '그림'), skipBox)),
+    draw: () => { drawModes(); skipBox.firstChild.disabled = !!view.running; } };
+
+  const runBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => (view.running ? api('doc_stop').catch(() => {}) : run()) });
+  const buttons = { el: [runBtn], draw: () => { runBtn.textContent = view.running ? '멈추기' : '용량 줄이기'; runBtn.disabled = !view.running && !view.files.length; } };
+
+  function run() {
+    const options = view.mode === 'mail' ? { target_mb: 10 } : view.mode === 'target' ? { target_mb: Number(view.target) } : { preset: view.mode };
+    if (view.mode === 'target' && !(Number(view.target) > 0)) { toast('목표 용량을 MB 로 적어 주세요'); targetInput.focus(); return; }
+    options.skip_small = view.skip;
+    runDocJob(view, 'shrink', options, (r) => {
+      const ok = r.items.filter((i) => i.result?.output).length, bad = r.items.filter((i) => i.status === '오류').length;
+      toast(r.stopped ? '멈췄습니다. 처리 중이던 파일의 원본은 그대로입니다' : `끝났습니다. ${ok}개를 줄였습니다${bad ? `, ${bad}개는 오류` : ''}`);
+    });
+  }
+
+  const row = (f, draw) => {
+    const r = f.result;
+    const status = f.status === '처리 중' ? `${f.pct}% · ${f.message}`
+      : f.status === '완료' ? (r.output ? (r.target && !r.target_reached ? '완료 (목표 용량에는 못 미침)' : '완료') : '그대로 (줄일 것이 없음)')
+        : f.status === '오류' ? f.error : f.status;
+    return docRow(f, {
+      badge: 'HWPX', status,
+      meta: r && r.output ? [size(r.before), ' → ', h('strong', null, size(r.after)), h('span', { class: 'saved-pct' }, ` −${pct(r.before, r.after)}%`)] : [size(f.size)],
+      actions: [r && r.output ? openBtn(r.output, '결과 열기') : null, folderBtn(r?.output || f.path),
+        r && r.details.length ? toggleBtn(view, f, '그림별 결과', draw) : null, removeBtn(view, f, draw)],
+      details: view.open === f.path && r ? h('div', { class: 'doc-details' },
+        h('p', null, `그림 ${r.images}개 중 ${r.recoded}개를 줄였습니다${r.removed ? `, 쓰지 않는 그림 ${r.removed}개를 뺐습니다` : ''}.${r.steps > 1 ? ` (${r.steps}단계까지 낮춤)` : ''}`),
+        r.notes.length ? h('p', { class: 'sub' }, r.notes.join(' · ')) : null,
+        h('table', null, h('tr', null, h('th', null, '그림'), h('th', null, '크기'), h('th', null, '용량'), h('th', null, '')),
+          r.details.map((d) => h('tr', { class: d.note ? 'kept' : '' },
+            h('td', null, d.name),
+            h('td', null, d.size_before ? (d.note ? d.size_before.join('×') : `${d.size_before.join('×')} → ${d.size_after.join('×')}`) : '—'),
+            h('td', null, d.note && d.after === d.before ? size(d.before) : `${size(d.before)} → ${size(d.after)}`),
+            h('td', null, d.note || `−${pct(d.before, d.after)}%`))))) : null,
+    });
+  };
+  const summary = () => {
+    if (!view.files.length) return '';
+    const done = view.files.filter((f) => f.result?.output);
+    const before = done.reduce((s, f) => s + f.result.before, 0), after = done.reduce((s, f) => s + f.result.after, 0);
+    const bad = view.files.filter((f) => f.status === '오류').length;
+    return [view.running ? `처리 중 · ${view.files.filter((f) => ['완료', '오류', '취소됨'].includes(f.status)).length}/${view.files.length}` : `파일 ${view.files.length}개`,
+      done.length ? `줄인 파일 ${done.length}개: ${size(before)} → ${size(after)} (−${pct(before, after)}%)` : '',
+      bad ? `오류 ${bad}개` : ''].filter(Boolean).join(' · ');
+  };
+  docFrame('shrink', panel, { options, buttons, row, summary,
+    empty: [h('strong', null, '줄일 한글(hwpx) 파일을 넣어 주세요'), '사진이 많이 들어간 문서일수록 많이 줄어듭니다. 원본은 그대로 두고 ‘이름_용량줄임.hwpx’ 로 따로 저장합니다.'] });
+}
+
+function pickDocs(done, wholeFolder, tool) {    // 폴더를 돌아다니며 파일을 골라 넣는다
+  const { exts, word } = DOC_TOOLS[tool];
   const body = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': wholeFolder ? '넣을 폴더 고르기' : '넣을 파일 고르기' });
   let seq = 0;
   const show = async (path) => {
@@ -1009,15 +1327,15 @@ function pickDocs(done, wholeFolder) {          // 폴더를 돌아다니며 hwp
     let r, files = [];
     try {
       r = await api('dirs', { path });
-      if (r.path && !wholeFolder) files = (await api('doc_folder', { path: r.path })).files;
+      if (r.path && !wholeFolder) files = (await api('doc_folder', { path: r.path, exts })).files;
     } catch (e) { if (mine === seq) toast(e.message); return; }
     if (mine !== seq) return;
     const checks = files.map((f) => h('input', { type: 'checkbox', checked: true, 'aria-label': f.name }));
     const addFolder = async () => {
       let res;
-      try { res = await api('doc_folder', { path: r.path, recursive: true }); } catch (e) { toast(e.message); return; }
+      try { res = await api('doc_folder', { path: r.path, exts, recursive: true }); } catch (e) { toast(e.message); return; }
       closeScrim();
-      if (!res.files.length) { toast('이 폴더(하위 폴더 포함)에 hwpx 파일이 없습니다'); return; }
+      if (!res.files.length) { toast(`이 폴더(하위 폴더 포함)에 ${word} 파일이 없습니다`); return; }
       done(res.files);
       if (res.truncated) toast('파일이 너무 많아 2,000개까지만 넣었습니다');
     };
@@ -1025,14 +1343,82 @@ function pickDocs(done, wholeFolder) {          // 폴더를 돌아다니며 hwp
       h('div', { class: 'dirs' }, r.parent != null ? h('button', { type: 'button', onclick: () => show(r.parent) }, '‹ 위 폴더로') : null,
         r.dirs.map((d) => h('button', { class: 'dir', type: 'button', onclick: () => show(d.path) }, d.name)),
         files.map((f, i) => h('label', { class: 'pick' }, checks[i], h('span', { class: 'grow' }, f.name), h('small', null, size(f.size)))),
-        !r.dirs.length && !files.length ? h('p', { class: 'sub', style: 'margin:8px 10px' }, r.path ? '이 폴더에는 하위 폴더도 hwpx 파일도 없습니다.' : '') : null),
+        !r.dirs.length && !files.length ? h('p', { class: 'sub', style: 'margin:8px 10px' }, r.path ? `이 폴더에는 하위 폴더도 ${word} 파일도 없습니다.` : '') : null),
       h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'),
-        wholeFolder ? h('button', { class: 'btn primary', type: 'button', disabled: !r.path, onclick: addFolder }, '이 폴더의 hwpx 모두 넣기 (하위 폴더 포함)')
-          : h('button', { class: 'btn primary', type: 'button', disabled: !files.length, onclick: () => { const picked = files.filter((_, i) => checks[i].checked); closeScrim(); done(picked); } }, files.length ? `고른 파일 넣기` : '파일이 있는 폴더로 가세요')));
+        wholeFolder ? h('button', { class: 'btn primary', type: 'button', disabled: !r.path, onclick: addFolder }, `이 폴더의 파일 모두 넣기 (하위 폴더 포함)`)
+          : h('button', { class: 'btn primary', type: 'button', disabled: !files.length, onclick: () => { const picked = files.filter((_, i) => checks[i].checked); closeScrim(); done(picked); } }, files.length ? '고른 파일 넣기' : '파일이 있는 폴더로 가세요')));
     body.querySelector('button')?.focus();
   };
   openScrim(body);
   show('');
+}
+
+// ====================================================================== 새 버전 (업데이트)
+
+const UPD = { result: null, polling: false };
+const autoUpdate = () => S.settings.update_auto !== '0';
+function drawAbout() {
+  const r = UPD.result;
+  $('#about').replaceChildren(`v${S.version} · `, r?.state === 'new' ? h('strong', { class: 'new-version' }, `새 버전 ${r.release.version}`) : '이 PC 에만 저장');
+}
+async function checkUpdate(quiet) {
+  let r;
+  try { r = await api('update_check'); } catch (e) { if (!quiet) toast(e.message); return null; }
+  UPD.result = r;
+  drawAbout();
+  if (quiet && r.state === 'new') toast(`업무수첩 새 버전 ${r.release.version} 이 나왔습니다`, '살펴보기', openUpdate, 12000);
+  return r;
+}
+function openUpdate() {
+  const body = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '업무수첩 업데이트' });
+  const draw = (busy) => {
+    const r = UPD.result, up = UPD.state;
+    const lines = [];
+    const foot = [h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기')];
+    if (up?.state === 'downloading') {
+      lines.push(h('p', null, `새 버전 ${up.version} 을 내려받는 중… ${up.pct}%`), h('progress', { max: 100, value: up.pct, style: 'width:100%' }),
+        h('p', { class: 'sub' }, '다 받으면 맞는 파일인지 확인한 뒤 업무수첩을 다시 엽니다. 적던 글은 저장해 둡니다.'));
+      foot.length = 0;
+    } else if (up?.state === 'restarting') {
+      lines.push(h('p', null, h('strong', null, '새 버전으로 다시 여는 중입니다…')), h('p', { class: 'sub' }, '잠시 뒤 새 창이 열립니다. 이 창은 닫혀도 됩니다.'));
+      foot.length = 0;
+    } else if (busy) {
+      lines.push(h('p', { class: 'sub' }, '새 버전을 확인하는 중…'));
+    } else if (!r) {
+      lines.push(h('p', null, `지금 버전은 ${S.version} 입니다.`));
+    } else if (r.state === 'error') {
+      lines.push(h('p', null, '새 버전을 확인하지 못했습니다.'), h('p', { class: 'sub' }, `인터넷이 막혀 있을 수 있습니다. (${r.error})`));
+    } else if (r.state === 'latest') {
+      lines.push(h('p', null, `지금 버전 ${S.version} 이 가장 새 버전입니다.`));
+    } else {
+      lines.push(h('p', null, h('strong', null, `새 버전 ${r.release.version}`), ` 이 나왔습니다. (지금 ${S.version})`));
+      if (r.release.notes) lines.push(h('pre', { class: 'release-notes' }, r.release.notes));
+      if (up?.state === 'error') lines.push(h('p', { class: 'look' }, up.error));
+      if (r.self_update && r.release.can_self_update) foot.push(h('button', { class: 'btn primary', type: 'button', onclick: start }, '지금 업데이트'));
+      else lines.push(h('p', { class: 'sub' }, r.self_update ? '이 버전은 자동으로 바꿀 수 없습니다. 릴리스 페이지에서 WorkNote.exe 를 받아 바꿔 주세요.' : '파이썬으로 실행 중이라 직접 바꿀 수 없습니다. 저장소를 새로 받아 주세요.'));
+      foot.splice(1, 0, h('button', { class: 'btn ghost', type: 'button', onclick: () => api('update_page').catch((e) => toast(e.message)) }, '릴리스 페이지'));
+    }
+    if (foot.length && !(r?.state === 'new')) foot.push(h('button', { class: 'btn primary', type: 'button', disabled: !!busy, onclick: async () => { draw(true); await checkUpdate(false); draw(); } }, '새 버전 확인'));
+    body.replaceChildren(h('h2', null, '업무수첩 업데이트'), ...lines,
+      up?.state === 'downloading' || up?.state === 'restarting' ? null : h('label', { class: 'check-line', style: 'margin:12px 0 0' },
+        h('input', { type: 'checkbox', checked: autoUpdate(), onchange: (e) => setting('update_auto', e.target.checked ? '1' : '0') }), '켤 때 새 버전이 있는지 확인하기'),
+      h('p', { class: 'fine', style: 'margin-top:10px' }, '버전 번호만 확인하며, 문서나 자료는 보내지 않습니다.'),
+      foot.length ? h('div', { class: 'dialog-foot' }, foot) : null);
+  };
+  async function start() {
+    await flushAll();
+    try { UPD.state = await api('update_start'); } catch (e) { toast(e.message); return; }
+    draw();
+    while (UPD.state.state === 'downloading') {
+      await new Promise((ok) => setTimeout(ok, 400));
+      try { UPD.state = await api('update_poll'); } catch { UPD.state = { ...UPD.state, state: UPD.state.pct >= 100 ? 'restarting' : 'error', error: '프로그램과 연결이 끊겼습니다.' }; }
+      if (body.isConnected) draw();
+    }
+    if (UPD.state.state === 'restarting' && !body.isConnected) { openScrim(body); draw(); }
+  }
+  openScrim(body);
+  draw();
+  body.querySelector('.btn.primary, .btn')?.focus();
 }
 
 // ====================================================================== 통합 검색 (Ctrl+K)
@@ -1047,8 +1433,12 @@ function openPalette() {
     { kind: '만들기', title: '새 쪽지', run: async () => { await create('stickies', { color: 'yellow' }); go('stickies'); } },
     { kind: '만들기', title: '새 회의록', run: async () => { const d = new Date(); go('meetings', (await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
-    { kind: '자료', title: '자료 백업 (파일로 내려받기)', run: () => { download('backup.db'); toast('백업 파일을 내려받습니다'); } },
-    { kind: '자료', title: '백업에서 되살리기', run: restoreBackup },
+    ...(MOBILE ? [] : [
+      { kind: '자료', title: '자료 백업 (파일로 내려받기)', run: () => { download('backup.db'); toast('백업 파일을 내려받습니다'); } },
+      { kind: '자료', title: '백업에서 되살리기', run: restoreBackup },
+      { kind: '설정', title: '새 버전 확인 (업데이트)', run: openUpdate }]),
+    { kind: '자료', title: MOBILE ? 'PC 와 자료 주고받기' : '휴대폰과 자료 주고받기', run: openTransfer },
+    { kind: '설정', title: 'AI 정리 설정 (회의록)', run: () => (MOBILE ? toast('AI 정리는 PC 의 업무수첩에서 씁니다') : openAiSettings()) },
   ];
   const find = (q) => {
     if (!q.trim()) return commands;
@@ -1059,7 +1449,7 @@ function openPalette() {
     for (const a of S.actions) if (matches(`${a.task} ${a.owner}`, q)) out.push({ kind: '할 일', title: a.task, desc: [a.owner, a.done ? '완료' : ''].filter(Boolean).join(' · '), run: () => (a.meeting_id ? go('meetings', a.meeting_id) : go('home')) });
     for (const s of S.stickies) if (matches(s.body, q)) out.push({ kind: '쪽지', title: firstLine(s.body, '빈 쪽지'), run: () => go('stickies') });
     out.sort((x, y) => matches(y.title, q) - matches(x.title, q));      // 이름·제목에 맞는 것을 먼저 (나머지 순서는 그대로)
-    out.push({ kind: '파일', title: `‘${q.trim()}’ 파일 찾기`, desc: '내 PC 에서', run: () => { Object.assign(V.files, { text: q.trim(), hits: [], deep: [], limit: 200 }); go('files'); } });
+    if (!MOBILE) out.push({ kind: '파일', title: `‘${q.trim()}’ 파일 찾기`, desc: '내 PC 에서', run: () => { Object.assign(V.files, { text: q.trim(), hits: [], deep: [], limit: 200 }); go('files'); } });
     return out.slice(0, 40);
   };
   let found = [], at = 0;
@@ -1119,7 +1509,7 @@ async function restoreBackup() {                 // 자동으로 남긴 백업�
     const file = picker.files[0];
     if (file) confirm(file.name, async () => api('restore', null, await file.arrayBuffer()));
   } });
-  const label = (b) => `${b.auto ? '자동 백업' : '되살리기 전 자료'} · ${dayLabel(stampOf(b.mtime))} ${stampOf(b.mtime).slice(11)}`;
+  const label = (b) => `${b.auto ? '자동 백업' : b.name.startsWith('합치기') ? '합치기 전 자료' : '되살리기 전 자료'} · ${dayLabel(stampOf(b.mtime))} ${stampOf(b.mtime).slice(11)}`;
   box.replaceChildren(h('h2', null, '백업에서 되살리기'),
     h('p', { class: 'sub', style: 'margin:0' }, saved.length ? '되돌릴 때를 고르세요. 날마다 한 번 자동으로 남기는 백업과, 되살리기 직전에 남겨 둔 자료입니다.' : '아직 자동으로 남긴 백업이 없습니다. 내려받아 둔 백업 파일이 있으면 고르세요.'),
     saved.length ? h('div', { class: 'dirs' }, saved.map((b) => h('button', { type: 'button', onclick: () => confirm(label(b), () => api('restore_saved', { name: b.name })) }, label(b), h('small', { class: 'sub', style: 'float:right' }, size(b.size))))) : null,
@@ -1129,19 +1519,51 @@ async function restoreBackup() {                 // 자동으로 남긴 백업�
   box.querySelector('button').focus();
 }
 
+function openTransfer() {                        // 휴대폰판 ↔ PC: 옮기기 파일(.json)로 자료를 주고받아 합친다
+  const other = MOBILE ? 'PC' : '휴대폰·태블릿';
+  const picker = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    try {
+      await flushAll();
+      const { result } = await api('merge', null, await file.arrayBuffer());
+      sessionStorage.setItem('notice', result.added || result.updated ? `${file.name} 을 합쳤습니다. 새 항목 ${result.added}개, 고친 항목 ${result.updated}개` : `${file.name} 에 새로운 것이 없었습니다`);
+      location.reload();
+    } catch (e) { toast(e.message); }
+  } });
+  const box = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${other}${MOBILE ? '와' : '과'} 자료 주고받기` },
+    h('h2', null, `${other}${MOBILE ? '와' : '과'} 자료 주고받기`),
+    h('p', { class: 'sub', style: 'margin:0' }, `메모·연락처·회의록(손글씨 포함)·할 일·쪽지를 옮기기 파일(.json) 하나로 주고받습니다. 받은 쪽에서 ‘합치기’를 하면 새 항목은 더하고, 같은 항목은 더 늦게 고친 쪽을 남깁니다. 지운 것은 옮겨지지 않습니다.`),
+    h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '보내기'), h('p', { class: 'sub' }, MOBILE ? '파일을 만들어 메일·메신저·USB 로 PC 에 보냅니다.' : '파일을 내려받아 휴대폰으로 보냅니다.')),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => download('move.json') }, '옮기기 파일 만들기')),
+    h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '받기'), h('p', { class: 'sub' }, `${other}에서 만든 옮기기 파일을 지금 자료에 합칩니다.${MOBILE ? '' : ' 합치기 전 자료는 백업으로 따로 남깁니다.'}`)),
+      h('button', { class: 'btn', type: 'button', onclick: () => picker.click() }, '받은 파일 합치기…')),
+    h('p', { class: 'fine', style: 'margin:0' }, '옮기기 파일에는 회의 내용과 연락처가 그대로 들어 있습니다. 보낸 뒤에는 메신저·메일에서 지워 주세요. 설정과 AI 키는 들어가지 않습니다.'),
+    h('div', { class: 'dialog-foot' }, picker, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기')));
+  openScrim(box);
+  box.querySelector('.btn.primary').focus();
+}
+
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
-  else if (e.key === 'Escape') { if (!closeScrim()) closeLayer(); }
+  else if (e.key === 'Escape') { if (!closeScrim() && !closeInkPad() && !closePreview()) closeLayer(); }
 });
 $('#palette-open').addEventListener('click', openPalette);
 $('#theme').addEventListener('click', toggleTheme);
-$('#backup').addEventListener('click', () => { download('backup.db'); toast('백업 파일을 내려받습니다'); });
-$('#restore').addEventListener('click', restoreBackup);
-window.addEventListener('beforeunload', (e) => { if (V.tools.running) e.preventDefault(); });     // 용량 줄이는 중에 닫으면 묻는다
+$('#backup')?.addEventListener('click', () => { download('backup.db'); toast('백업 파일을 내려받습니다'); });
+$('#restore')?.addEventListener('click', restoreBackup);
+$('#about').addEventListener('click', () => (MOBILE ? openTransfer() : openUpdate()));
+window.addEventListener('beforeunload', (e) => { if (docRunning()) e.preventDefault(); });     // 문서 도구가 처리 중일 때 닫으면 묻는다
 window.addEventListener('dragover', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });    // 창 아무 데나 놓아도 파일이 브라우저로 열리지 않게
 window.addEventListener('drop', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });
-window.addEventListener('pagehide', () => { flushAll(); navigator.sendBeacon(`/api/bye?t=${TOKEN}`, '{}'); });
-setInterval(() => api('ping').catch(() => {}), 20000);
+$('#transfer').addEventListener('click', openTransfer);
+if (MOBILE) {
+  window.addEventListener('pagehide', () => { flushAll(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); });     // 휴대폰은 앱을 내릴 때 저장한다
+} else {
+  window.addEventListener('pagehide', () => { flushAll(); navigator.sendBeacon(`/api/bye?t=${TOKEN}`, '{}'); });
+  setInterval(() => api('ping').catch(() => {}), 20000);
+}
 
 (async function boot() {
   try {
@@ -1150,11 +1572,12 @@ setInterval(() => api('ping').catch(() => {}), 20000);
     main.replaceChildren(h('div', { class: 'empty' }, h('strong', null, '자료를 불러오지 못했습니다'), '업무수첩을 다시 실행해 주세요.'));
     return;
   }
-  if (S.backup_dir) $('#backup').title = `날마다 한 번 자동으로도 백업합니다 (최근 7일)\n${S.backup_dir}`;
-  $('#about').textContent = `v${S.version} · 이 PC 에만 저장`;
+  if (S.backup_dir && $('#backup')) $('#backup').title = `날마다 한 번 자동으로도 백업합니다 (최근 7일)\n${S.backup_dir}`;
+  if (MOBILE) $('#about').textContent = `v${S.version} · 이 기기에만 저장`; else drawAbout();
   applyTheme();
   render();
   const notice = sessionStorage.getItem('notice');
   if (notice) { sessionStorage.removeItem('notice'); toast(notice); }
   if (S.notice) toast(S.notice, '알겠습니다', () => {}, 60000);
+  if (!MOBILE && autoUpdate()) setTimeout(() => checkUpdate(true), 4000);       // 켤 때 새 버전 확인 (조용히, 실패해도 알리지 않는다)
 })();

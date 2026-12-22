@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import re
 import sqlite3
@@ -87,6 +88,12 @@ def format_phone(text: str) -> str:
     return raw
 
 
+def merge_key(table: str, row: dict) -> str:
+    """두 기기의 자료에서 같은 항목을 알아보는 열쇠: 만든 때 + 이름(제목·이름·할 일·쪽지 첫 줄)."""
+    name = {"notes": "title", "contacts": "name", "meetings": "title", "actions": "task", "stickies": "body"}[table]
+    return f"{row.get('created', '')}|{str(row.get(name, '')).strip()[:40]}"
+
+
 def matches(row: dict, query: str) -> bool:
     """찾을 말(띄어 쓴 낱말 모두)이 이 줄에 들어 있는지. 첫소리(ㅎㄱㄷ)와 줄표 없는 전화번호로도 찾는다."""
     words = query.casefold().split()
@@ -140,6 +147,8 @@ class Store:
                     if c not in have:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column(c)}")
             self.db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            # 회의록 손글씨 (쪽마다 획 목록, JSON). 크기가 커서 처음 불러올 때 보내지 않고 회의록을 열 때 따로 읽는다.
+            self.db.execute("CREATE TABLE IF NOT EXISTS inks (meeting_id INTEGER PRIMARY KEY, data TEXT NOT NULL, updated TEXT NOT NULL DEFAULT '')")
 
     def close(self) -> None:
         self.db.close()
@@ -174,6 +183,7 @@ class Store:
         with self.db:
             if table == "meetings":
                 self.db.execute("DELETE FROM actions WHERE meeting_id = ?", [row_id])
+                self.db.execute("DELETE FROM inks WHERE meeting_id = ?", [row_id])
             self.db.execute(f"DELETE FROM {table} WHERE id = ?", [row_id])
 
     def get(self, table: str, row_id: int) -> dict | None:
@@ -195,7 +205,7 @@ class Store:
             )
             self.db.execute(
                 "DELETE FROM meetings WHERE trim(title || place || attendees || agenda || content || decisions) = '' "
-                "AND id NOT IN (SELECT meeting_id FROM actions)"
+                "AND id NOT IN (SELECT meeting_id FROM actions) AND id NOT IN (SELECT meeting_id FROM inks)"
             )
             self.db.execute("DELETE FROM stickies WHERE trim(body) = ''")
             self.db.execute("DELETE FROM actions WHERE meeting_id = 0 AND trim(task) = ''")
@@ -221,6 +231,29 @@ class Store:
             "SELECT count(*) FROM actions WHERE meeting_id = ? AND done = 0", [meeting_id]
         ).fetchone()[0]
 
+    def ink(self, meeting_id: int) -> str:
+        row = self.db.execute("SELECT data FROM inks WHERE meeting_id = ?", [meeting_id]).fetchone()
+        return row["data"] if row else ""
+
+    def set_ink(self, meeting_id: int, data: str) -> None:
+        """손글씨를 저장한다. 빈 값이면 지운다."""
+        with self.db:
+            if data:
+                self.db.execute("INSERT OR REPLACE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)", [meeting_id, data, now()])
+                self.db.execute("UPDATE meetings SET updated = ? WHERE id = ?", [now(), meeting_id])
+            else:
+                self.db.execute("DELETE FROM inks WHERE meeting_id = ?", [meeting_id])
+
+    def ink_pages(self) -> dict[int, int]:
+        """손글씨가 있는 회의록과 그 쪽 수."""
+        out = {}
+        for r in self.db.execute("SELECT meeting_id, data FROM inks"):
+            try:
+                out[r["meeting_id"]] = len(json.loads(r["data"]).get("pages") or [])
+            except (ValueError, AttributeError):
+                pass
+        return out
+
     def next_meeting(self, meeting_id: int, when: str) -> int:
         """이 회의를 이어 다음 회의를 만든다: 이름·장소·참석자를 옮기고, 끝내지 못한 할 일은 새 회의로 넘긴다."""
         m = self.get("meetings", meeting_id)
@@ -244,6 +277,9 @@ class Store:
         for label, key in (("안건", "agenda"), ("회의 내용", "content"), ("결정 사항", "decisions")):
             if (m[key] or "").strip():
                 lines += ["", f"■ {label}", m[key].strip()]
+        pages = self.ink_pages().get(meeting_id, 0)
+        if pages:
+            lines += ["", f"■ 손글씨 메모 {pages}쪽 (업무수첩에 그림으로 있음)"]
         todo = self.actions(meeting_id)
         if todo:
             lines += ["", "■ 할 일"]
@@ -391,6 +427,92 @@ class Store:
                 added += 1
         return added, skipped
 
+    # ------------------------------------------------------------ 휴대폰판과 주고받기 (JSON)
+
+    def export_data(self) -> dict:
+        """휴대폰판·다른 PC 로 옮길 자료 전체. 설정과 API 키는 넣지 않는다."""
+        inks = {str(r["meeting_id"]): r["data"] for r in self.db.execute("SELECT meeting_id, data FROM inks")}
+        return {"app": "worknote", "v": 1, "exported": now(), "tables": {t: self.all(t) for t in SCHEMA}, "inks": inks}
+
+    def merge_data(self, data: dict) -> dict[str, int]:
+        """옮겨 온 자료를 지금 자료에 합친다. 같은 항목(만든 때가 같은 것)은 더 늦게 고친 쪽을 남기고,
+        없는 항목은 더한다. 지운 것은 옮겨지지 않는다. 더한 수와 바꾼 수를 돌려준다."""
+        if not isinstance(data, dict) or data.get("app") != "worknote" or not isinstance(data.get("tables"), dict):
+            raise ValueError("업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.")
+        self.keep_copy("합치기 전")
+        added = updated = 0
+        ids: dict[str, dict[int, int]] = {t: {} for t in SCHEMA}
+        newer: dict[int, bool] = {}                     # 회의록마다 받은 쪽이 더 새것인지 (손글씨를 바꿀지)
+
+        def rows(table):
+            got = data["tables"].get(table) or []
+            return [r for r in got if isinstance(r, dict)] if isinstance(got, list) else []
+
+        def clean(table, r):
+            out = {}
+            for c in SCHEMA[table]:
+                v = r.get(c, 0 if c in INT_COLUMNS else "")
+                out[c] = (int(v) if str(v).lstrip("-").isdigit() else 0) if c in INT_COLUMNS else ("" if v is None else str(v))
+            return out
+
+        with self.db:
+            for table in ("notes", "contacts", "meetings", "stickies", "actions"):
+                mine: dict[str, list[dict]] = {}
+                for r in self.all(table):
+                    mine.setdefault(r["created"], []).append(r)
+                incoming = rows(table)
+                stamps: dict[str, int] = {}
+                for r in incoming:
+                    stamps[str(r.get("created") or "")] = stamps.get(str(r.get("created") or ""), 0) + 1
+                used: set[int] = set()                  # 이미 짝을 지은 항목 (하나에 둘을 겹쳐 쓰지 않게)
+                for r in incoming:
+                    values = clean(table, r)
+                    if table == "actions" and values["meeting_id"]:
+                        values["meeting_id"] = ids["meetings"].get(values["meeting_id"], -1)
+                        if values["meeting_id"] < 0:
+                            continue                    # 회의록을 못 찾은 할 일
+                    stamp_c, stamp_u = str(r.get("created") or now()), str(r.get("updated") or now())
+                    # 같은 항목 찾기: 만든 때가 같고 이름도 같으면 같은 것. 이름이 다르면(고친 경우) 그때 만든 것이
+                    # 양쪽에 하나씩뿐일 때만 같은 것으로 본다. 헷갈리면 덮어쓰지 않고 새로 더한다.
+                    same = [o for o in mine.get(stamp_c, []) if o["id"] not in used]
+                    named = [o for o in same if merge_key(table, o) == merge_key(table, {**values, "created": stamp_c})]
+                    alone = len(same) == 1 and len(mine.get(stamp_c, [])) == 1 and stamps.get(stamp_c, 0) == 1
+                    old = named[0] if named else (same[0] if alone else None)
+                    their = int(r["id"]) if str(r.get("id", "")).isdigit() else None
+                    if old is not None:
+                        used.add(old["id"])
+                        is_newer = stamp_u > old["updated"]
+                        if is_newer and any(values[c] != old[c] for c in values):
+                            sets = ", ".join(f"{c} = ?" for c in [*values, "updated"])
+                            self.db.execute(f"UPDATE {table} SET {sets} WHERE id = ?", [*values.values(), stamp_u, old["id"]])
+                            updated += 1
+                        if their is not None:
+                            ids[table][their] = old["id"]
+                            if table == "meetings":
+                                newer[old["id"]] = is_newer
+                        continue
+                    cols = [*values, "created", "updated"]
+                    cur = self.db.execute(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                                          [*values.values(), stamp_c, stamp_u])
+                    mine.setdefault(stamp_c, []).append({**values, "id": cur.lastrowid, "created": stamp_c, "updated": stamp_u})
+                    used.add(cur.lastrowid)
+                    if their is not None:
+                        ids[table][their] = cur.lastrowid
+                        if table == "meetings":
+                            newer[cur.lastrowid] = True
+                    added += 1
+            inks = data.get("inks") if isinstance(data.get("inks"), dict) else {}
+            for their_id, ink in inks.items():
+                mid = ids["meetings"].get(int(their_id)) if str(their_id).isdigit() else None
+                if not mid or not isinstance(ink, str) or not ink:
+                    continue
+                here = self.db.execute("SELECT data FROM inks WHERE meeting_id = ?", [mid]).fetchone()
+                if here is None or (newer.get(mid) and here["data"] != ink):
+                    self.db.execute("INSERT OR REPLACE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)", [mid, ink, now()])
+                    if here is not None:
+                        updated += 1
+        return {"added": added, "updated": updated}
+
     # ------------------------------------------------------------ 백업
 
     def backup(self, dest: str | Path) -> None:
@@ -422,8 +544,18 @@ class Store:
             old.unlink(missing_ok=True)
         return target
 
+    def keep_copy(self, label: str) -> Path | None:
+        """자료를 크게 바꾸기 직전의 사본을 backups 에 '복원 전_날짜_시각.db' 처럼 남긴다."""
+        folder = self.backup_dir()
+        if folder is None or self.is_empty():
+            return None
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{label}_{datetime.now():%Y%m%d_%H%M%S}.db"
+        self.backup(target)
+        return target
+
     def backups(self) -> list[dict]:
-        """backups 폴더의 백업 파일들 (새것부터). 자동 백업과 '복원 전' 사본."""
+        """backups 폴더의 백업 파일들 (새것부터). 자동 백업과 '복원 전'·'합치기 전' 사본."""
         folder = self.backup_dir()
         if folder is None or not folder.is_dir():
             return []
@@ -458,10 +590,7 @@ class Store:
                     raise ValueError("백업 파일이 망가져 읽을 수 없습니다.")
                 if not {"notes", "contacts", "meetings"} <= tables:
                     raise ValueError("업무수첩 백업 파일(.db)이 아닙니다.")
-                folder = self.backup_dir()
-                if folder is not None and not self.is_empty():
-                    folder.mkdir(parents=True, exist_ok=True)
-                    self.backup(folder / f"복원 전_{datetime.now():%Y%m%d_%H%M%S}.db")
+                self.keep_copy("복원 전")
                 source.backup(self.db)
             finally:
                 source.close()

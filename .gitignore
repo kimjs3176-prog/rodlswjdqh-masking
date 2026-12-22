@@ -11,3 +11,5 @@ pdf_masker/LICENSES.txt
 *.pdf
 
 file_version_info.txt
+dist-notices/
+site/
