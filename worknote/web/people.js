@@ -361,23 +361,28 @@ function twins(list) {
 // '김가람 과장, 총무팀 이나래' 처럼 적은 참석자에 맞는 연락처. 이름이 같은 사람이 여럿이고 소속으로도 가릴 수 없으면 엉뚱한 사람일 수 있어 뺀다
 const squash = (s) => String(s || '').replace(/\s/g, '').toLowerCase();
 function named(list, text) {
-  const out = [];
-  for (const part of String(text || '').split(/[,，/·;\n]+/)) {
+  const out = [], has = (t) => list.some((c) => squash(c.name) && squash(t).includes(squash(c.name)));
+  // '김가람/대한물산' 은 한 사람, '김가람/이나래' 는 두 사람
+  const parts = String(text || '').split(/[,，·;\n]+/).flatMap((p) => { const bits = p.split('/'); return bits.length > 1 && bits.every(has) ? bits : [bits.join(' ')]; });
+  for (const part of parts) {
     const words = part.replace(/[()[\]]/g, ' ').split(/\s+/).filter(Boolean).map((w) => w.replace(/님$/, '')), spans = new Map();      // '남궁 라온' 처럼 띄어 적은 이름도
-    for (let i = 0; i < words.length; i++) for (let n = 1; n < 5 && i + n <= words.length; n++) spans.set(words.slice(i, i + n).join('').toLowerCase(), [i, n]);
-    let found = list.filter((c) => spans.has(squash(c.name)) && squash(c.name));
-    if (!found.length) continue;
-    // 이름과 직위를 뺀 나머지는 소속으로 본다. 적은 소속이 연락처와 다르면 이름만 같은 다른 사람일 수 있다
-    const [i, n] = spans.get(squash(found[0].name)), where = words.filter((w, k) => (k < i || k >= i + n) && w.length > 1 && !TITLE_RX.test(w) && !/^\d|^(?:참석|불참|온라인|대면|비대면|배석|외부|내부|예정|외)$/.test(w)).map(squash);
-    const fits = (c) => [c.org, c.dept].filter((x) => x?.trim()).some((x) => where.some((w) => squash(x).includes(w) || w.includes(squash(x))));
-    if (where.length) found = found.filter((c) => fits(c) || (found.length === 1 && !c.org?.trim() && !c.dept?.trim()));
-    if (found.length === 1 && !out.includes(found[0])) out.push(found[0]);
+    for (let i = 0; i < words.length; i++) for (let n = 1; n < 5 && i + n <= words.length; n++) spans.set(squash(words.slice(i, i + n).join('')), [i, i + n]);
+    let names = [...new Set(list.map((c) => squash(c.name)).filter((n) => n && spans.has(n)))];
+    names = names.filter((a) => !names.some((b) => b !== a && b.length > a.length && spans.get(b)[0] <= spans.get(a)[0] && spans.get(b)[1] >= spans.get(a)[1]));      // '이 나래' 는 나래가 아니라 이나래
+    names.sort((a, b) => spans.get(a)[0] - spans.get(b)[0]);
+    // 이름과 직위를 뺀 나머지는 소속으로 본다. 하나라도 연락처와 다르면 이름만 같은 다른 사람일 수 있다
+    const where = words.filter((w, k) => !names.some((n) => k >= spans.get(n)[0] && k < spans.get(n)[1]) && !TITLE_RX.test(w) && !/^(?:외|및|등|\d{1,3}[명인]?|0\d[\d-]{7,}|불참|온라인|대면|비대면|배석|(?:참석|참여)?(?:예정|자)?|참석|참여|[&+-])$/.test(w)).map(squash);
+    const fits = (c) => where.every((w) => [c.org, c.dept].some((x) => x && w.length > 1 && squash(x).includes(w)));
+    for (const n of names) {
+      let found = list.filter((c) => squash(c.name) === n);
+      if (where.length) found = found.filter((c) => fits(c) || (found.length === 1 && !c.org?.trim() && !c.dept?.trim() && where.every((w) => w.length > 1)));
+      if (found.length === 1 && !out.includes(found[0])) out.push(found[0]);
+    }
   }
   return out;
 }
-
 // 이메일 칸에서 주소 하나 ('이름 <주소>' 나 여럿을 적은 칸이면 처음 것)
-const mailOf = (c) => /[^\s@;,<>()[\]]+@[^\s@;,<>()[\]]+/.exec(c.email || '')?.[0] || '';
+const mailOf = (c) => /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/.exec(c.email || '')?.[0] || '';
 
 const api = { mailOf, FIELDS, parse, samePerson, fill, twins, named };
 if (typeof window !== 'undefined') window.People = api;

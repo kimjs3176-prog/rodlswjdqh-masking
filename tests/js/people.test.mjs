@@ -113,3 +113,11 @@ test("적은 소속이 연락처와 다르면 이름이 같아도 고르지 않�
   assert.deepEqual(ids("남궁 라온, alex kim, 새길물산 박다온"), [5, 6, 7]);
   assert.deepEqual(["최마루 <maru@example.com>", "a@example.com; b@example.com", "없음", ""].map((email) => P.mailOf({ email })), ["maru@example.com", "a@example.com", "", ""]);
 });
+
+test("소속이 하나라도 다르면, 이름의 일부만 같으면 고르지 않는다", () => {
+  const list = [["김가람", "한빛상사", "총무팀"], ["김가람", "한빛상사", "영업팀"], ["박다온", "서울특별시", "주택과"], ["최마루", "한빛상사", "1팀"], ["하나", "", ""], ["나래", "", ""], ["이나래", "대한", ""]].map(([name, org, dept], id) => ({ id, name, org, dept }));
+  const ids = (t) => P.named(list, t).map((c) => c.id);
+  for (const t of ["대한물산 총무팀 김가람", "대한물산 영업팀 김가람", "부산 주택과 박다온", "박다온(서울특별시교육청)", "최마루/대한물산", "최마루(3팀)", "최마루(3M)", "이나래(대한항공)", "정 하나"]) assert.deepEqual(ids(t), [], t);
+  assert.deepEqual([ids("총무팀 김가람"), ids("최마루(1팀) 과장"), ids("이 나래 과장"), ids("최마루/박다온"), ids("최마루 박다온"), ids("최마루 외 3명")], [[0], [3], [6], [3, 2], [3, 2], [3]]);
+  assert.deepEqual(["a@b.kr/c@d.kr", "mailto:a@b.kr", "'a@b.kr'", "가@나"].map((email) => P.mailOf({ email })), ["a@b.kr", "a@b.kr", "a@b.kr", ""]);
+});

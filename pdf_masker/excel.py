@@ -220,8 +220,10 @@ class _Walker:
                         self.columns.clear()
                 else:
                     if blank and self.columns and starts_table(
-                            [c.value for c in row if isinstance(c.value, str)],
-                            [(self.columns[c.column], c.value) for c in row if c.column in self.columns and isinstance(c.value, str)]):
+                            [str(c.value) for c in row if c.value is not None],
+                            [(self.columns[c.column], c.value) for c in row if c.column in self.columns and isinstance(c.value, str)],
+                            [x.value for c in row if c.column in self.columns for k in (1, 2)
+                             if (x := ws._cells.get((c.row + k, c.column))) is not None and isinstance(x.value, str)]):
                         self.columns.clear()         # 이름 목록은 사이에 한 줄을 비우는 일이 있다. 새 표의 머리글이 나올 때만 끝낸다
                     blank = 0
                 self.pieces(row, no, name)

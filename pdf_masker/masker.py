@@ -103,7 +103,7 @@ def note_unsure(result: MaskResult, opts: "MaskOptions", kind: str | None, text:
     """'성명' 열의 칸에서 이름일지도 모르는데 가리지 않은 것을 적어 둔다. 한 칸에 여럿이면 하나씩 본다."""
     if kind != "name" or not (opts.kinds is None or "name" in opts.kinds) or len(text) > 200:
         return
-    for m in re.finditer(r"[^,，/·;\n]+", text):
+    for m in re.finditer(r"[^,，/·;&\n]+", text):
         if any(x.kind in ("name", MANUAL_KIND) and x.start < m.end() and m.start() < x.end for x in matches):
             continue
         rest = "".join(" " if any(x.start <= at < x.end for x in matches) else text[at] for at in range(m.start(), m.end())).strip()
@@ -222,9 +222,19 @@ def _columns(blocks: list, carry: list | None = None, forms: list | None = None,
     def in_row(box: fitz.Rect) -> bool:
         return any(abs((x[3].y0 + x[3].y1) - (box.y0 + box.y1)) < box.height * 0.6 and (x[3].x0 >= box.x1 or x[3].x1 <= box.x0) for x in lines)
 
+    def under(at: int, head: fitz.Rect) -> list[str]:
+        """lines 의 at 번째부터 그 열에 있는 글 둘."""
+        out: list[str] = []
+        for _, _, part, box, other in lines[at:]:
+            if min(box.x1, head.x1 + head.height) - max(box.x0, head.x0 - head.height) > 0.5 * min(box.width, head.width):
+                out.append(part)
+                if other or len(out) > 1:
+                    break
+        return out
+
     for head, kind, before in heads:
         bottom, tall, near, above, odd, over, done = head.y1, head.height, False, None, [], "", True
-        for i, start, part, box, other in lines:
+        for at, (i, start, part, box, other) in enumerate(lines):
             if (not before and box.y0 < head.y1 - 1) or min(box.x1, head.x1 + tall) - max(box.x0, head.x0 - tall) <= 0.5 * min(box.width, head.width):
                 continue
             named = next(column_pieces(kind, part), None) is not None
@@ -236,13 +246,16 @@ def _columns(blocks: list, carry: list | None = None, forms: list | None = None,
                     above, over = box, part
                     continue
                 if above is not None and box.y0 - above.y1 < 2 * tall and starts_table(
-                        [x[2] for x in lines if abs((x[3].y0 + x[3].y1) - (above.y0 + above.y1)) < tall], [(kind, over)]):
+                        [x[2] for x in lines if abs((x[3].y0 + x[3].y1) - (above.y0 + above.y1)) < tall], [(kind, over)], under(at, head)):
                     done = False
                     break                  # 바로 위에 다른 머리글이 있는 새 표
                 bottom, near = box.y0, True
             if other or box.y0 - bottom > 8 * tall:
                 done = False
                 break                      # 다른 표의 머리글이거나 멀리 떨어진 글
+            if not named and near and starts_table([x[2] for x in lines if abs((x[3].y0 + x[3].y1) - (box.y0 + box.y1)) < tall], [(kind, part)], under(at + 1, head)):
+                done = False
+                break                      # 바로 아래에 이어진 다른 표
             if not named and kind in ("name", "person") and len(part.strip()) > 12 and re.search("[가-힣]", part) and not in_row(box):
                 done = False
                 break                      # 표가 끝나고 본문이 이어진다

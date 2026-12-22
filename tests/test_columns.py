@@ -318,3 +318,64 @@ def test_pdf_long_cell_does_not_end_the_list_and_tail_is_told(tmp_path):
     with fitz.open(tmp_path / "o.pdf") as out:
         assert "이나래" not in out[0].get_text()
     assert [n for n in r.notes if "1곳" in n and "Bo" in n]
+
+
+def test_member_heads_and_rates_beside_the_name_head(tmp_path):
+    for head in ("대의원 이름", "시의원 이름", "의원 이름"):
+        assert column_kind(head) == "name"
+    for rate in ("성공률", "진척률", "하락률"):
+        assert [r[1] for r in sheet(tmp_path, [["연번", "성명", rate], [1, "공석", "-"], [2, "김가람", "90%"], [3, "이나래", "80%"]])] == ["성명", "공석", "***", "***"]
+
+
+def test_tables_after_a_blank_row(tmp_path):
+    for rows in ([["구분", "주제", "진행", "준비물"], ["가", "화합", "1", "2"]], [["구분", "권역", "인구"], ["가", "호남", "1"]], [["번호", "안건", "발의"], ["가", "고용", "1"]]):
+        assert sheet(tmp_path, [["연번", "성명"], [1, "김가람"], [None], *rows])[3:] == [r + [None] * (max(map(len, rows)) - len(r)) for r in rows]
+    for odd in (["구분", None, "금액"], [2, "쩐반득", "주소", "번호"], [2, "외국인명", "5"]):
+        assert sheet(tmp_path, [["연번", "성명", "금액"], [1, "김가람", 5], [None], odd, [3, "박다온", 5]])[4][1] == "***"
+
+
+def test_unsure_note_lists_likely_names():
+    from pdf_masker.patterns import looks_unsure
+
+    for text in "김제임스 김가람A Kim LEE ①소피아 王小明 바트바야르 다온 압둘라 수실라 보람 쩐반득".split() + ["Trần Thị Hoa", "Nguyễn Văn An", "田中 太郎", "존 스미스", "김 가 람 이"]:
+        assert looks_unsure("name", text), text
+
+
+def test_dressed_names(tmp_path):
+    for text in ("- 김가람", "김가람 & 이나래", "이나래 (총무팀 과장, 3급)", "총무팀장 김가람", "총무팀 김가람 과장"):
+        out = sheet(tmp_path, [["성명"], [text]])[1][0]
+        assert "가람" not in out and "나래" not in out, text
+    for text in ("민원실 안내문", "교육과 강의실", "인사과 심사표", "홍보부 현수막", "한국 대학 연합회"):
+        assert sheet(tmp_path, [["성명"], [text]])[1][0] == text
+
+
+def test_pdf_second_table_below_is_left_alone(tmp_path):
+    doc = fitz.open()
+    page = doc.new_page()
+    rows = [["연번", "성명", "부서"], ["1", "김가람", "총무"], ["2", "이나래", "총무"], ["항목", "개선 방안", "시기"], ["가", "소득 기준에서 재산으로 확대", ""], ["나", "강화", "1"], ["다", "조정", "2"]]
+    for y, row in enumerate(rows):
+        for x, t in enumerate(row):
+            if t:
+                page.insert_text((60 + x * 110, 60 + y * 24), t, fontname="korea", fontsize=11)
+    doc.save(tmp_path / "a.pdf")
+    mask_file(tmp_path / "a.pdf", tmp_path / "o.pdf", OPTS)
+    with fitz.open(tmp_path / "o.pdf") as out:
+        text = out[0].get_text()
+    assert "강화" in text and "조정" in text and "김가람" not in text and "이나래" not in text
+
+
+@pytest.mark.parametrize("group", [["구분", "계약직", "인원"], ["구분", "기술직", ""], ["직종", "사무직", "등급"]])
+def test_group_rows_do_not_end_the_list(tmp_path, group):
+    rows = [["연번", "성명", "부서"], ["1", "김가람", "총무"], None, group, ["2", "이나래", "총무"], ["3", "박다온", "총무"]]
+    assert [r[1] for r in sheet(tmp_path, [r or [None] * 3 for r in rows])] == ["성명", "***", None, group[1], "***", "***"]
+    doc = fitz.open()
+    page = doc.new_page()
+    for y, row in enumerate(r for r in rows if r):
+        for x, t in enumerate(row):
+            if t:
+                page.insert_text((60 + x * 110, 60 + y * 24), t, fontname="korea", fontsize=11)
+    doc.save(tmp_path / "a.pdf")
+    mask_file(tmp_path / "a.pdf", tmp_path / "o.pdf", OPTS)
+    with fitz.open(tmp_path / "o.pdf") as out:
+        text = out[0].get_text()
+    assert group[1] in text and not any(n in text for n in ("김가람", "이나래", "박다온"))

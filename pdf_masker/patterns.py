@@ -206,6 +206,7 @@ _NOT_COLUMN_NAMES = set("""
 전세 전시 전원 전임자 전입 전자 전체 전출 전화기 정기 정보화 정비 정수 정수기 정책 제외 제작 제조 제한 조경 조교 조교수 조달 조리 조리사 조립 조무사 조사 조장 조직 주관 주말 주무 주무관 주문 주민 주사 주사보 주소 주주 주차 주차비 주최 주황 지급 지난 지도
 지도관 지도사 지부 지사 지역 지역본부 지원자 지출 지회 진단 진료 진행자 진흥 차관 차기 차단 차량 차액 채권 채소 채용 천막 천연 천장 최고 최대 최소 최저 최종 최초 추가 추진 추천 탁구 탁송 편도 편성 편집 표본 표시 표준 표지 하늘 하도급 하반기 하수도 하역
 하자 하천 하청 학부모 학생 한글 한식 한우 함정 허가 허브 허용 현장 현황판 형제 홍보 홍삼 황사 황색 황토 후임 후임자
+경쟁률 사용률 가동률 성공률 진척률 노출률 명중률 하락률 이탈률 연구직 기술직 사무직 권역 비목 주제
 업무 사업 과제 단체 기관 회사 업체 품목 제품 문서 서류 자료 내용 목록 일정 회의 행사 교육 박람회 반찬 배터리 손잡이 어묵 우산 은행잎 이재민 조율 공책 연필 지게차 서예반 인문학 심전도 주소록 주소지 고향 현주소 강서 김포 진도 지급액 지급일 강의료 강의비
 강남 강당 강동구 강릉 강릉시 강북 강사료 강서 강서구 강수량 강의명 강좌 강좌명 고객명 고객사 고도 고모 고무 고사리 고성군 고시원 고흥 고흥군 공고 공급 공급자 공무원 공사명 공제 공제액 교육 구로 구로구 구청 국수 금속 금일 금천구 기관장 기록물 기본급 기부 기수
 기온 기장 기준일 김제 김천 김포 김포시 김해 김해시 남구 남동생 남문 남편 남해 노부모 노약자 노원구 도라지 도면 도봉구 도자기 마을 마포구 명일 반기 반원 방수 방식 방학 배송 배송비 배송지 배점 백만원 변동률 상여 서구 서귀포 서문 서산 서산시 서초구 석재 석탄
@@ -225,14 +226,14 @@ _NAME_STEMS = set("이용 이상 정수 정기 이동 신용 이번 전기 정�
                   "이해 이중 김해 조경 신장 안성 장성 안동 홍성 고성 이정 정보 채용".split())
 _NAME_STEMS_OFFICE = set("정보 인사 지원 채용 임원 장비 전기 이용 정기".split())      # 그 가운데 '정보실', '인사국' 처럼 부서 이름으로 더 흔한 것
 # 업무 낱말에 한 글자를 붙인 꼴이지만 사람 이름으로 흔한 것
-_ALSO_NAMES = set("배정원 배정자 배수인 조수일 정규일 하동원 조원일 최종일 강원일 전원일 남원일".split())
+_ALSO_NAMES = set("이재민 배정원 배정자 배수인 조수일 정규일 하동원 조원일 최종일 강원일 전원일 남원일".split())
 _ALSO_NAMES_IN_NAME = _ALSO_NAMES | {"강동구", "강서구"}
 _JOB_NAME = re.compile(r"성\s*명|이\s*름|성\s*함")
 # '제품 이름', '파일 이름' 처럼 사람이 아닌 것의 이름. 여기 없는 말은 사람 이름으로 본다 (놓치는 것보다 낫다)
 _THING_NAME = re.compile(
     r"(?:제품|상품|품목|물품|비품|부품|자재|재료|원료|파일|폴더|문서|서류|자료|서식|양식|시트|부서|조직|기관|회사|업체|기업|법인|단체|모임|동아리|학교|학원|유치원|어린이집|학과|학급|과목|과정|강좌|강의|수업|교육|훈련"
     r"|사업|과제|행사|축제|대회|캠프|회의|프로젝트|프로그램|시스템|서비스|장비|기계|기기|도구|공구|약품|농약|비료|품종|작물|작목|농장|나무|동물|식물|가축|반려견|반려동물|강아지|고양이|도시|나라|국가|지역|지점|장소|건물|시설|회의실|교실|마을|도로"
-    r"|센터|매장|가게|상점|점포|마트|식당|호텔|병원|의원|약국|연구소|거래처|협력사|협회|조합|공장|창고|사무실|사무소|본부|지사|작품|모델|변수|항목|필드|컬럼|규정|법령|계정|그룹|도메인|서버|컴퓨터|프린터|차량|도서|영화|노래|메뉴|음식|요리|게임"
+    r"|센터|매장|가게|상점|점포|마트|식당|호텔|병원|약국|연구소|거래처|협력사|협회|조합|공장|창고|사무실|사무소|본부|지사|작품|모델|변수|항목|필드|컬럼|규정|법령|계정|그룹|도메인|서버|컴퓨터|프린터|차량|도서|영화|노래|메뉴|음식|요리|게임"
     r"|브랜드|은행|상표|사이트|시험|자격증|훈장|그림|사진|(?:^|[\s/·(])(?:팀|방|역|길|꽃|책|곡|열|차|표|상|법|약|앱|검사))\s*이\s*름"
 )
 _PERSON_HEAD = re.compile(
@@ -300,43 +301,61 @@ _HEAD_WORDS = set("""
 """.split())
 
 
+_TABLE_WORDS = {"구분", "연번", "순번", "번호", "항목", "비목"}        # 머리글에만 쓰는 말
+
+
 def _is_head(text: str) -> bool:
     bare = re.sub(r"\s", "", text)
     return (bare in _HEAD_WORDS or re.fullmatch(r"[가-힣]{1,8}(?:번호|일자|금액|여부)", bare) is not None
             or (len(bare) > 2 and re.fullmatch(r"[가-힣]{2,8}명", bare) is not None and not _is_name("name", bare)))
 
 
-def starts_table(row, own) -> bool:
+def _goes_on(kind: str, below) -> bool:
+    """머리글처럼 보이는 줄 아래(below)에 이름이 이어지면 '구분 | 계약직' 같은 구역 줄이다. 두 글자는 낱말과 가릴 수 없어 세지 않는다."""
+    return any(len(re.sub(r"\s", "", piece)) > 2 for text in below for _, piece, _ in column_pieces(kind, text))
+
+
+def starts_table(row, own, below=()) -> bool:
     """이어지던 목록 아래의 한 줄(row)이 새 표의 머리글로 보이는지. own 은 목록 열에 있는 글들 [(열 종류, 글)].
 
-    '업체 | 김가람 | 정상' 처럼 값에도 머리글로 쓰는 말이 오므로, 목록 열의 글이 머리글이거나 그런 말이 둘은 있어야 한다."""
-    if any(next(column_pieces(kind, text), None) for kind, text in own):
+    '업체 | 김가람 | 정상' 처럼 값에도 머리글로 쓰는 말이 오므로, 목록 열의 글이 머리글이거나 그런 말이 둘은 있어야 한다.
+    below 는 목록 열에서 그 아래에 이어지는 글 몇 개."""
+    own = [(kind, text) for kind, text in own if text.strip()]
+    if not own or any(next(column_pieces(kind, text), None) for kind, text in own) or any(re.fullmatch(r"\s*[\d.,%]+\s*", text) for text in row):
+        return False                               # 숫자가 있으면 값이 적힌 줄이다
+    if any(_goes_on(kind, below) for kind, _ in own):
         return False
+    if any(re.sub(r"\s", "", text) in _TABLE_WORDS for text in row):
+        return True
     return any(_is_head(text) for _, text in own) or sum(_is_head(text) for text in row) > 1
 
 
 # 이름 칸에 이름 대신 적는 말
 _NO_NAME = set("공석 채용예정 여백 이하여백 소계 총계 합계 누계 미정 미배정 모집중 해당없음 추후통보 추후결정 학번 지도교수 지원동기 상동 위와같음".split())
-_FOREIGN_FIRST = set("응쩐짠팜레도티쯔왕첸장리")        # 한글로 적은 외국 이름의 첫 글자로 흔한 것
+_NO_NAME_ENDS = tuple("팀과부실국률율비액표서증용편직급권군청지안장류품")        # 이름이 아닌 세 글자 이상의 말에 흔한 끝
 
 
 def looks_unsure(kind: str | None, text: str) -> bool:
     """'성명' 열에 있는데 이름으로 보지 않은 글 가운데 이름일 수 있는 것. 외국 이름, 네 글자 이름, 이름에 다른 글이 붙은 것."""
     if kind != "name" or column_kind(text) or text.lstrip().startswith("※"):
         return False
-    plain = re.sub(r"\S+@\S+|\d+\s*[년월일명인회차]|[^\w\s가-힣]|[\d_]", " ", text).split()
-    bare = "".join(plain)
-    words = _NOT_NAMES | _NOT_COLUMN_NAMES | _NO_NAME
-    if not 2 <= len(bare) <= 30 or bare in words or "*" in text or all(w in words for w in plain):
+    if "*" in text:
         return False
-    if re.fullmatch(r"[A-Za-z]+", bare):
-        return len(bare) > 3
-    if re.search(r"\b[A-Z][A-Za-z]+\s+[A-Z][A-Za-z]+", text):
+    plain = re.sub(r"\S+@\S+|\d+\s*[년월일명인회차구세]|[\W\d_]", " ", text).split()
+    words = _NOT_NAMES | _NOT_COLUMN_NAMES | _NO_NAME
+    other = [w for w in plain if not re.search("[가-힣]", w)]
+    if any(len(w) > 1 for w in other):             # 로마자나 한자로 적은 이름
+        return len(plain) < 7
+    plain = [k for k in (re.sub(r"[^가-힣]", "", w) for w in plain) if k]
+    bare = "".join(plain)
+    if not 2 <= len(bare) <= 12 or bare in words or len(plain) > 4 or all(w in words for w in plain):
+        return False
+    if all(len(w) == 1 for w in plain):
         return True
-    if len(plain) > 3 or (len(plain) > 1 and re.search(r"[다요음함됨]$", bare)):
+    if len(plain) > 3 or (len(plain) > 1 and re.search(r"[다요음함됨끝]$|[을를의에]\s", " ".join(plain))):
         return False                               # 문장
-    return any(re.fullmatch(r"[가-힣]{2,6}", w) and w not in words and w[:2] not in words and w[0] in _SURNAMES | _FOREIGN_FIRST
-               and not w.endswith((*_NOT_NAME_ENDS, "팀", "과", "부", "실", "국")) for w in plain)
+    return any(2 <= len(w) <= 6 and w not in words and (w[:2] not in words or (len(w) == 4 and w[0] in "김이박최정"))
+               and not w.endswith(_NOT_NAME_ENDS) and (len(w) < 3 or _is_name("name", w) or not w.endswith(_NO_NAME_ENDS)) for w in plain)
 
 
 def column_prev(kind: str | None, text: str) -> str | None:
@@ -358,11 +377,13 @@ _HIDDEN_NAME = re.compile(r"^\s*(?:[가-힣]?\*{1,3}[가-힣]?|[가-힣]{2}\*[�
 
 def is_filled(kind: str, text: str) -> bool:
     """머리글 바로 오른쪽 글이 그 머리글의 값인지 ('성명 | 홍길동'). 그러면 열 머리글이 아니라 양식의 이름표일 수 있다. 이미 가린 값도 값이다."""
+    if text.strip().endswith("률"):                 # '성명 | 성공률' 은 머리글이 나란한 것이다
+        return False
     return bool(_HIDDEN_NAME.match(text)) or next(column_pieces("person" if kind == "name" else kind, text), None) is not None
 
 
-_COLUMN_PIECE = re.compile(r"[^,，/·;\n]+")
-_NAME_DRESS = re.compile(r"^\s*(?:\d{1,3}\s*[.)]\s*)?(?P<m>[가-힣][가-힣 ]*?)\s*(?:\([^()]{1,15}\)|외\s*\d+\s*[명인]|귀하|님|씨|[*※]+|[\s(/]*(?:[☎☏✆]|(?i:tel|hp|h\.p|mobile|phone|[tmh](?=[.:\s]))|전화|휴대폰|핸드폰|연락처)?[\s.:)]*(?:\+?\d[\d\-.() ]{6,}|(?<=\s)\S+@\S+)[\s\S]*)?\s*$")
+_COLUMN_PIECE = re.compile(r"[^,，/·;&\n]+")
+_NAME_DRESS = re.compile(r"^\s*(?:\d{1,3}\s*[.)]\s*|[-•○●▶▷■□*※①-⑳]\s*)?(?P<m>[가-힣][가-힣 ]*?)\s*(?:\([^()]{1,15}\)?|외\s*\d+\s*[명인]|귀하|님|씨|[*※]+|[\s(/]*(?:[☎☏✆]|(?i:tel|hp|h\.p|mobile|phone|[tmh](?=[.:\s]))|전화|휴대폰|핸드폰|연락처)?[\s.:)]*(?:\+?\d[\d\-.() ]{6,}|(?<=\s)\S+@\S+)[\s\S]*)?\s*$")
 
 
 def column_pieces(kind: str | None, text: str):
@@ -381,8 +402,8 @@ def column_pieces(kind: str | None, text: str):
         if dressed and column_prev(kind, dressed.group("m")):
             yield m.start() + dressed.start("m"), dressed.group("m"), "성명"
         elif dressed and kind == "name":           # '총무팀 박다온': 앞에 부서가 붙은 이름
-            last = re.search(r"\s([가-힣]{3,4})$", dressed.group("m"))
-            if last and re.search(r"(?:팀|과|부|실|국|처|소|센터|본부|지사|회사|학교|대학)\s", dressed.group("m")) and _is_name("name", last[1]):
+            last = re.search(rf"(?:팀|과|부|실|국|처|소|센터|본부|지사|회사|학교|대학)장?\s+([가-힣]{{3,4}})(?:\s*{_TITLE})?$", dressed.group("m"))
+            if last and last[1][0] in "김이박최정강조윤장임오서권황송류홍손배백허심곽신한남선" and last[1][-1] not in "실표" and _is_name("name", last[1]):
                 yield m.start() + dressed.start("m") + last.start(1), last[1], "성명"
 
 

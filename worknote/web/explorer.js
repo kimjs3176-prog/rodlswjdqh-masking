@@ -155,13 +155,16 @@ function renameMany(fs, done) {
       if (pairs.length) { await repathAll(pairs); done(pairs); }
       return { ...r, pairs };
     };
-    const why = ({ stuck, backed }) => `${baseName(stuck[0][0])}: ${stuck[0][1]}${backed ? '. 이름이 섞이지 않게 나머지도 그대로 두었습니다' : ''}`;
+    const why = ({ stuck, backed }) => `${baseName(stuck[0][0])}: ${stuck[0][1]}${!backed ? '' : [...now.values()].some((p) => /~바꾸는중/.test(p)) ? '. 이름을 되돌리지 못한 파일도 있습니다. 파일을 닫고 다시 눌러 주세요' : '. 이름이 섞이지 않게 나머지도 그대로 두었습니다'}`;
+    const moved = () => [...now].filter(([k, p]) => k !== p);
+    const restore = async () => {                // 처음 이름으로. 막힌 것이 있으면 파일을 닫은 뒤 다시 할 수 있게
+      const back = Renames.steps(moved().map(([k, p]) => ({ file: { ...asFile(p), first: k }, name: baseName(k) })));
+      const b = await run(back.map((s) => [s.file.first, s.name]), '되돌리는 중');
+      if (moved().length) toast(`되돌리지 못한 것이 있습니다. ${b.stuck.length ? why(b) : ''}`, '다시 되돌리기', restore, 20000); else toast(`파일 ${b.pairs.length}개의 이름을 되돌렸습니다`);
+    };
     const r = await run(todo.map((s) => [s.file.path, s.name]), '이름을 바꾸는 중');
-    if (r.pairs.length) toast(`파일 ${r.pairs.length}개의 이름을 바꿨습니다`, r.made.length ? '되돌리기' : null, r.made.length ? async () => {
-      const b = await run(r.made.slice().reverse(), '되돌리는 중');
-      if (b.stuck.length) toast(`되돌리지 못한 것이 있습니다. ${why(b)}`, null, null, 8000); else toast(`파일 ${b.pairs.length}개의 이름을 되돌렸습니다`);
-    } : null, 10000);
-    if (r.stuck.length) toast(`${r.stuck.length > 1 && !r.backed ? `${r.stuck.length}개는 바꾸지 못했습니다. ` : ''}${why(r)}`, null, null, 8000);
+    if (r.made.length) toast(`파일 ${r.pairs.length}개의 이름을 바꿨습니다`, '되돌리기', restore, 10000);
+    if (r.stuck.length) toast(`${r.stuck.length > 1 && !r.backed ? `${r.stuck.length}개는 바꾸지 못했습니다. ` : ''}${why(r)}`, r.backed && moved().length ? '원래 이름으로' : null, restore, r.backed && moved().length ? 20000 : 8000);
   } }, h('h2', null, `파일 ${fs.length}개의 이름 바꾸기`),
   h('div', { class: 'rename-fields' }, text('find', '찾을 글자', '예: (초안)'), text('to', '바꿀 글자', '비우면 지웁니다'), text('before', '앞에 붙이기'), text('after', '뒤에 붙이기'), text('base', '통째로 새 이름', '예: 붙임 → 붙임_01, 붙임_02'),
     h('div', { class: 'rename-field' }, h('span', null, '번호'), h('div', { class: 'checks' }, number, start, '부터'))),
