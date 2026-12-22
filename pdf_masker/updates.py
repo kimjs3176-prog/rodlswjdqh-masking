@@ -157,8 +157,19 @@ def install(new_exe: Path, exe: Path, launch: bool = True) -> None:
         os.replace(old, exe)          # 되돌리기
         raise UpdateError(f"새 프로그램 파일을 놓을 수 없어 원래대로 되돌렸어요 ({exc}).") from None
     if launch:
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        subprocess.Popen([str(exe)], cwd=str(exe.parent), close_fds=True, creationflags=flags)
+        start(exe)
+
+
+def start(exe: Path) -> None:
+    """새 exe 를 지금 프로그램과 떨어진 프로세스로 켠다.
+
+    PyInstaller 는 exe 가 켠 같은 exe 에 풀어 둔 임시 폴더(_MEI…)를 물려주는데, 이 프로그램이 끝나면 그 폴더가 지워진다.
+    물려주는 표시를 떼어 새로 풀게 한다.
+    """
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI_", "_MEIPASS"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    subprocess.Popen([str(exe), "--clean"], cwd=str(exe.parent), env=env, close_fds=True, creationflags=flags)
 
 
 def cleanup_old(exe: Path | None = None) -> bool:

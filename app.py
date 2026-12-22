@@ -1,7 +1,30 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """exe 로 묶을 때의 시작점. 더블클릭하면 창이 열린다."""
 
+import os
+import subprocess
 import sys
+
+FLAGS = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+
+def restart_clean() -> bool:
+    """1.17.0 까지의 업데이트가 켠 프로그램이면 곧바로 깨끗하게 다시 켠다 (True 면 여기서 끝낸다).
+
+    그 버전들은 앞 프로그램의 임시 폴더를 물려주고, 끝나면서 그 폴더를 지운다. 아무 표시 없이 켜므로
+    업데이트 직후에만 있는 .old.exe 로 알아본다. 지워지는 중일 수 있어 다른 모듈을 불러오기 전에 부른다.
+    """
+    if not getattr(sys, "frozen", False) or len(sys.argv) > 1:
+        return False
+    if not os.path.exists(os.path.splitext(sys.executable)[0] + ".old.exe"):
+        return False
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI_", "_MEIPASS"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    try:
+        subprocess.Popen([sys.executable, "--clean"], cwd=os.path.dirname(sys.executable), env=env, close_fds=True, creationflags=FLAGS)
+    except OSError:
+        return False
+    return True
 
 
 def selftest() -> int:
@@ -131,7 +154,7 @@ def update_selftest() -> int:
     """빌드 검증용: 이 exe 가 자기 자신을 업데이트하는 과정을 인터넷 없이 시험한다.
 
     1) 체크섬이 틀린 파일은 거부하고 흔적을 남기지 않는지  2) 맞는 파일은 내려받아 자기 자리에 놓고,
-    실행 중인 자신은 .old 로 옮겨지는지. (새 exe 는 실행하지 않는다)
+    실행 중인 자신은 .old 로 옮겨지는지. (새 exe 를 켜는 일은 relaunch_selftest 가 시험한다)
     """
     import hashlib
     import tempfile
@@ -166,13 +189,49 @@ def update_selftest() -> int:
     return 0
 
 
+def relaunch_selftest(old_way: bool) -> int:
+    """빌드 검증용: 업데이트를 마친 프로그램처럼 자기를 다시 켜고 끝난다. 다시 켜진 쪽이 report_selftest 를 한다."""
+    import time
+    from pathlib import Path
+
+    if old_way:                                 # 1.17.0 까지가 켜던 방식 그대로
+        subprocess.Popen([sys.executable], cwd=os.path.dirname(sys.executable), close_fds=True, creationflags=FLAGS)
+    else:
+        from pdf_masker.updates import start
+
+        start(Path(sys.executable))
+    time.sleep(3)
+    return 0
+
+
+def report_selftest(path: str) -> int:
+    """다시 켜진 뒤: 앞 프로그램의 임시 폴더가 지워질 때까지 기다렸다가 마스킹·글자 인식·화면을 시험하고 결과를 적는다."""
+    import time
+    import traceback
+
+    time.sleep(8)
+    try:
+        result = str(selftest())
+    except BaseException:                       # noqa: BLE001 — 빠진 파일이 무엇인지 빌드 기록에 남긴다
+        result = traceback.format_exc()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(result)
+    return 0
+
+
 if __name__ == "__main__":
+    if restart_clean():
+        sys.exit(0)
     import multiprocessing
 
     # exe 에서 여러 프로세스로 처리할 때 필요 (하위 프로세스면 여기서 일을 하고 끝난다)
     multiprocessing.freeze_support()
     if "--update-selftest" in sys.argv:
         sys.exit(update_selftest())
+    if "--relaunch-selftest" in sys.argv:
+        sys.exit(relaunch_selftest("old" in sys.argv))
+    if os.environ.get("PDF_MASKER_RELAUNCH_REPORT") and sys.argv[1:] in ([], ["--clean"]):
+        sys.exit(report_selftest(os.environ["PDF_MASKER_RELAUNCH_REPORT"]))
     if "--cleanup-old" in sys.argv:
         from pdf_masker import updates
 

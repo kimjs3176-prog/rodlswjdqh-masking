@@ -112,3 +112,31 @@ def test_install_rolls_back(tmp_path, monkeypatch):
     with pytest.raises(updates.UpdateError, match="되돌렸어요"):
         updates.install(new, exe, launch=False)
     assert exe.read_bytes() == b"old"                # 원래대로
+
+
+def test_relaunch_does_not_inherit_the_old_temp_folder(tmp_path, monkeypatch):
+    """새 exe 가 앞 프로그램의 임시 폴더(곧 지워진다)를 물려받으면 켜지지 않거나 화면이 깨진다."""
+    import app
+
+    calls = []
+    monkeypatch.setattr(updates.subprocess, "Popen", lambda args, **kw: calls.append((args, kw)))
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", "old")
+    exe, new = tmp_path / "PDF-Masker.exe", tmp_path / "PDF-Masker.new.exe"
+    exe.write_bytes(b"old")
+    new.write_bytes(b"new")
+    updates.install(new, exe)
+    monkeypatch.setattr(app.sys, "executable", str(exe))
+    monkeypatch.setattr(app.sys, "argv", [str(exe)])
+    assert app.restart_clean() is False                    # 파이썬으로 실행 중
+    monkeypatch.setattr(app.sys, "frozen", True, raising=False)
+    assert app.restart_clean() is True                     # 1.17.0 이 켰다
+    assert len(calls) == 2
+    for args, kw in calls:
+        assert args == [str(exe), "--clean"] and kw["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+        assert not [k for k in kw["env"] if k.startswith("_PYI_")]
+    for argv in ([str(exe), "--clean"], [str(exe), "--multiprocessing-fork", "x"], [str(exe), "--open-request", "r.json"]):
+        monkeypatch.setattr(app.sys, "argv", argv)
+        assert app.restart_clean() is False                # 되풀이하지 않고, 하위 프로세스·파일 열기는 그대로
+    updates.cleanup_old(exe)
+    monkeypatch.setattr(app.sys, "argv", [str(exe)])
+    assert app.restart_clean() is False                    # 평소 실행

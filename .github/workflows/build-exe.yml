@@ -115,6 +115,25 @@ jobs:
           if (Test-Path "$dir\PDF-Masker.old.exe") { throw "이전 exe 가 남아 있음" }
           Write-Host "자동 업데이트 시험 통과"
 
+      - name: 업데이트 뒤 다시 켜지는지 확인 (1.17.0 이 켤 때, 새 버전이 켤 때)
+        shell: pwsh
+        run: |
+          foreach ($way in "old", "new") {
+            $dir = Join-Path $env:RUNNER_TEMP "relaunch-$way"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            Copy-Item dist\PDF-Masker.exe "$dir\PDF-Masker.exe"
+            Set-Content "$dir\PDF-Masker.old.exe" "이전 exe 자리"
+            $env:PDF_MASKER_HOME = $dir
+            $env:PDF_MASKER_RELAUNCH_REPORT = "$dir\report.txt"
+            Start-Process -FilePath "$dir\PDF-Masker.exe" -ArgumentList "--relaunch-selftest", $way
+            for ($i = 0; $i -lt 180 -and -not (Test-Path "$dir\report.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+            if (-not (Test-Path "$dir\report.txt")) { throw "$way : 다시 켜지지 않음" }
+            Start-Sleep -Seconds 1
+            $report = (Get-Content "$dir\report.txt" -Raw -Encoding utf8).Trim()
+            if ($report -ne "0") { throw "$way : 다시 켜진 프로그램이 제대로 돌지 않음: $report" }
+            Write-Host "$way : 다시 켜기 정상"
+          }
+
       - name: 체크섬 만들기
         shell: pwsh
         run: |
