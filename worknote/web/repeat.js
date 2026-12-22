@@ -65,13 +65,15 @@ const DATES = [
   [new RegExp(WEEKDAY), (m, now) => plus(now, (DAYS.indexOf(m[1]) - at(now).getDay() + 7) % 7)],
   [/(다음\s?달|이번\s?달|이달)\s?(?:(\d{1,2})일|말일?)/, (m, now) => dated(at(now).getFullYear(), at(now).getMonth() + (m[1][0] === '다' ? 1 : 0), m[2])],
   [/(?:월말|말일)/, (m, now) => dated(at(now).getFullYear(), at(now).getMonth())],
-  [/(\d{4})[-./년]\s?(\d{1,2})[-./월]\s?(\d{1,2})[.일]?/, (m) => (m[2] > 12 ? '' : dated(+m[1], m[2] - 1, m[3]))],
-  [/(\d{1,2})(?:월\s?|\/|\.\s?)(\d{1,2})[.일]?/, (m, now) => {       // 연도가 없으면 올해. 두 달 넘게 지난 날이면 내년
-    const y = at(now).getFullYear(), d = m[1] > 12 ? '' : dated(y, m[1] - 1, m[2]);
-    return d && d < plus(now, -60) ? dated(y + 1, m[1] - 1, m[2]) : d;
+  [/(\d{4}|\d{2}(?=년))[-./년]\s?(\d{1,2})[-./월]\s?(\d{1,2})[.일]?/, (m) => (m[2] > 12 ? '' : dated(+m[1] % 2000 + 2000, m[2] - 1, m[3]))],
+  [/(?:(올해|내년)\s?)?(?!\d\.\d까지)(\d{1,2})(?:월\s?|\/|\.\s?)(\d{1,2})[.일]?/, (m, now) => {       // 연도가 없으면 올해. 두 달 넘게 지난 날이면 내년. '버전 1.2까지' 는 날짜가 아니다
+    const [, said, mon, day] = m, y = at(now).getFullYear() + (said === '내년' ? 1 : 0), d = mon > 12 ? '' : dated(y, mon - 1, day);
+    return d && !said && d < plus(now, -60) ? dated(y + 1, mon - 1, day) : d;
   }],
   [/(\d{1,2})일/, (m, now) => { const y = at(now).getFullYear(), k = at(now).getMonth(), d = dated(y, k, m[1]); return d && d < now ? dated(y, k + 1, m[1]) : d; }],
 ].map(([rx, f]) => [new RegExp(`(?:^|\\s)~?${rx.source}(?:\\s?\\([월화수목금토일]\\))?\\s?까지(?=\\s|$)`), f]);
+// '다다음 주 금요일', '매월 10일', '지난주 금요일': 앞말까지 읽어야 하는 날은 어림잡지 않는다
+const LEAD = /(?:^|\s)(?:(?:다*음|지난|저번|이번|매|격|내|작|올|\d{1,4})\s?(?:주|달|월|년|해)|이달|매일)\s*$/;
 function dated(y, m, day) {                      // 없는 날(2월 30일)이면 빈 값. day 가 없으면 말일
   const first = new Date(y, m, 1), end = lastOf(first.getFullYear(), first.getMonth()), d = day ? +day : end;
   return first.getMonth() === ((m % 12) + 12) % 12 && m < 24 && d >= 1 && d <= end ? iso(new Date(first.getFullYear(), first.getMonth(), d)) : '';
@@ -80,6 +82,7 @@ function until(text, today) {
   for (const [rx, f] of DATES) {
     const m = rx.exec(text);
     if (!m) continue;
+    if (LEAD.test(text.slice(0, m.index))) break;
     const due = f(m, today), task = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`.replace(/\s+/g, ' ').trim();
     return due && due >= today && task ? { task, due } : { task: text, due: '' };
   }
@@ -90,16 +93,16 @@ function read(text, today) {
   const t = at(today), plain = { ...until(text, today), repeat: '' };
   let m = /^(?:매일|근무일마다)\s+(.+)$/.exec(text);
   if (m) return { task: m[1], due: first('day', '', today), repeat: 'day' };
-  m = /^(매주|격주|2주마다)\s*([일월화수목금토])(?:요일)?(?:마다)?\s+(.+)$/.exec(text);
+  m = /^(매주|격주|2주마다)\s*([일월화수목금토])(?:요일)?(?:마다|까지)?\s+(.+)$/.exec(text);
   if (m) return { task: m[3], due: plus(today, (DAYS.indexOf(m[2]) - t.getDay() + 7) % 7), repeat: `week:${m[1] === '매주' ? 1 : 2}` };
-  m = /^(?:매달|매월)\s*(?:(\d{1,2})일|(말일|마지막\s*날))(?:마다)?\s+(.+)$/.exec(text);
+  m = /^(?:매달|매월)\s*(?:(\d{1,2})일|(말일|마지막\s*날))(?:마다|까지)?\s+(.+)$/.exec(text);
   if (m) {
     const day = m[2] ? 31 : +m[1];
     if (day < 1 || day > 31) return plain;
     const now = inMonth(t.getFullYear(), t.getMonth(), day);
     return { task: m[3], due: now >= today ? now : inMonth(t.getFullYear(), t.getMonth() + 1, day), repeat: `month:1:${day}` };
   }
-  m = /^매년\s*(\d{1,2})월\s*(\d{1,2})일(?:마다)?\s+(.+)$/.exec(text);
+  m = /^매년\s*(\d{1,2})월\s*(\d{1,2})일(?:마다|까지)?\s+(.+)$/.exec(text);
   if (m && +m[1] >= 1 && +m[1] <= 12 && +m[2] >= 1 && +m[2] <= 31) {
     const now = inMonth(t.getFullYear(), +m[1] - 1, +m[2]);
     return { task: m[3], due: now >= today ? now : inMonth(t.getFullYear() + 1, +m[1] - 1, +m[2]), repeat: `month:12:${+m[2]}` };

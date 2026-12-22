@@ -1030,7 +1030,12 @@ function meetingsPage(id) {
         const task = adder.value.trim();
         if (adder.disabled) return;
         adder.disabled = true;                   // 저장된 뒤에 비운다. 실패하면 적은 글이 남는다
-        try { await create('actions', { meeting_id: m.id, ...Repeat.until(task, ymd(new Date())) }); adder.value = ''; } finally { adder.disabled = false; adder.focus(); }
+        const t = Repeat.until(task, ymd(new Date()));
+        try {
+          const made = await create('actions', { meeting_id: m.id, ...t });
+          adder.value = '';
+          if (t.due) toast(`${dayLabel(t.due)}까지로 넣었습니다`, '적은 그대로 두기', () => { edit('actions', made, { task, due: '' }); drawTodo(); draw(); });
+        } finally { adder.disabled = false; adder.focus(); }
         drawTodo(); draw();
       } });
       const local = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(m.date) ? m.date.slice(0, 16).replace(' ', 'T') : '';

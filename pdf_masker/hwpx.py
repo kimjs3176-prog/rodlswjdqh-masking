@@ -17,7 +17,7 @@ import zlib
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect
-from .patterns import _KEEP, column_kind, column_pieces, mask_text
+from .patterns import _KEEP, column_kind, column_pieces, is_filled, mask_text
 
 SUFFIX = ".hwpx"
 
@@ -133,6 +133,7 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
     cell: list[tuple[int, int, int, int]] = []                  # 지금 들어 있는 칸 (표 안의 표를 위한 스택)
     heads: dict[tuple[int, int], tuple[str, int]] = {}     # (표, 열) → (성명·생년월일·주소, 머리글이 있는 줄)
 
+    doubt: set[tuple[int, int]] = set()                    # 양식의 이름표일지도 모르는 열. 바로 아래 칸을 보고 정한다
     latest: list = [None]                                  # 바로 앞에서 본 머리글
 
     def under(text: str) -> str | None:
@@ -144,13 +145,19 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
         if kind:
             for c in range(col, col + wide):
                 heads[table, c] = (kind, row)
+                doubt.discard((table, c))
             latest[0] = (table, row, col, kind)
             return None
         if latest[0] and latest[0][:2] == (table, row) and latest[0][2] < col:
-            if "*" in text or next(column_pieces(latest[0][3], text), None):      # '성명 | 홍길동': 열 머리글이 아니라 양식의 이름표
-                heads.pop((table, latest[0][2]), None)
+            if is_filled(latest[0][3], text):
+                doubt.add((table, latest[0][2]))
             latest[0] = None
         kind, line = heads.get((table, col), (None, 0))
+        if kind and row > line and (table, col) in doubt:
+            doubt.discard((table, col))
+            if next(column_pieces(kind, text), None) is None:
+                heads.pop((table, col))
+                return None
         return kind if row > line else None
 
     def look(chars, known: set) -> set:

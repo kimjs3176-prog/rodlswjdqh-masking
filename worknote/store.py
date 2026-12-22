@@ -308,11 +308,16 @@ class Store:
                 continue
             data = json.loads(r["data"])
             for a in data.get("actions") or []:
-                if not any(self.db.execute(q, [a["uid"]]).fetchone() for q in ("SELECT 1 FROM actions WHERE uid = ?", "SELECT 1 FROM gone WHERE uid = ?")):
+                old = self.db.execute("SELECT id FROM actions WHERE uid = ? AND updated < ?", [a["uid"], a["updated"]]).fetchone()
+                if old:                        # 저쪽 것보다 나중에 고친 할 일: 이쪽 내용을 살린다
+                    cols = [c for c in (*SCHEMA["actions"], "updated") if c in a and c != "meeting_id"]
+                    self.db.execute(f"UPDATE actions SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?", [*(a[c] for c in cols), old["id"]])
+                elif not any(self.db.execute(q, [a["uid"]]).fetchone() for q in ("SELECT 1 FROM actions WHERE uid = ?", "SELECT 1 FROM gone WHERE uid = ?")):
                     a = {k: v for k, v in {**a, "meeting_id": here["id"]}.items() if k in (*SCHEMA["actions"], "created", "updated", "uid")}
                     self.db.execute(f"INSERT INTO actions ({', '.join(a)}) VALUES ({', '.join('?' * len(a))})", [*a.values()])
             if data.get("ink") and not self.db.execute("SELECT 1 FROM gone WHERE uid = ?", ["ink:" + r["uid"]]).fetchone():
-                self.db.execute("INSERT OR IGNORE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)", [here["id"], data["ink"]["data"], data["ink"]["updated"]])
+                self.db.execute("INSERT INTO inks (meeting_id, data, updated) VALUES (?, ?, ?) ON CONFLICT (meeting_id) DO UPDATE SET data = excluded.data, updated = excluded.updated "
+                                "WHERE excluded.updated > inks.updated", [here["id"], data["ink"]["data"], data["ink"]["updated"]])
             self.db.execute("DELETE FROM trash WHERE uid = ?", [r["uid"]])
 
     def empty_trash(self, uid: str = "") -> None:

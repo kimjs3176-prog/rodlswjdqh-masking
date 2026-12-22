@@ -168,3 +168,46 @@ def test_broken_drawing_leaves_a_clean_result(tmp_path, monkeypatch):
     with zipfile.ZipFile(tmp_path / "o.xlsx") as z:
         assert not any(b"2222" in z.read(n) for n in z.namelist())
     assert any("도형" in n for n in r.notes) and r.remaining == 0
+
+
+def test_shape_linked_through_formula_range_or_name(tmp_path):
+    def more(ws):
+        ws["E1"] = "=A2"
+        ws["E2"] = '=A2&"님"'
+
+    for link, text in (("$E$1", "김가람"), ("$E$2", "김가람님"), ("명단!$A$2:$B$2", "김가람"), ("person", "김가람")):
+        _, parts, drawn = run(tmp_path, anchor(sp(2, [text], attrs=f'macro="" textlink="{link}"')), prepare=more)
+        assert "김가람" not in b"".join(parts.values()).decode("utf-8", "replace") and "***" in drawn, link
+    _, _, drawn = run(tmp_path, anchor(sp(2, ["합계"], attrs='macro="" textlink="$E$1"')), prepare=more)
+    assert "합계" in drawn
+
+
+def test_svg_and_odd_spellings_do_not_carry_text(tmp_path):
+    svg = '<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId6"/></a:ext></a:extLst>'
+    fill = f'<a:blipFill xmlns:r="{R}"><a:blip r:embed="rId7">{svg}</a:blip></a:blipFill>'
+    rels = (f'<Relationship Id="rId7" Type="{R}/image" Target="../media/i.gif"/><Relationship Id="rId6" Type="{R}/image" Target="../media/i.svg"/>'
+            f'<Relationship Id="rId8" Type="{R}/hyperlink" Target="mailto:garam@example.com" TargetMode="External"/>')
+    over = sp(5, ["다"]).replace("<a:r><a:t>다", f'<a:r><a:rPr><a:hlinkMouseOver xmlns:r="{R}" r:id="rId8"/></a:rPr><a:t>다')
+    r, parts, drawn = run(tmp_path, anchor(sp(2, ["가"], fill=fill)) + anchor(sp(3, ["나"]).replace('descr=""', "descr='010-2222-3333'"), 6)
+                          + anchor(sp(4, ["<![CDATA[010-2222-3333]]>"]), 9) + anchor(over, 12), rels, {"xl/media/i.gif": b"GIF89a", "xl/media/i.svg": b"<svg><text>010-2222-3333</text></svg>"})
+    every = b"".join(parts.values()).decode("utf-8", "replace")
+    assert "2222" not in every and "garam@" not in every and "svgBlip" not in drawn and "xl/media/shape_i.gif" in parts and "xl/media/shape_i.svg" not in parts
+    assert any("도형 2개는" in n for n in r.notes) and "다" in drawn
+
+
+def test_default_namespace_drawing(tmp_path):
+    src = book(tmp_path / "a.xlsx", anchor(sp(2, ["안내 010-2222-3333"])))
+    with zipfile.ZipFile(src) as z:
+        parts = [(i, z.read(i)) for i in z.infolist()]
+    with zipfile.ZipFile(src, "w") as z:
+        for i, data in parts:
+            if i.filename == "xl/drawings/drawing1.xml":
+                data = data.replace(b"xmlns:xdr=", b"xmlns=").replace(b"<xdr:", b"<").replace(b"</xdr:", b"</")
+            z.writestr(i, data)
+    r = mask_xlsx(src, tmp_path / "o.xlsx", OPTS)
+    with zipfile.ZipFile(tmp_path / "o.xlsx") as z:
+        drawn = "".join(z.read(n).decode() for n in z.namelist() if re.match(r"xl/drawings/[^/]+\.xml$", n))
+    import xml.etree.ElementTree as ET
+
+    ns = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
+    assert "2222" not in drawn and (any(e.tag == ns + "sp" for e in ET.fromstring(drawn).iter()) if drawn else any("도형" in n for n in r.notes))

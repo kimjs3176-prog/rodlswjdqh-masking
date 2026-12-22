@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect
-from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_pieces, mask_text
+from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_pieces, is_filled, mask_text
 from .shapes import copy_shapes
 
 SUFFIXES = (".xlsx", ".xlsm")
@@ -206,6 +206,7 @@ class _Walker:
 
             self.heads = {}
             self.wide = {r.start_cell.coordinate: r.max_col - r.min_col + 1 for r in ws.merged_cells.ranges if r.max_col > r.min_col}      # 옆으로 합친 칸의 폭
+            self.doubt: set[int] = set()           # 양식의 이름표일지도 모르는 열. 바로 아래 칸을 보고 정한다
             self.latest = None                     # 이 줄에서 바로 앞에 본 머리글 (열, 종류)
             self.columns: dict[int, str] = {}      # 열 번호 → 성명·생년월일·주소
             self.shown = self.values[name] if self.values is not None and name in self.values.sheetnames else None
@@ -215,7 +216,8 @@ class _Walker:
                 if all(c.value is None for c in row):
                     self.heads.clear()               # 빈 줄이 나오면 표가 끝난 것이다
                     blank += 1
-                    if blank > 1:                    # 이름 목록은 사이에 한 줄을 비우는 일이 있다
+                    self.doubt = set(self.columns)   # 이름 목록은 사이에 한 줄을 비우는 일이 있다. 바로 아래가 이름일 때만 잇는다
+                    if blank > 1:
                         self.columns.clear()
                 else:
                     blank = 0
@@ -432,6 +434,11 @@ class _Walker:
             if cell.data_type != "f" and self.birth(cell):
                 prev = "생년월일"
             column = self.columns.get(cell.column) if cell.data_type != "f" else None
+            if column and value.strip() and cell.column in self.doubt:
+                self.doubt.discard(cell.column)
+                if next(column_pieces(column, value), None) is None:
+                    self.columns.pop(cell.column)
+                    column = None
             new = self.text(value, no, where, prev, column)
             if self.apply and new != value:
                 cell.value = new
@@ -442,10 +449,11 @@ class _Walker:
                     self.latest = (cell.column, kind)
                     for col in range(cell.column, cell.column + self.wide.get(cell.coordinate, 1)):
                         self.columns[col] = kind
+                        self.doubt.discard(col)
                 else:
                     if self.latest and name:
-                        if "*" in name or next(column_pieces(self.latest[1], name), None):      # '성명 | 홍길동': 열 머리글이 아니라 양식의 이름표
-                            self.columns.pop(self.latest[0], None)
+                        if is_filled(self.latest[1], name):
+                            self.doubt.add(self.latest[0])
                         self.latest = None
                     if column in ("name", "person") and _known_label(name):
                         self.columns.pop(cell.column, None)

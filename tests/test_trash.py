@@ -114,3 +114,29 @@ def test_restore_survives_a_fast_clock_on_the_other_device(store, monkeypatch):
     assert store.merge_data(gone)["deleted"] == 1
     store.untrash(uid)
     assert store.merge_data(gone)["deleted"] == 0 and len(store.all("notes")) == 1
+
+
+def test_newer_edits_in_our_trash_win_when_the_meeting_comes_back(tmp_path, monkeypatch):
+    clock = ["2026-12-01 09:00:00"]
+    monkeypatch.setattr("worknote.store.now", lambda: clock[0])
+    monkeypatch.setattr("worknote.store.Store._expire_trash", lambda self: None)
+    a, b = Store(tmp_path / "a.db"), Store(tmp_path / "b.db")
+    try:
+        m = a.add("meetings", title="함께 보는 회의")
+        t = a.add("actions", meeting_id=m, task="처음 적은 일")
+        a.set_ink(m, INK)
+        b.merge_data(a.export_data())
+        clock[0] = "2026-12-02 09:00:00"
+        a.update("actions", t, task="고쳐 적은 일")
+        newer = INK.replace("1", "2")
+        a.set_ink(m, newer)
+        clock[0] = "2026-12-03 09:00:00"
+        a.delete("meetings", m)
+        clock[0] = "2026-12-04 09:00:00"
+        b.update("meetings", b.all("meetings")[0]["id"], title="저쪽에서 고친 회의")
+        a.merge_data(b.export_data())
+        (back,) = a.all("meetings")
+        assert back["title"] == "저쪽에서 고친 회의" and [x["task"] for x in a.actions(back["id"])] == ["고쳐 적은 일"] and a.ink(back["id"]) == newer != INK and a.trash() == []
+    finally:
+        a.close()
+        b.close()

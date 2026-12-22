@@ -383,8 +383,14 @@
     for (const kept of Object.values(D.trash)) {
       const here = D[kept.table].find((r) => r.uid === kept.uid);
       if (!here) continue;
-      for (const a of kept.actions || []) if (!D.actions.some((x) => x.uid === a.uid) && !D.gone[a.uid]) await add('actions', Object.fromEntries(SCHEMA.actions.map((c) => [c, c === 'meeting_id' ? here.id : a[c] ?? (INT.has(c) ? 0 : '')])), a);
-      if (kept.ink && !D.inks[here.id] && !D.gone[`ink:${here.uid}`]) await setInk(here.id, kept.ink.data, kept.ink.updated);
+      for (const a of kept.actions || []) {
+        const old = D.actions.find((x) => x.uid === a.uid);
+        if (old && old.updated < a.updated) {      // 저쪽 것보다 나중에 고친 할 일: 이쪽 내용을 살린다
+          for (const c of [...SCHEMA.actions, 'updated']) if (c !== 'meeting_id' && a[c] !== undefined) old[c] = a[c];
+          await put('actions', old);
+        } else if (!old && !D.gone[a.uid]) await add('actions', Object.fromEntries(SCHEMA.actions.map((c) => [c, c === 'meeting_id' ? here.id : a[c] ?? (INT.has(c) ? 0 : '')])), a);
+      }
+      if (kept.ink && !(D.inks[here.id] && D.inkStamps[here.id] >= kept.ink.updated) && !D.gone[`ink:${here.uid}`]) await setInk(here.id, kept.ink.data, kept.ink.updated);
       await tx(['trash'], (s) => s('trash').delete(kept.uid));
       delete D.trash[kept.uid];
     }

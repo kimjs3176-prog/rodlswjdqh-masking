@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable
 from xml.etree import ElementTree
 
+from .images import is_image
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect
 from .patterns import mask_text
 
@@ -33,7 +34,9 @@ _CNV = re.compile(r"<(?:\w+:)?cNvPr\b[^>]*>")
 _NUMBER = re.compile(r'(<(?:\w+:)?(?:cNvPr|stCxn|endCxn)\b[^>]*?\sid=")(\d+)(")')
 _LINKED = re.compile(r'<(?P<t>(?:\w+:)?sp)\b[^>]*?\stextlink="(?P<ref>[^"]+)"[^>]*>.*?</(?P=t)>', re.S)
 _TEXT = re.compile(r"(<((?:\w+:)?t)(?:\s[^>]*)?>)([^<]*)(</\2>)")
-_CLICK = re.compile(r"<((?:\w+:)?hlink(?:Click|Hover))\b[^>]*?(?:/>|>.*?</\1>)", re.S)
+_CLICK = re.compile(r"<((?:\w+:)?hlink(?:Click|Hover|MouseOver))\b[^>]*?(?:/>|>.*?</\1>)", re.S)
+_SVG = re.compile(r"<((?:\w+:)?ext)\b[^>]*>\s*<\w+:svgBlip\b[^>]*?(?:/>|>.*?</\w+:svgBlip>)\s*</\1>", re.S)
+_ODD = re.compile(r"<!\[CDATA\[|<[^<>]*\s[\w:]+\s*=\s*'")          # 엑셀이 쓰지 않는 적기. 글을 놓칠 수 있어 옮기지 않는다
 _CELL = re.compile(r"^=?(?:(?:'((?:[^']|'')+)'|([^'!\[\]]+))!)?\$?([A-Z]{1,3})\$?(\d{1,7})$")
 _LATER = re.compile(rb"<(?:legacyDrawing|legacyDrawingHF|drawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)[\s/>]")
 
@@ -79,7 +82,7 @@ def _drawing(z: zipfile.ZipFile, sheet: str) -> str | None:
 
 def _spaces(xml: str) -> dict[str, str]:
     root = re.search(r"<(?![?!])[^>]*>", xml)
-    return {k: v for k, v in _attrs(root.group()).items() if k.startswith("xmlns:")} if root else {}
+    return {k: v for k, v in _attrs(root.group()).items() if k.startswith("xmlns")} if root else {}
 
 
 def _items(xml: str):
@@ -118,13 +121,20 @@ def _masked(xml: str, opts: MaskOptions, result: MaskResult, no: int, where: str
     return "".join(out)
 
 
-def _follow_cell(xml: str, sheet: str, value: Callable[[str, str], object]) -> str:
+def _follow_cell(xml: str, sheet: str, value: Callable[[str, str], object], opts: MaskOptions) -> str:
     """'=A1' 로 칸의 값을 보여 주는 도형: 칸을 가렸으면 도형에 저장된 글도 칸과 같게."""
     def fix(m: re.Match) -> str:
         ref = _CELL.match(html.unescape(m["ref"]).strip())
         shown = value((ref[1] or ref[2] or sheet).replace("''", "'"), ref[3] + ref[4]) if ref else None
         if not isinstance(shown, str) or shown.startswith("="):
-            return m[0]
+            if isinstance(shown, (int, float)):
+                return m[0]
+            # 수식·범위·정의된 이름: 어느 칸에서 온 글인지 모르므로 이름·날짜·주소로 보이면 가린다
+            shown = old = html.unescape("".join(t[3] for t in _TEXT.finditer(m[0])))
+            for kind in ("name", "birth", "address"):
+                shown = mask_text(shown, detect(shown, opts, None, kind), opts.partial)
+            if shown == old:
+                return m[0]
         rest = iter([html.escape(shown, quote=False)])
         return _TEXT.sub(lambda t: t[1] + next(rest, "") + t[4], m[0])
 
@@ -159,6 +169,7 @@ def _copy(src: Path, dst: Path | None, opts: MaskOptions, result: MaskResult,
                 if not _HAS_SHAPE.search(piece):
                     continue
                 count = len(_SHAPE.findall(_FALLBACK.sub("", piece))) or 1
+                piece = _SVG.sub("", piece)            # 같은 그림의 PNG 가 함께 있다. SVG 속 글은 검사하지 못한다
                 piece = _CLICK.sub(lambda m: m[0] if _clean_link(m[0], rels, opts) else "", piece)
                 keep = {}
                 for ref in {m[2] for m in _REF.finditer(piece) if m[2]}:
@@ -166,7 +177,7 @@ def _copy(src: Path, dst: Path | None, opts: MaskOptions, result: MaskResult,
                     kind = (rel or {}).get("Type", "").rsplit("/", 1)[-1]
                     if rel and kind == "hyperlink":
                         keep[ref] = rel
-                    elif rel and kind == "image" and rel.get("TargetMode") != "External" and _part(drawing, rel["Target"]) in names:
+                    elif rel and kind == "image" and rel.get("TargetMode") != "External" and _part(drawing, rel["Target"]) in names and is_image(_part(drawing, rel["Target"])):
                         path = _part(drawing, rel["Target"])
                         new = "xl/media/shape_" + posixpath.basename(path)
                         media[new] = z.read(path)
@@ -174,8 +185,8 @@ def _copy(src: Path, dst: Path | None, opts: MaskOptions, result: MaskResult,
                     else:
                         break
                 else:
-                    if "compatExt" not in piece:
-                        piece = _masked(_follow_cell(piece, sheet, value), opts, result, no, f"{sheet} 도형")
+                    if "compatExt" not in piece and not _ODD.search(piece):
+                        piece = _masked(_follow_cell(piece, sheet, value, opts), opts, result, no, f"{sheet} 도형")
                         if dst is not None:
                             piece = _REF.sub(lambda m: m[1] + (f"shp{m[2]}" if m[2] else "") + m[3], piece)
                             piece = _NUMBER.sub(lambda m: f"{m[1]}{int(m[2]) + 10000}{m[3]}", piece)

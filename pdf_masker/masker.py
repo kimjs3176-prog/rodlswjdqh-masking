@@ -16,7 +16,7 @@ from typing import Iterable
 import pymupdf as fitz
 
 from . import ocr
-from .patterns import MANUAL_KIND, column_kind, column_pieces, find_pii, kind_label, mask_text
+from .patterns import MANUAL_KIND, column_kind, column_pieces, find_pii, is_filled, kind_label, mask_text
 
 MAX_OCR_PASSES = 3
 SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx", ".docx", ".docm", ".pptx", ".pptm")
@@ -199,7 +199,7 @@ def _columns(blocks: list, carry: list | None = None, forms: list | None = None)
             forms.append(head)
     heads += [(head, kind, True) for kind, head in carry or ()]
     for head, kind, before in heads:
-        bottom, tall, near = head.y1, head.height, False
+        bottom, tall, near = None if before else head.y1, head.height, False
         for i, start, part, box, other in lines:
             if (not before and box.y0 < head.y1 - 1) or min(box.x1, head.x1 + tall) - max(box.x0, head.x0 - tall) <= 0.5 * min(box.width, head.width):
                 continue
@@ -208,7 +208,10 @@ def _columns(blocks: list, carry: list | None = None, forms: list | None = None)
                 if other:
                     break
                 if not named:
+                    bottom = box.y1
                     continue
+                if bottom is not None and box.y0 - bottom < 2 * tall:
+                    break                  # 바로 위에 다른 머리글이 있는 새 표
                 bottom, near = box.y0, True
             if other or box.y0 - bottom > 8 * tall:
                 break                      # 다른 표의 머리글이거나 멀리 떨어진 글
@@ -229,7 +232,10 @@ def _columns(blocks: list, carry: list | None = None, forms: list | None = None)
 def _beside_value(head: fitz.Rect, kind: str, lines: list) -> bool:
     """'성명 | 홍길동' 처럼 바로 오른쪽에 값이 있으면 열 머리글이 아니라 양식의 이름표다."""
     right = [x for x in lines if x[3].x0 >= head.x1 - 1 and abs((x[3].y0 + x[3].y1) - (head.y0 + head.y1)) < head.height]
-    return bool(right) and next(column_pieces(kind, min(right, key=lambda x: x[3].x0)[2]), None) is not None
+    if not right or not is_filled(kind, min(right, key=lambda x: x[3].x0)[2]):
+        return False
+    below = next((x for x in lines if x[3].y0 >= head.y1 - 1 and min(x[3].x1, head.x1) > max(x[3].x0, head.x0)), None)
+    return below is None or next(column_pieces(kind, below[2]), None) is None      # 아래에 이름이 이어지면 열 머리글이다
 
 
 def _bbox(boxes) -> fitz.Rect | None:
