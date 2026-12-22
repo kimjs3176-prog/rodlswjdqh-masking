@@ -505,8 +505,8 @@ function openRemind() {
     toast(!value ? '기한 알림을 껐습니다' : !r.daily ? '컴퓨터를 켤 때만 알립니다. 정한 시각의 알림은 이 PC 에서 막혀 있습니다' : !r.logon ? `날마다 ${value} 에 알립니다. 켤 때의 알림은 이 PC 에서 막혀 있습니다` : `컴퓨터를 켤 때와 ${value} 에 확인해 하루 한 번 알립니다`, null, null, 6000);
   };
   openScrim(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '기한 알림' }, h('h2', null, '기한 알림'),
-    h('p', null, '기한이 지났거나 오늘·내일까지인 할 일이 있으면 화면 오른쪽 아래에 알려 드립니다. 서무비서를 켜지 않아도 됩니다.'),
-    h('p', { class: 'sub' }, '컴퓨터를 켤 때와 아래 시각에 잠깐 확인하고, 하루에 한 번만 알립니다. 켜면 Windows 의 시작 프로그램과 작업 스케줄러에 등록되고, 끄면 지워집니다.'),
+    h('p', { style: 'margin:0' }, '기한이 지났거나 오늘·내일까지인 할 일이 있으면 화면 오른쪽 아래에 알려 드립니다. 서무비서를 켜지 않아도 됩니다.'),
+    h('p', { class: 'sub', style: 'margin:0' }, '컴퓨터를 켤 때와 아래 시각에 잠깐 확인하고, 하루에 한 번만 알립니다. 켜면 Windows 의 시작 프로그램과 작업 스케줄러에 등록되고, 끄면 지워집니다.'),
     h('label', { style: 'display:flex;gap:10px;align-items:center' }, '날마다', at),
     h('div', { class: 'dialog-foot' }, S.settings.remind ? h('button', { class: 'btn danger', type: 'button', onclick: () => turn('') }, '끄기') : null,
       h('button', { class: 'btn ghost', type: 'button', onclick: () => api('remind_test').then(() => toast('오른쪽 아래를 보세요. 나오지 않으면 Windows 설정의 알림과 집중 지원을 확인하세요', null, null, 8000)).catch((e) => toast(e.message)) }, '지금 띄워 보기'),

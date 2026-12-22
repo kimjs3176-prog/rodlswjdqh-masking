@@ -776,3 +776,4 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .list > *, .list .item, .list .item > * { min-width: 0; }
 /* 연락처가 천 명이 넘어도 가볍게: 화면 밖의 줄은 그리지 않는다 */
 .list .item:not([aria-current]) { content-visibility: auto; contain-intrinsic-size: auto 60px; }
+.home .todo-row.own .task { margin-left: -6px; }
