@@ -16,7 +16,7 @@ from typing import Iterable
 import pymupdf as fitz
 
 from . import ocr
-from .patterns import MANUAL_KIND, column_kind, column_pieces, find_pii, is_filled, kind_label, looks_unsure, mask_text, starts_table
+from .patterns import MANUAL_KIND, column_kind, column_pieces, find_pii, goes_on, is_filled, kind_label, looks_unsure, mask_text, starts_table
 
 MAX_OCR_PASSES = 3
 SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx", ".docx", ".docm", ".pptx", ".pptm")
@@ -256,7 +256,7 @@ def _columns(blocks: list, carry: list | None = None, forms: list | None = None,
             if not named and near and starts_table([x[2] for x in lines if abs((x[3].y0 + x[3].y1) - (box.y0 + box.y1)) < tall], [(kind, part)], under(at + 1, head)):
                 done = False
                 break                      # 바로 아래에 이어진 다른 표
-            if not named and kind in ("name", "person") and len(part.strip()) > 12 and re.search("[가-힣]", part) and not in_row(box):
+            if not named and kind in ("name", "person") and len(part.strip()) > 12 and re.search("[가-힣]", part) and not in_row(box) and not goes_on(kind, under(at + 1, head)):
                 done = False
                 break                      # 표가 끝나고 본문이 이어진다
             if named:

@@ -206,7 +206,7 @@ _NOT_COLUMN_NAMES = set("""
 전세 전시 전원 전임자 전입 전자 전체 전출 전화기 정기 정보화 정비 정수 정수기 정책 제외 제작 제조 제한 조경 조교 조교수 조달 조리 조리사 조립 조무사 조사 조장 조직 주관 주말 주무 주무관 주문 주민 주사 주사보 주소 주주 주차 주차비 주최 주황 지급 지난 지도
 지도관 지도사 지부 지사 지역 지역본부 지원자 지출 지회 진단 진료 진행자 진흥 차관 차기 차단 차량 차액 채권 채소 채용 천막 천연 천장 최고 최대 최소 최저 최종 최초 추가 추진 추천 탁구 탁송 편도 편성 편집 표본 표시 표준 표지 하늘 하도급 하반기 하수도 하역
 하자 하천 하청 학부모 학생 한글 한식 한우 함정 허가 허브 허용 현장 현황판 형제 홍보 홍삼 황사 황색 황토 후임 후임자
-경쟁률 사용률 가동률 성공률 진척률 노출률 명중률 하락률 이탈률 연구직 기술직 사무직 권역 비목 주제
+우체국 경쟁률 사용률 가동률 성공률 진척률 노출률 명중률 하락률 이탈률 연구직 기술직 사무직 권역 비목 주제
 업무 사업 과제 단체 기관 회사 업체 품목 제품 문서 서류 자료 내용 목록 일정 회의 행사 교육 박람회 반찬 배터리 손잡이 어묵 우산 은행잎 이재민 조율 공책 연필 지게차 서예반 인문학 심전도 주소록 주소지 고향 현주소 강서 김포 진도 지급액 지급일 강의료 강의비
 강남 강당 강동구 강릉 강릉시 강북 강사료 강서 강서구 강수량 강의명 강좌 강좌명 고객명 고객사 고도 고모 고무 고사리 고성군 고시원 고흥 고흥군 공고 공급 공급자 공무원 공사명 공제 공제액 교육 구로 구로구 구청 국수 금속 금일 금천구 기관장 기록물 기본급 기부 기수
 기온 기장 기준일 김제 김천 김포 김포시 김해 김해시 남구 남동생 남문 남편 남해 노부모 노약자 노원구 도라지 도면 도봉구 도자기 마을 마포구 명일 반기 반원 방수 방식 방학 배송 배송비 배송지 배점 백만원 변동률 상여 서구 서귀포 서문 서산 서산시 서초구 석재 석탄
@@ -310,7 +310,7 @@ def _is_head(text: str) -> bool:
             or (len(bare) > 2 and re.fullmatch(r"[가-힣]{2,8}명", bare) is not None and not _is_name("name", bare)))
 
 
-def _goes_on(kind: str, below) -> bool:
+def goes_on(kind: str, below) -> bool:
     """머리글처럼 보이는 줄 아래(below)에 이름이 이어지면 '구분 | 계약직' 같은 구역 줄이다. 두 글자는 낱말과 가릴 수 없어 세지 않는다."""
     return any(len(re.sub(r"\s", "", piece)) > 2 for text in below for _, piece, _ in column_pieces(kind, text))
 
@@ -323,7 +323,7 @@ def starts_table(row, own, below=()) -> bool:
     own = [(kind, text) for kind, text in own if text.strip()]
     if not own or any(next(column_pieces(kind, text), None) for kind, text in own) or any(re.fullmatch(r"\s*[\d.,%]+\s*", text) for text in row):
         return False                               # 숫자가 있으면 값이 적힌 줄이다
-    if any(_goes_on(kind, below) for kind, _ in own):
+    if any(goes_on(kind, below) for kind, _ in own):
         return False
     if any(re.sub(r"\s", "", text) in _TABLE_WORDS for text in row):
         return True

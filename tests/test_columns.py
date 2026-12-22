@@ -379,3 +379,21 @@ def test_group_rows_do_not_end_the_list(tmp_path, group):
     with fitz.open(tmp_path / "o.pdf") as out:
         text = out[0].get_text()
     assert group[1] in text and not any(n in text for n in ("김가람", "이나래", "박다온"))
+
+
+def test_list_goes_on_after_blank_rows_and_a_wide_note(tmp_path):
+    rows = [["연번", "성명"], ["1", "김가람"], [None, None], [None, None], [None, None], ["2", "이나래"], ["3", "박다온"]]
+    assert [r[1] for r in sheet(tmp_path, rows)] == ["성명", "***", None, None, None, "***", "***"]
+    rows[5:] = [["물품", "수량"], ["우산", "주황"], ["연필", "하양"]]
+    assert sheet(tmp_path, rows)[5:] == rows[5:]
+    doc = fitz.open()
+    page = doc.new_page()
+    for y, row in enumerate([["성명", "부서"], ["김가람", "총무"], ["아래는 2분기에 새로 참여한 사람들입니다", ""], ["이나래", "총무"], ["박다온", "총무"]]):
+        for x, t in enumerate(row):
+            if t:
+                page.insert_text((60 + x * 110, 60 + y * 24), t, fontname="korea", fontsize=11)
+    doc.save(tmp_path / "a.pdf")
+    mask_file(tmp_path / "a.pdf", tmp_path / "o.pdf", OPTS)
+    with fitz.open(tmp_path / "o.pdf") as out:
+        text = out[0].get_text()
+    assert "새로 참여한" in text and not any(n in text for n in ("김가람", "이나래", "박다온"))
