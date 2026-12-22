@@ -15,20 +15,53 @@ from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect
 from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_pieces, mask_text
+from .shapes import copy_shapes
 
 SUFFIXES = (".xlsx", ".xlsm")
 
 
-def _load(path: Path):
+def _load(path: Path, rich: bool = False):
     import openpyxl
 
     try:
-        return openpyxl.load_workbook(path, keep_vba=path.suffix.lower() == ".xlsm")
+        return openpyxl.load_workbook(path, keep_vba=path.suffix.lower() == ".xlsm", rich_text=rich)
     except zipfile.BadZipFile:
         raise ValueError(
             "엑셀 파일을 열 수 없습니다. 암호가 걸려 있거나 손상된 파일입니다. "
             "암호를 해제한 뒤 다시 시도하세요."
         ) from None
+
+
+def _take_styled(wb) -> list:
+    """일부 글자만 굵게·빨갛게 한 칸을 보통 글로 바꿔 두고, 나중에 되돌릴 [(칸, 원래 글, 서식 조각들)]을 돌려준다."""
+    from openpyxl.cell.rich_text import CellRichText
+
+    out = []
+    for ws in wb.worksheets:
+        for cell in ws._cells.values():
+            if isinstance(cell._value, CellRichText):
+                text = str(cell._value)
+                out.append((cell, text, cell._value))
+                cell._value = text                 # value 로 넣으면 '=' 로 시작하는 글이 수식이 된다
+    return out
+
+
+def _give_styled(styled: list) -> None:
+    """가린 글을 원래 서식 조각에 나눠 담는다. 가려도 글자 수는 같다."""
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+
+    for cell, text, pieces in styled:
+        now = cell._value
+        if not isinstance(now, str) or cell.data_type != "s" or len(now) != len(text):
+            continue
+        out, at = CellRichText(), 0
+        for p in pieces:
+            size = len(str(p))
+            part, at = now[at:at + size], at + size
+            if part:
+                out.append(TextBlock(p.font, part) if isinstance(p, TextBlock) else part)
+        if out:
+            cell._value = out
 
 
 def _load_values(path: Path):
@@ -481,7 +514,6 @@ _EXTERNAL = re.compile(r"xl/externalLinks/externalLink\d+\.xml$")
 _EXTERNAL_RELS = re.compile(r"xl/externalLinks/_rels/[^/]+\.rels$")
 _NODE = re.compile(r"(<(?:\w+:)?(t|v)(?:\s[^>]*)?>)([^<]+)(</(?:\w+:)?\2>)")
 _TARGET = re.compile(r'(Target=")([^"]*)(")')
-_SHAPE = re.compile(r"<(?:\w+:)?sp[\s>]")
 
 
 def _mask_part(name: str, xml: str, opts: MaskOptions, result: MaskResult) -> str:
@@ -509,25 +541,22 @@ def _mask_part(name: str, xml: str, opts: MaskOptions, result: MaskResult) -> st
     return _NODE.sub(node, xml)
 
 
+def _has_drawings(path: Path) -> bool:
+    with zipfile.ZipFile(path) as z:
+        return any(n.startswith("xl/drawings/") for n in z.namelist())
+
+
 def _is_extra_part(name: str) -> bool:
     return bool(_CHART.search(name) or _EXTERNAL.search(name) or _EXTERNAL_RELS.search(name))
 
 
 def _extra_parts(src: Path, dst: Path | None, opts: MaskOptions, result: MaskResult) -> None:
     """차트·외부 연결처럼 셀 밖에 따로 저장된 글을 검사한다. dst 가 있으면 그 파일에서 가린다."""
-    with zipfile.ZipFile(src) as z:
-        shapes = sum(len(_SHAPE.findall(z.read(n).decode("utf-8", "replace")))
-                     for n in z.namelist() if re.search(r"xl/drawings/drawing\d+\.xml$", n))
-        if dst is None:
+    if dst is None:
+        with zipfile.ZipFile(src) as z:
             for name in z.namelist():
                 if _is_extra_part(name):
                     _mask_part(name, z.read(name).decode("utf-8", "replace"), opts, result)
-    if shapes:
-        result.notes.append(
-            f"도형·글상자 {shapes}개는 " + ("결과 파일에 저장되지 않았습니다 (원본과 비교해 주세요)." if dst is not None
-                                       else "검사하지 않았습니다. 마스킹하면 결과 파일에서 빠집니다.")
-        )
-    if dst is None:
         return
     with zipfile.ZipFile(dst) as z:
         items = [(info, z.read(info)) for info in z.infolist()]
@@ -590,6 +619,7 @@ def scan_xlsx(path: str | Path, opts: MaskOptions | None = None) -> MaskResult:
         values.close()
     wb.close()
     _extra_parts(path, None, opts, result)
+    copy_shapes(path, None, opts, result)
     _images(path, None, opts, result)
     return result
 
@@ -602,7 +632,8 @@ def mask_xlsx(src: str | Path, dst: str | Path, opts: MaskOptions | None = None)
         raise ValueError("원본 파일을 덮어쓸 수 없습니다. 다른 저장 위치를 지정하세요.")
 
     result = MaskResult(source=src, output=dst, unit="개 시트")
-    wb = _load(src)
+    wb = _load(src, rich=True)
+    styled = _take_styled(wb)
     result.pages = len(wb.worksheets)
     values = _load_values(src)
     _Walker(wb, opts, result, apply=True, values=values).run()
@@ -615,9 +646,12 @@ def mask_xlsx(src: str | Path, dst: str | Path, opts: MaskOptions | None = None)
         wb.properties = DocumentProperties(creator="", lastModifiedBy="")
 
     dst.parent.mkdir(parents=True, exist_ok=True)
+    plain = {(ws.title, c.coordinate): c.value for ws in wb.worksheets for c in ws._cells.values()} if _has_drawings(src) else {}
+    _give_styled(styled)
     wb.save(dst)
-    wb.close()
     _extra_parts(src, dst, opts, result)
+    copy_shapes(src, dst, opts, result, lambda sheet, cell: plain.get((sheet, cell)))
+    wb.close()
     _images(src, dst, opts, result)
 
     # 저장된 결과를 다시 열어 남은 개인정보가 없는지 확인
