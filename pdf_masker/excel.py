@@ -57,11 +57,20 @@ def _formatted(digits: str, number_format: str | None) -> str | None:
     return "".join(next(it) if ch == "0" else ch for ch in fmt)
 
 
-_AMOUNT_FORMAT = re.compile(r"#|0\.0|[₩$€£¥%]|\[\$|원")
-_PHONE_HEAD = re.compile(r"전화|연락처|휴대|핸드폰|직통|팩스|\b(?:tel|phone|fax|mobile|h\.?p)\b", re.I)
-_RRN_HEAD = re.compile(r"주민|외국인\s?등록|등록번호")
-_LONG_HEAD = re.compile(r"계좌|카드|면허")
-_AMOUNT_HEAD = re.compile(r"금액|합계|예산|단가|매출|비용|잔액|총|소계|수입|지출|집행")
+_AMOUNT_FORMAT = re.compile(r",[#0]|0\.0|[₩$€£¥%]|원")          # 천 단위 쉼표, 소수, 통화
+_AMOUNT = re.compile(r"[가-힣\s]{0,8}(?:금액|합계|총액|총계|소계|예산액?|단가|매출액?|비용|잔액|수입액?|지출액?|집행액?|가액)\s*(?:\([^)]*\))?")
+_PHONE = re.compile(r"전화|연락|휴대|핸드폰|직통|팩스|(?<![A-Za-z])(?:tel|phone|fax|mobile|h\.?p)(?![A-Za-z])", re.I)
+# 여러 칸을 이어 볼 때는 이름표 전체가 그 번호를 가리켜야 한다 ('전화 상담 건수' 같은 머리글이 아니라)
+_PHONE_FULL = re.compile(r"[가-힣\s]{0,5}(?:전화|연락처|휴대폰|휴대전화|핸드폰|직통|팩스|tel|phone|fax|mobile|h\.?p)\s?(?:번호)?\s*[.:：]?(?:\([^)]*\))?", re.I)
+_RRN_FULL = re.compile(r".{0,6}(?:주민\s?(?:등록)?\s?번호|외국인\s?등록\s?번호).{0,10}")
+_LONG_FULL = re.compile(r".{0,8}(?:계좌|카드|면허)\s?번호.{0,10}")
+_BLANK_WORD = re.compile(r"\s*(?:없음|해당\s?없음|미상|미기재|비공개|미제출|N/?A|[^\w\s]+)\s*", re.I)
+
+
+def _valid_rrn_sum(digits: str) -> bool:
+    """주민등록번호 끝자리 검증."""
+    total = sum(int(c) * w for c, w in zip(digits, (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5)))
+    return len(digits) == 13 and (11 - total % 11) % 10 == int(digits[12])
 
 
 def _number_text(value, number_format: str | None = None, label: str = "") -> list[str]:
@@ -79,10 +88,27 @@ def _number_text(value, number_format: str | None = None, label: str = "") -> li
         return []
     out = [t for t in [_formatted(digits, number_format)] if t and t != digits]
     out.append(digits)
-    amount = _AMOUNT_FORMAT.search(number_format or "") or _AMOUNT_HEAD.search(label) or digits.endswith("000")
-    if (len(digits) in (9, 10) and (_PHONE_HEAD.search(label) or not amount)) or (len(digits) == 12 and digits[5] in "3478"):
+    names = [t.strip() for t in label.split("\n") if t.strip()]
+    amount = any(_AMOUNT.fullmatch(t) for t in names) or digits.endswith("00000")
+    if _AMOUNT_FORMAT.search(re.sub(r'"[^"]*"', "", number_format or "")):
+        amount = True
+    if any(_PHONE_FULL.fullmatch(t) for t in names):
+        amount = False
+    elif amount and not _AMOUNT_FORMAT.search(number_format or "") and digits.endswith("00000"):
+        amount = not any(_PHONE.search(t) for t in names)
+    if (len(digits) in (9, 10) and not amount) or (len(digits) == 12 and digits[5] in "3478"):
         out.append("0" + digits)
     return out
+
+
+def _beside(cell) -> str | None:
+    """바로 왼쪽 칸이 글이면 그 글. 사이에 숫자나 날짜가 있으면 그 칸의 이름표로 보지 않는다."""
+    cells = getattr(cell.parent, "_cells", {})
+    for col in range(cell.column - 1, max(cell.column - 4, 0), -1):
+        left = cells.get((cell.row, col))
+        if left is not None and left.value is not None:
+            return left.value if isinstance(left.value, str) else None
+    return None
 
 
 def _left_text(cell) -> str | None:
@@ -100,7 +126,7 @@ class _Walker:
 
     def __init__(self, wb, opts: MaskOptions, result: MaskResult, apply: bool, values=None):
         self.wb, self.opts, self.result, self.apply = wb, opts, result, apply
-        self.heads: dict[int, str] = {}       # 열 번호 → 위쪽에 있는 '생년월일'·'연락처' 같은 머리글
+        self.heads: dict[int, tuple[str, int]] = {}       # 열 번호 → 위쪽에 있는 '생년월일'·'연락처' 같은 머리글
         self.values = values                  # 수식의 저장된 결과를 읽기 위한 같은 문서
         self.formulas = 0
 
@@ -140,6 +166,8 @@ class _Walker:
             self.heads = {}
             self.shown = self.values[name] if self.values is not None and name in self.values.sheetnames else None
             for row in ws.iter_rows():
+                if all(c.value is None for c in row):
+                    self.heads.clear()             # 빈 줄이 나오면 표가 끝난 것이다
                 self.pieces(row, no, name)
                 for cell in row:
                     self.cell(cell, no, f"{name}!{cell.coordinate}")
@@ -158,7 +186,7 @@ class _Walker:
 
         if self.formulas:
             self.result.notes.append(f"수식 {self.formulas}개는 계산 결과에 개인정보가 있어 "
-                                     + ("가린 글자로 바꿨습니다." if self.apply else "마스킹하면 가린 글자로 바꿉니다."))
+                                     + ("가린 글자로 바꿨습니다. 가린 칸을 쓰던 다른 수식은 오류로 보일 수 있습니다." if self.apply else "마스킹하면 가린 글자로 바꿉니다."))
         if not self.opts.clear_metadata:
             props = self.wb.properties
             for key in ("title", "subject", "description", "keywords", "category", "creator", "lastModifiedBy"):
@@ -178,7 +206,7 @@ class _Walker:
 
     def label(self, cell) -> str:
         """이 칸이 무엇인지 알려 주는 글: 왼쪽 칸과 열 머리글."""
-        return f"{_left_text(cell) or ''}\n{self.heads.get(cell.column, '')}"
+        return f"{_beside(cell) or ''}\n{self.heads.get(cell.column, ('', 0))[0]}"
 
     def birth(self, cell) -> bool:
         return any(_BIRTH_LABEL_ONLY.match(t) for t in self.label(cell).split("\n") if t)
@@ -212,27 +240,34 @@ class _Walker:
     def join(self, run: list, no: int, sheet: str) -> None:
         if len(run) < 2:
             return
-        label = self.label(run[0][0])
-        i = 0
-        while i < len(run) - 1:
-            size = self.joined(run[i:], label, no, sheet)
-            i += size or 1
+        first = run[0][0]
+        label = _beside(first) or ""
+        head, line = self.heads.get(first.column, ("", 0))
+        if head and first.parent.cell(line, run[1][0].column).value is None:
+            label += "\n" + head                    # 옆 칸에 다른 머리글이 있으면 나눠 적은 것이 아니다
+        self.joined(run, [t.strip() for t in label.split("\n") if t.strip()], no, sheet)
 
-    def joined(self, run: list, label: str, no: int, sheet: str) -> int:
+    def joined(self, run: list, names: list[str], no: int, sheet: str) -> None:
+        def named(rx) -> bool:
+            return any(rx.fullmatch(t) for t in names)
+
         texts = [d for _, d in run]
-        whole = [isinstance(c.value, str) for c, _ in run]
+        written = [isinstance(c.value, str) for c, _ in run]
+        phone, rrn = named(_PHONE_FULL), named(_RRN_FULL)
         tries: list[tuple[int, list[str], str]] = []         # (칸 수, 칸마다의 글, 사이에 넣을 글자)
-        single = next((n for n, t in enumerate(texts) if len(t) != 1), len(texts))
-        if single >= 10:
-            tries += [(n, texts[:n], "") for n in (13, 11, 10) if single >= n]
-        if len(texts[1]) == 7 and 4 <= len(texts[0]) <= 6 and (_RRN_HEAD.search(label) or (whole[0] and whole[1])):
-            tries.append((2, [texts[0].zfill(6), texts[1]], "-"))
-        if len(run) >= 3 and len(texts[2]) <= 4:
-            first = texts[0] if texts[0].startswith("0") else "0" + texts[0]
-            if re.fullmatch(r"01[016789]", first) and len(texts[1]) in (3, 4) or _PHONE_HEAD.search(label):
-                tries.append((3, [first, texts[1], texts[2].zfill(4)], "-"))
-        if _LONG_HEAD.search(label):
-            tries += [(n, [t.zfill(4) if "카드" in label else t for t in texts[:n]], "-") for n in (4, 3) if len(run) >= n]
+        if all(len(t) == 1 for t in texts):
+            whole = "".join(texts)
+            if (len(run) == 13 and (rrn or _valid_rrn_sum(whole))) or (len(run) in (10, 11) and phone):
+                tries.append((len(run), texts, ""))
+        elif len(texts[1]) == 7 and 4 <= len(texts[0]) <= 6 and len(run) == 2:
+            if rrn or (written[0] and written[1] and _valid_rrn_sum(texts[0] + texts[1])):
+                tries.append((2, [texts[0].zfill(6), texts[1]], "-"))
+        elif len(run) == 3:
+            code = texts[0] if texts[0].startswith("0") else "0" + texts[0]
+            if phone or (written[0] and re.fullmatch(r"01[016789]", texts[0]) and len(texts[1]) in (3, 4) and len(texts[2]) == 4):
+                tries.append((3, [code, texts[1], texts[2].zfill(4)], "-"))
+        if named(_LONG_FULL) and len(run) in (3, 4):
+            tries.append((len(run), [t.zfill(4) if any("카드" in n for n in names) else t for t in texts], "-"))
         for size, parts, sep in tries:
             text = sep.join(parts)
             found = [m for m in _find(text, self.opts) if m.start == 0 and m.end == len(text)]
@@ -247,39 +282,57 @@ class _Walker:
                     at += len(part) + len(sep)
                     if "*" in new:
                         cell.value, cell.number_format = new, "@"
-            return size
-        return 0
+            return
 
     def filters(self, ws, no: int) -> None:
         """자동 필터에 적힌 값. 칸을 가려도 고른 값이 파일에 남는다."""
+        from openpyxl.worksheet.cell_range import CellRange
+
         for holder in [ws.auto_filter, *(t.autoFilter for t in ws.tables.values())]:
             for column in list(getattr(holder, "filterColumn", None) or []):
                 kept = [str(v) for v in getattr(column.filters, "filter", None) or []]
                 kept += [str(c.val) for c in getattr(column.customFilters, "customFilter", None) or []]
                 hits = [m for v in kept for m in _find(v, self.opts)]
+                area = CellRange(holder.ref)
+                head = ws.cell(area.min_row, area.min_col + (column.colId or 0)).value
+                for d in getattr(column.filters, "dateGroupItem", None) or []:
+                    if isinstance(head, str) and _BIRTH_LABEL_ONLY.match(head):
+                        hits += _find(f"{int(d.year)}-{int(d.month or 1):02}-{int(d.day or 1):02}", self.opts, "생년월일")
                 if hits:
                     for m in hits:
                         self.result.findings.append(Finding(no, m.kind, _preview(m.text), f"{ws.title} 필터"))
                     if self.apply:
                         holder.filterColumn.remove(column)
+                        if not holder.filterColumn:
+                            # 거르는 조건이 없어졌으니 숨은 줄도 보이게 한다. 까닭 없이 숨은 줄이 남지 않게
+                            for line in range(area.min_row + 1, area.max_row + 1):
+                                if line in ws.row_dimensions:
+                                    ws.row_dimensions[line].hidden = False
 
     def formula(self, cell, no: int, where: str) -> bool:
         """수식의 결과에 개인정보가 있으면 수식 대신 가린 글자를 남긴다. 다시 계산하면 도로 나타나기 때문이다."""
         shown = self.shown[cell.coordinate].value if self.shown is not None else None
         text = getattr(cell.value, "text", None) or (cell.value if isinstance(cell.value, str) else "")
         prev = _left_text(cell)
-        for value in (shown, re.sub(r'"\s*&\s*"', "", text)):
-            if isinstance(value, (dt.datetime, dt.date)) and self.birth(cell):
-                value, prev = value.strftime("%Y-%m-%d"), "생년월일"
-            if not isinstance(value, str) or not _find(value, self.opts, prev):
-                continue
-            if value is shown or value != text:
-                new = self.text(value, no, where, prev)
-                self.formulas += 1
-                if self.apply:
-                    cell.value = new.lstrip("=")
-                return True
-        return False
+        if isinstance(shown, (dt.datetime, dt.date)) and self.birth(cell):
+            shown, prev = shown.strftime("%Y-%m-%d"), "생년월일"
+        if isinstance(shown, str) and _find(shown, self.opts, prev):
+            new = self.text(shown, no, where, prev)
+            self.formulas += 1
+            if self.apply:
+                cell.value = new.lstrip("=")
+            return True
+        # 결과가 저장돼 있지 않거나 지금은 다른 값인 수식: 따옴표 안의 글을 이어 보고, 수식은 살려 둔 채 그 글만 가린다
+        plain = re.sub(r'"\s*&\s*"', "", text)
+        if not _find(plain, self.opts):
+            return False
+        new = self.text(plain, no, where)
+        if self.apply:
+            if isinstance(cell.value, str):
+                cell.value = new
+            else:
+                cell.value.text = new
+        return True
 
     def tables(self, ws, no: int) -> None:
         """표(Ctrl+T)의 열 이름. 머리글 칸과 같아야 파일이 깨지지 않으므로 가린 머리글 칸 값으로 맞춘다."""
@@ -331,10 +384,11 @@ class _Walker:
             if self.apply and new != value:
                 cell.value = new
             if cell.data_type != "f":
-                if _BIRTH_LABEL_ONLY.match(value) or _PHONE_HEAD.search(value) or _AMOUNT_HEAD.search(value) or _RRN_HEAD.search(value) or _LONG_HEAD.search(value):
-                    if len(value) <= 20:
-                        self.heads[cell.column] = value.replace("\n", " ")
-                elif not re.search(r"[\d*]", value):
+                name = value.strip()
+                if len(name) <= 20 and (_BIRTH_LABEL_ONLY.match(name) or _PHONE.search(name)
+                                        or any(rx.fullmatch(name) for rx in (_AMOUNT, _RRN_FULL, _LONG_FULL))):
+                    self.heads[cell.column] = (name.replace("\n", " "), cell.row)
+                elif not re.search(r"[\d*]", name) and not _BLANK_WORD.fullmatch(name):
                     self.heads.pop(cell.column, None)      # 다른 머리글이 나오면 앞의 것은 끝난 것이다
         elif self.birth(cell) and self.birthday(cell, no, where):
             pass

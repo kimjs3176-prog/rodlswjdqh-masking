@@ -87,7 +87,19 @@ def test_excel_formula_result_and_filter(tmp_path):
     with zipfile.ZipFile(tmp_path / "o.xlsx") as z:
         body = "".join(z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith(".xml"))
     assert PHONE not in body and "5678" not in body and "1+1" in body and r.remaining == 0
-    assert any("수식 1개" in n for n in r.notes)
+    assert load_workbook(tmp_path / "o.xlsx").active["B1"].value.startswith("=")       # 저장된 결과가 없으면 수식째 둔다
+
+    # 엑셀이 저장한 파일처럼 결과가 함께 있는 수식
+    kept = tmp_path / "b.xlsx"
+    with zipfile.ZipFile(src) as z, zipfile.ZipFile(kept, "w") as out:
+        for n in z.namelist():
+            data = z.read(n).decode()
+            if n.endswith("sheet1.xml"):
+                data, count = re.subn(r'<c r="B1"[^>]*><f>[^<]*</f><v ?/?>(</v>)?</c>', f'<c r="B1" t="str"><f>A2</f><v>{PHONE}</v></c>', data)
+                assert count == 1
+            out.writestr(n, data)
+    r = mask_file(kept, tmp_path / "o2.xlsx", OPTS)
+    assert values(tmp_path / "o2.xlsx")[0][1] == "***-****-****" and any("수식 1개" in n for n in r.notes)
 
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -190,3 +202,85 @@ def test_pdf_stamp_alternate_text_and_neighbours(tmp_path):
         pix = out[0].get_pixmap(clip=(100, 105, 150, 115))
         assert min(pix.samples) == 0                                # 검은 칸은 온전히 보인다
     assert r.remaining == 0 and any("첨부 파일 1개" in n for n in r.notes)
+
+
+def rows_after(tmp_path, rows, formats=None):
+    r = mask_file(book(tmp_path, rows, formats), tmp_path / "o.xlsx", OPTS)
+    assert r.remaining == 0
+    return values(tmp_path / "o.xlsx")
+
+
+def test_excel_phone_formats_still_masked(tmp_path):
+    for i, f in enumerate(["[<=9999999]###-####;(0##) ###-####", "0##-####-####", "###-####-####", r"0##\-####\-####", "000-0000-0000", "General"]):
+        assert "*" in str(rows_after(tmp_path, [["번호"], [1012345678]], {"A2": f})[1][0]), f
+    out = rows_after(tmp_path, [["부서", "HP번호"], ["총무팀", 1012345678], ["예산팀", 1098765432], ["지출담당", 1012345000]])
+    assert all("*" in x[1] for x in out[1:])
+
+
+@pytest.mark.parametrize("rows", [
+    [["품목코드", "1월", "2월", "3월"], [10, 1234, 5678], [11, 120, 80], [16, 3000, 450]],
+    [["전화 상담", "방문", "온라인"], [12, 345, 67], [2, 350, 1200]],
+    [["자산 등록번호", "취득가액"], [900101, 1234567], [880505, 2500000]],
+    [["관리번호", "제품번호"], ["900101", "1234567"]],
+    [["카드 사용건수", "1분기", "2분기", "3분기"], [4111, 1111, 1111, 1111], [1000, 1200, 3400, 5600]],
+    [["계좌 수", "신규", "해지"], [110, 234, 567890]],
+    [["전화번호", "건수", "비용"], [2, 350, 1200]],
+    [["생년월일", 120000, dt.datetime(2024, 1, 1)]],
+])
+def test_excel_tables_of_numbers_stay(tmp_path, rows):
+    assert [x[:len(r)] for x, r in zip(rows_after(tmp_path, rows), rows)] == rows
+
+
+def test_excel_survey_grids_stay(tmp_path):
+    import random
+    rnd = random.Random(3)
+    rows = [[rnd.randint(1, 5) for _ in range(20)] for _ in range(100)] + [[rnd.randint(0, 1) for _ in range(31)] for _ in range(100)]
+    assert [x[:len(r)] for x, r in zip(rows_after(tmp_path, rows), rows)] == rows
+
+
+def test_excel_one_digit_per_cell(tmp_path):
+    out = rows_after(tmp_path, [["주민등록번호", *"9001011234567"], ["연락처", *"01012345678"]])
+    assert all(v in (None, "*") for row in out for v in row[1:])
+
+
+def test_excel_formula_stays_a_formula(tmp_path):
+    out = rows_after(tmp_path, [[7, '=IF(A1>5,"문의 010-"&"1234-5678",SUM(A1:A1))', '=HYPERLINK("mailto:"&"abc@test.co.kr","메일")']])
+    assert out[0][1] == '=IF(A1>5,"문의 ***-****-****",SUM(A1:A1))' and out[0][2].startswith('=HYPERLINK("mailto:***@')
+
+
+def test_excel_heading_ends_at_blank_row(tmp_path):
+    day = dt.datetime(2026, 12, 1)
+    out = rows_after(tmp_path, [["생년월일"], [dt.datetime(1990, 1, 1)], ["없음"], [dt.datetime(1991, 1, 1)], [None], [day], [20261201]])
+    assert "*" in out[1][0] and "*" in out[3][0] and out[5][0] == day and out[6][0] == 20261201
+
+
+@pytest.mark.parametrize("text", ["예산 2024 - 2025 - 2026", "면적 1200 - 3400 - 5600 ㎡", "가격 1000\n-2000\n-3000", "표 1200 ─ 1300 ─ 1400"])
+def test_spaced_ranges_stay(text):
+    assert masked(text) == text
+
+
+@pytest.mark.parametrize("text", ["바코드\n900101-1234567", "바코드\n010-1234-5678", "바코드\n1234-5678-9012-3456", "사업번호 010-1234-5678", "계좌 110 - 123 - 456789"])
+def test_labels_do_not_hide_real_numbers(text):
+    assert not re.search(r"\d", masked(text))
+
+
+def test_long_column_of_dates_is_quick():
+    import time
+    started = time.perf_counter()
+    assert find_pii("2024-01-15\n" * 4000) == []
+    assert time.perf_counter() - started < 3
+
+
+def test_excel_date_filter_on_birthdays(tmp_path):
+    from openpyxl.worksheet.filters import DateGroupItem
+    src = book(tmp_path, [["성명", "생년월일", "금액"], ["가나다", dt.datetime(1990, 1, 1), 1012345000], ["라마바", dt.datetime(1991, 1, 1), 5]])
+    wb = load_workbook(src)
+    ws = wb.active
+    ws.auto_filter.ref = "A1:C3"
+    ws.auto_filter.filterColumn.append(FilterColumn(colId=1, filters=Filters(dateGroupItem=[DateGroupItem(year=1990, month=1, day=1, dateTimeGrouping="day")])))
+    ws.row_dimensions[3].hidden = True
+    wb.save(src)
+    r = mask_file(src, tmp_path / "o.xlsx", OPTS)
+    ws = load_workbook(tmp_path / "o.xlsx").active
+    assert not ws.auto_filter.filterColumn and not ws.row_dimensions[3].hidden and r.remaining == 0
+    assert ws["C1"].value == "금액" and ws["C2"].value == 1012345000

@@ -463,13 +463,22 @@ def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply
                         doc.xref_set_key(xref, key, fitz.get_pdf_str(masked))
             # 다른 항목 안에 끼워 적은 대체 글
             body = doc.xref_object(xref)
-            if "/Alt" in body or "/ActualText" in body:
+            if "/Alt" in body or "/ActualText" in body or ("/T" in body and "/StructElem" in body):
                 def inline(m: re.Match) -> str:
                     matches, masked = _mask_value(m.group(2), opts)
                     record(0, "대체 글", matches)
                     return m.group(1) + masked + m.group(3) if matches else m.group(0)
 
-                new = re.sub(r"(/(?:Alt|ActualText)\s*\()((?:\\.|[^\\()])*)(\))", inline, body)
+                def coded(m: re.Match) -> str:
+                    digits = re.sub(r"\s", "", m.group(2))
+                    raw = bytes.fromhex(digits + "0" * (len(digits) % 2))
+                    text = raw[2:].decode("utf-16-be", "replace") if raw[:2] == b"\xfe\xff" else raw.decode("latin-1")
+                    matches, masked = _mask_value(text, opts)
+                    record(0, "대체 글", matches)
+                    return m.group(1) + fitz.get_pdf_str(masked) if matches else m.group(0)
+
+                new = re.sub(r"(/(?:Alt|ActualText|T|E)\s*\()((?:\\.|[^\\()])*)(\))", inline, body)
+                new = re.sub(r"(/(?:Alt|ActualText|T|E)\s*)<([0-9A-Fa-f\s]+)>", coded, new)
                 if apply and new != body:
                     doc.update_object(xref, new)
     if apply:
