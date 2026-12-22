@@ -21,10 +21,11 @@ const ICONS = {
   contacts: '<circle cx="12" cy="9" r="3.5"/><path d="M5 20c.8-3.5 3.6-5 7-5s6.2 1.500 7 5"/>',
   meetings: '<rect x="4" y="5.500" width="16" height="14.500" rx="1.500"/><path d="M8 3.500v4M16 3.500v4M4 10.500h16"/>',
   stickies: '<path d="M5 5h14v9l-5 5H5z"/><path d="M19 14h-5v5"/>',
+  office: '<path d="M5 20h14M7 16.500 16 7.500l2.500 2.500L9.500 19H7z"/><path d="M5 5h7M5 9h4"/>',
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
-const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['files', '파일 찾기'], ['tools', '문서 도구']]
+const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['office', MOBILE ? '도구' : '사무 도구'], ['files', '파일 찾기'], ['tools', '문서 도구']]
   .filter(([key]) => !MOBILE || !['files', 'tools'].includes(key));      // 파일 찾기·문서 도구는 PC 에서만
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'lilac'];
 const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', lilac: '보라' };
@@ -280,7 +281,7 @@ function render() {
   if (page !== 'files') V.files.preview = null;
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)[1]} · 업무수첩`;
-  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, stickies: stickiesPage, files: filesPage, tools: toolsPage })[page](id);
+  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, stickies: stickiesPage, office: officePage, files: filesPage, tools: toolsPage })[page](id);
 }
 
 // 목록 + 편집 화면의 틀
@@ -1432,6 +1433,7 @@ function openPalette() {
     { kind: '만들기', title: '새 연락처', run: async () => { go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '새 쪽지', run: async () => { await create('stickies', { color: 'yellow' }); go('stickies'); } },
     { kind: '만들기', title: '새 회의록', run: async () => { const d = new Date(); go('meetings', (await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
+    ...Object.entries(OFFICE_TABS).map(([key, t]) => ({ kind: '도구', title: t.find, run: () => openOffice(key) })),
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
     ...(MOBILE ? [] : [
       { kind: '자료', title: '자료 백업 (파일로 내려받기)', run: () => { download('backup.db'); toast('백업 파일을 내려받습니다'); } },

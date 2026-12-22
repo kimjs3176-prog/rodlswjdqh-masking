@@ -451,3 +451,42 @@ body.inking { overflow: hidden; }
 }
 .device-note { margin: 36px 0 0; color: var(--faint); font-size: 13px; }
 .linkish { border: 0; background: none; padding: 4px 0; color: var(--pen); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+
+/* ---------- 사무 도구 */
+.office-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px 34px; align-items: start; }
+.office-two > section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.office-in { display: grid; gap: 10px; }
+.office-in textarea { resize: vertical; min-height: 160px; }
+.office-in .check-line { justify-self: start; }
+.office-out { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+.office-out p { margin: 0; }
+.office-head { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.office-head .grow { flex: 1; }
+.office-text { margin: 0; padding: 12px 14px; font: inherit; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
+.office-issues { list-style: none; margin: 0; padding: 0; }
+.office-issues li { padding: 9px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.office-kind { display: inline-block; margin-right: 8px; padding: 0 7px; border-radius: 6px; background: var(--sunk); color: var(--sub); font-size: 12.5px; font-weight: 600; }
+.office-issues del { color: var(--sub); }
+.office-more summary { cursor: pointer; color: var(--sub); font-size: 13px; }
+.office-why { margin: 0; color: var(--sub); font-size: 13px; }
+.office-found { font-weight: 600; }
+.office-warn { margin: 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--danger) 9%, var(--surface)); font-size: 13.5px; }
+.office-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.office-line .input[type="date"] { width: 156px; }
+.office-line .office-n { width: 68px; text-align: right; font-variant-numeric: tabular-nums; }
+.office-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 24px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.office-big .sub { font-size: 14px; font-weight: 500; letter-spacing: 0; }
+.office-task { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.office-task .input { flex: 1 1 180px; width: auto; }
+.office-task .btn { white-space: normal; justify-content: center; }
+.office-amount { max-width: 520px; font-size: 18px; margin-bottom: 14px; }
+.office-money { display: grid; grid-template-columns: 130px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); max-width: 760px; }
+.office-money .v { overflow-wrap: anywhere; font-weight: 600; }
+@media (max-width: 900px) { .office-two { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) {
+  .office .tool-tabs { gap: 16px; } .office .tool-tab { font-size: 15px; white-space: nowrap; padding-top: 10px; }
+  .office .btn, .office .chip { min-height: 40px; }
+  .office-in textarea { height: 190px; }
+  .office-money { grid-template-columns: minmax(0, 1fr) auto; } .office-money > .sub { grid-column: 1 / -1; font-size: 13px; margin-bottom: -10px; }
+}

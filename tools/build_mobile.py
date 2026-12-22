@@ -21,7 +21,7 @@ WEB = ROOT / "worknote" / "web"
 sys.path.insert(0, str(ROOT))
 from worknote import __version__  # noqa: E402
 
-FILES = ["app.css", "app.js", "ink.js", "local.js", "fonts/PretendardVariable.woff2", "fonts/OFL.txt"]
+FILES = ["app.css", "app.js", "ink.js", "office.js", "officepage.js", "local.js", "fonts/PretendardVariable.woff2", "fonts/OFL.txt"]
 INK, MARK, PEN, BG = "#17202E", "#FFE14A", "#2545E8", "#F2F3EE"
 
 CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; "
