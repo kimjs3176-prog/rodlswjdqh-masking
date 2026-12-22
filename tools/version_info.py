@@ -13,8 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from pdf_masker import __version__  # noqa: E402
 from pdf_masker.about import COPYRIGHT  # noqa: E402
+from worknote import __version__  # noqa: E402
 
 TEMPLATE = """# UTF-8
 VSVersionInfo(
@@ -23,12 +23,12 @@ VSVersionInfo(
   kids=[
     StringFileInfo([StringTable('041204B0', [
       StringStruct('CompanyName', 'rodlswjdqh-masking'),
-      StringStruct('FileDescription', 'PDF·엑셀·한글·워드·파워포인트 개인정보 마스킹'),
+      StringStruct('FileDescription', '업무수첩: 메모·연락처·회의록·파일 찾기·개인정보 가리기'),
       StringStruct('FileVersion', '{ver}'),
-      StringStruct('InternalName', 'PDF-Masker'),
+      StringStruct('InternalName', 'WorkNote'),
       StringStruct('LegalCopyright', '{copyright}. AGPL-3.0-or-later'),
-      StringStruct('OriginalFilename', 'PDF-Masker.exe'),
-      StringStruct('ProductName', '개인정보 마스킹'),
+      StringStruct('OriginalFilename', 'WorkNote.exe'),
+      StringStruct('ProductName', '업무수첩'),
       StringStruct('ProductVersion', '{ver}')])]),
     VarFileInfo([VarStruct('Translation', [0x0412, 1200])])
   ]

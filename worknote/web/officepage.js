@@ -108,9 +108,9 @@ function hidePanel(panel) {
 }
 
 // ---------------------------------------------------------------- 날짜·기한
-function holidayGap(dates) {                     // 공휴일 자료가 끝난 뒤의 날짜를 셈하면 알린다
+function holidayGap(dates) {                     // 공휴일 자료에 없는 때의 날짜를 셈하면 알린다
   const gap = Office.holGap(Office.HOLIDAYS, dates);
-  return gap ? h('p', { class: 'office-warn' }, `공휴일 자료가 ${Office.dotDate(gap.last)}까지라 그 뒤의 공휴일은 빼지 못했습니다. 달력에서 확인하세요.`) : '';
+  return gap ? h('p', { class: 'office-warn' }, `공휴일 자료가 ${gap.first.slice(0, 4)}년부터 ${gap.last.slice(0, 4)}년까지만 있어 그 밖의 공휴일은 빼지 못했습니다. 달력에서 확인하세요.`) : '';
 }
 function datesPanel(panel) {
   const today = ymd(new Date()), hol = Office.HOLIDAYS;

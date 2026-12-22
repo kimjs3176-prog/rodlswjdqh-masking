@@ -10,7 +10,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-rem PDF 내용을 읽는 구성 요소(PyMuPDF)를 처음 한 번 설치한다. PDF-Masker 와 같은 .venv 를 쓴다.
+rem PDF 내용을 읽는 구성 요소(PyMuPDF)를 처음 한 번 설치한다.
 if not exist ".venv\Scripts\python.exe" (
     echo 처음 실행: 필요한 구성 요소를 설치합니다. 잠시 기다려 주세요...
     python -m venv .venv

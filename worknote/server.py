@@ -29,7 +29,9 @@ from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 WEB = Path(__file__).parent / "web"
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png", ".txt": "text/plain; charset=utf-8"}
+WINDOW_LIMIT = 90                              # 이만큼(초) 소식이 없는 창은 닫힌 것으로 본다 (가려진 창은 1분에 한 번만 소식을 보낸다)
 MAX_BODY = 20 * 1024 * 1024
+MAX_RESTORE = 1024 * 1024 * 1024              # 백업 파일은 손글씨가 쌓이면 수백 MB 가 된다. 프로그램이 만든 백업은 언제나 되돌릴 수 있어야 한다
 MAX_MOVE = 200 * 1024 * 1024                  # 옮기기 파일은 손글씨까지 전부 들어 있어 더 크게 받는다
 RAW_BODY = {"import_contacts", "restore", "merge"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
 PERIOD_DAYS = {"today": 1, "week": 7, "month": 31, "year": 366}
@@ -66,7 +68,9 @@ class Api:
         self.index = filesearch.Index()
         self.jobs = doctools.Jobs()
         self.last_seen = time.monotonic()
-        self.bye_at: float | None = None       # 창이 닫히며 알려 온 시각
+        self.bye_at: float | None = None       # 마지막 창이 닫히며 알려 온 시각
+        self.windows: dict[str, float] = {}    # 열린 창마다 마지막 소식 (두 번 실행하면 창이 둘이 된다)
+        self.closed: set[str] = set()          # 닫힌다고 알려 온 창
         self.notice = ""                        # 켤 때 생긴 일(자료 복구 등)을 화면에 한 번 알린다
         self.opener, self.revealer = open_path, reveal      # 시험할 때 바꿔 끼운다
         self.web_opener = webbrowser.open
@@ -419,13 +423,24 @@ class Api:
         return {"files": [doctools.file_info(p) if p else None for p in paths]}
 
     def do_doc_start(self, body):
+        if self.update.get("state") in ("downloading", "restarting"):       # 업데이트가 끝나면 다시 켜져 처리가 끊긴다
+            raise ApiError("업데이트하는 중입니다. 프로그램이 다시 열린 뒤에 해 주세요.")
         try:
-            return self.jobs.start(str(body.get("tool") or ""), list(body.get("paths") or []), dict(body.get("options") or {}))
+            return self.jobs.start(str(body.get("tool") or ""), list(body.get("paths") or []), dict(body.get("options") or {}),
+                                   dict(body.get("files") or {}))
         except ValueError as e:
             raise ApiError(str(e)) from None
 
     def do_doc_poll(self, body):
         return self.jobs.poll(str(body.get("job") or ""))
+
+    def do_doc_page(self, body):
+        """쪽 미리보기: 검사한 PDF 한 쪽의 그림과 찾은 자리."""
+        try:
+            return self.jobs.page(str(body.get("path") or ""), int(body.get("page") or 0), int(body.get("width") or 900),
+                                  str(body.get("password") or ""), str(body.get("stamp") or ""))
+        except ValueError as e:
+            raise ApiError(str(e)) from None
 
     def do_doc_stop(self, _):
         self.jobs.stop()
@@ -515,23 +530,41 @@ class Api:
     def do_mask_kinds(self, _):
         """가릴 수 있는 항목. 마스킹 엔진(PyMuPDF)이 없는 실행 환경이면 available 이 거짓."""
         try:
-            return {"available": True, "kinds": doctools.mask_kinds(), "exts": list(doctools.MASK_EXTS)}
+            return {"available": True, "kinds": doctools.mask_kinds(), "exts": list(doctools.MASK_EXTS),
+                    "previous": doctools.old_masker_settings()}
         except ImportError:
             return {"available": False, "kinds": [], "exts": []}
 
     # ------------------------------------------------------------ 창이 살아 있는지
 
-    def alive(self) -> None:
+    def alive(self, window: str = "", ping: bool = False) -> None:
         """창에서 소식이 왔다. 닫힌다는 신호 뒤에 온 소식이면(새로 고침, 다른 창) 그 신호는 없던 일로 한다."""
+        if window in self.closed:
+            if not ping:                        # 닫히며 보낸 마지막 저장이 신호보다 늦게 왔을 뿐이다
+                return
+            self.closed.discard(window)
         self.last_seen = time.monotonic()
         self.bye_at = None
+        if window:
+            self.windows[window] = self.last_seen
+
+    def woke(self, now: float) -> None:
+        """PC 가 잠들었다 깨어났다. 그동안의 침묵은 세지 않는다."""
+        self.last_seen = now
+        self.windows = dict.fromkeys(self.windows, now)
+        if self.bye_at is not None:
+            self.bye_at = now
 
     def do_ping(self, _):
-        self.alive()
         return {"version": __version__}
 
-    def do_bye(self, _):
-        self.bye_at = time.monotonic()
+    def do_bye(self, body):
+        window, now = str(body.get("window") or ""), time.monotonic()
+        self.windows.pop(window, None)
+        if window:
+            self.closed.add(window)
+        if not any(now - seen < WINDOW_LIMIT for seen in self.windows.values()):     # 다른 창이 남아 있으면 끝내지 않는다
+            self.bye_at = now
         return {}
 
     # ------------------------------------------------------------ 내려받기
@@ -549,7 +582,7 @@ class Api:
                     target = Path(tmp) / "b.db"
                     self.store.backup(target)
                     return f"업무수첩_백업_{date.today():%Y%m%d}.db", target.read_bytes()
-        if name == "ledger.xlsx":                       # 개인정보 가리기 처리 대장 (PDF-Masker 와 같은 대장)
+        if name == "ledger.xlsx":                       # 개인정보 가리기 처리 대장 (따로 있던 PDF-Masker 의 대장을 이어서 쓴다)
             return f"마스킹_처리대장_{date.today():%Y%m%d}.xlsx", doctools.ledger_xlsx()[1]
         raise ApiError("없는 파일입니다.")
 
@@ -645,7 +678,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        limit = MAX_MOVE if url.path == "/api/merge" else MAX_BODY
+        limit = {"/api/merge": MAX_MOVE, "/api/restore": MAX_RESTORE}.get(url.path, MAX_BODY)
         if not self._allowed(token) or not 0 <= length <= limit:
             self.close_connection = True        # 본문을 읽지 않았으니 이 연결은 더 쓰지 않는다
             if length > limit:
@@ -657,7 +690,7 @@ class Handler(BaseHTTPRequestHandler):
         if method is None:
             return self._json({"error": "없는 기능입니다."}, 404)
         if name != "bye":
-            self.api.alive()                    # 무엇이든 주고받고 있으면 창이 살아 있는 것이다
+            self.api.alive(self.headers.get("X-Window") or "", name == "ping")     # 무엇이든 주고받고 있으면 창이 살아 있는 것이다
         try:
             if name in RAW_BODY:
                 result = method(raw)

@@ -1,14 +1,8 @@
 from pathlib import Path
 
-from pdf_masker import __version__
-from pdf_masker.about import NOTICE, REPO_URL, license_text
+from pdf_masker.about import REPO_URL
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-def test_notice():
-    assert "AGPL" in NOTICE and REPO_URL in NOTICE and f"v{__version__}" in NOTICE
-    assert "보증" in NOTICE
 
 
 def test_license_files_exist():
@@ -18,18 +12,13 @@ def test_license_files_exist():
         assert (ROOT / link).exists(), link
 
 
-def test_license_text_falls_back_to_repo_files():
-    text = license_text()
-    for needle in ("GNU AFFERO GENERAL PUBLIC LICENSE", "Apache License", "openpyxl", "tkdnd"):
-        assert needle in text
-
-
 def test_build_notices(tmp_path):
     import subprocess, sys
 
     out = tmp_path / "LICENSES.txt"
     subprocess.run([sys.executable, str(ROOT / "tools" / "build_notices.py"), str(out)], check=True)
     text = out.read_text(encoding="utf-8")
+    assert "AGPL" in text and REPO_URL in text and "보증" in text and "tkinterdnd2" not in text
     assert "PyMuPDF" in text and "pypi.org/project/PyMuPDF/" in text
     assert text.count("GNU AFFERO GENERAL PUBLIC LICENSE") == 1
     assert "Apache License" in text and "MIT" in text
@@ -38,5 +27,5 @@ def test_build_notices(tmp_path):
 
 
 def test_sources_have_spdx_header():
-    for path in list((ROOT / "pdf_masker").glob("*.py")) + [ROOT / "app.py"]:
+    for path in list((ROOT / "pdf_masker").glob("*.py")) + list((ROOT / "worknote").glob("*.py")) + [ROOT / "worknote_app.py"]:
         assert "SPDX-License-Identifier: AGPL-3.0-or-later" in path.read_text(encoding="utf-8").splitlines()[0], path

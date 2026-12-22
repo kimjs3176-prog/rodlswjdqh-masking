@@ -126,6 +126,7 @@ const growing = (el) => { el.addEventListener('input', () => autosize(el)); requ
 
 // ====================================================================== 서버와 주고받기
 
+const WINDOW = Math.random().toString(36).slice(2);     // 창마다 다른 이름. 창이 둘일 때 하나를 닫아도 프로그램이 끝나지 않게 한다
 async function api(name, body, raw) {
   if (MOBILE) return window.LOCAL_API(name, body, raw);
   let response;
@@ -134,7 +135,7 @@ async function api(name, body, raw) {
     response = await fetch(`/api/${name}`, {
       // keepalive 는 창을 닫는 순간에도 저장이 끝나게 해 주지만 64KB 까지만 보낼 수 있다. 긴 글·파일은 보통 방식으로 보낸다.
       method: 'POST', keepalive: !raw && new Blob([payload]).size < 60000,
-      headers: raw ? { 'X-Token': TOKEN } : { 'X-Token': TOKEN, 'Content-Type': 'application/json' },
+      headers: { 'X-Token': TOKEN, 'X-Window': WINDOW, ...(raw ? {} : { 'Content-Type': 'application/json' }) },
       body: payload,
     });
   } catch (e) {
@@ -1240,10 +1241,11 @@ async function sendToTool(tool, path) {          // 파일 찾기에서 문서 �
 }
 
 // 맡긴 일을 서버에 보내고, 끝날 때까지 파일마다의 상태를 받아 온다
-async function runDocJob(view, tool, options, finished) {
-  for (const f of view.files) Object.assign(f, { status: '대기', pct: 0, message: '', result: null, error: '' });
+async function runDocJob(view, tool, options, finished, targets = view.files) {
+  const extra = Object.fromEntries(targets.filter((f) => f.password || f.picks).map((f) => [f.path, { password: f.password || '', picks: picksToSend(f) }]));
   let job;
-  try { ({ job } = await api('doc_start', { tool, paths: view.files.map((f) => f.path), options })); } catch (e) { toast(e.message); return; }
+  try { ({ job } = await api('doc_start', { tool, paths: targets.map((f) => f.path), options, files: extra })); } catch (e) { toast(e.message); return; }
+  for (const f of targets) Object.assign(f, { status: '대기', pct: 0, message: '', result: null, error: '', locked: false });
   view.running = tool; view.job = job; view.open = null; view.redraw();
   while (view.job === job) {
     let r;
@@ -1363,17 +1365,18 @@ function maskPanel(panel) {
     panel.replaceChildren(h('p', { class: 'sub' }, '불러오는 중…'));
     api('mask_kinds').then((r) => {
       if (!r.available) { panel.replaceChildren(h('div', { class: 'empty' }, h('strong', null, '이 실행 환경에서는 개인정보 가리기를 쓸 수 없습니다'), 'PDF 를 다루는 구성 요소(PyMuPDF)가 없습니다. WorkNote.exe 로 실행해 주세요.')); return; }
-      const saved = MASK_SAVED();
+      const own = MASK_SAVED();                  // 따로 있던 PDF-Masker 의 설정은 처음 한 번만 이어받는다
+      const saved = own.moved ? own : { ...r.previous, ...Object.fromEntries(Object.entries(own).filter(([, v]) => v !== '')) };
       view.kinds = r.kinds;
       view.on = new Set(Array.isArray(saved.kinds) ? saved.kinds.filter((k) => r.kinds.some(([c]) => c === k)) : r.kinds.filter((k) => k[2]).map((k) => k[0]));
       Object.assign(view, { partial: !!saved.partial, meta: saved.clear_metadata !== false, ocr: saved.ocr !== false,
-        keywords: saved.keywords || '', exceptions: saved.exceptions || '' });
+        keywords: saved.keywords || '', exceptions: saved.exceptions || '', outDir: saved.out_dir || '' });
       if (panel.isConnected) maskPanel(panel);
     }).catch((e) => panel.replaceChildren(h('p', { class: 'sub' }, e.message)));
     return;
   }
   const save = () => setting('mask_options', JSON.stringify({ kinds: [...view.on], partial: view.partial, clear_metadata: view.meta, ocr: view.ocr,
-    keywords: view.keywords, exceptions: view.exceptions })).catch(() => {});
+    keywords: view.keywords, exceptions: view.exceptions, out_dir: view.outDir, moved: true })).catch(() => {});
   const words = (text) => text.split(/[,\n]/).map((w) => w.trim()).filter(Boolean);
 
   const kindChips = h('div', { class: 'chips', role: 'group', 'aria-label': '가릴 항목' });
@@ -1384,6 +1387,10 @@ function maskPanel(panel) {
     onchange: (e) => { view[key] = e.target.checked; save(); } }), label);
   const text = (key, label, placeholder) => h('input', { class: 'input', type: 'text', value: view[key], placeholder, 'aria-label': label,
     oninput: (e) => { view[key] = e.target.value; }, onchange: save });
+  const outLine = h('div', { class: 'checks out-dir' });
+  const drawOut = () => outLine.replaceChildren(h('span', { class: 'out-path', title: view.outDir }, view.outDir || '원본과 같은 폴더'),
+    h('button', { class: 'btn ghost', type: 'button', disabled: !!view.running, onclick: () => pickFolder((path) => { view.outDir = path; save(); drawOut(); }, '결과를 저장할 폴더 고르기', '여기에 저장') }, '바꾸기'),
+    view.outDir ? h('button', { class: 'btn ghost', type: 'button', disabled: !!view.running, onclick: () => { view.outDir = ''; save(); drawOut(); } }, '원본과 같은 폴더로') : null);
   const optEl = h('div', { class: 'options' },
     h('div', { class: 'line' }, h('span', null, '항목'), kindChips),
     h('div', { class: 'line' }, h('span', null, '더 가릴 말'), text('keywords', '더 가릴 말', '쉼표로 나눠 적기 (예: 홍길동, 사업 이름)')),
@@ -1391,13 +1398,14 @@ function maskPanel(panel) {
     h('div', { class: 'line' }, h('span', null, '방법'), h('div', { class: 'checks' },
       check('partial', '일부만 가리기 (주민번호 뒷자리 등)', '알아볼 수 있게 앞부분은 남기고 나머지만 가립니다'),
       check('meta', '작성자 같은 문서 정보도 지우기', '파일 속성의 작성자·마지막 저장한 사람 등을 지웁니다'),
-      check('ocr', '스캔한 쪽은 글자 인식으로 찾기', '그림으로만 된 쪽(스캔)의 글자를 인식해서 찾습니다. 시간이 더 걸립니다'))));
+      check('ocr', '스캔한 쪽은 글자 인식으로 찾기', '그림으로만 된 쪽(스캔)의 글자를 인식해서 찾습니다. 시간이 더 걸립니다'))),
+    h('div', { class: 'line' }, h('span', null, '저장 위치'), outLine));
   const inputs = () => optEl.querySelectorAll('input');
-  const options = { el: optEl, draw: () => { drawKinds(); for (const i of inputs()) i.disabled = !!view.running; } };
+  const options = { el: optEl, draw: () => { drawKinds(); drawOut(); for (const i of inputs()) i.disabled = !!view.running; } };
 
   const scanBtn = h('button', { class: 'btn', type: 'button', title: '파일을 바꾸지 않고 무엇이 몇 건 있는지만 봅니다', onclick: () => start('scan') }, '검사만 하기');
   const maskBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => (view.running ? stop() : start('mask')) });
-  const ledgerBtn = h('button', { class: 'btn ghost', type: 'button', title: '가린 파일과 건수를 적어 둔 대장 (PDF-Masker 와 같은 대장)', onclick: () => { download('ledger.xlsx'); toast('처리 대장을 엑셀 파일로 내려받습니다'); } }, '처리 대장');
+  const ledgerBtn = h('button', { class: 'btn ghost', type: 'button', title: '가린 파일과 건수를 적어 둔 대장 (가린 값은 적지 않습니다)', onclick: () => { download('ledger.xlsx'); toast('처리 대장을 엑셀 파일로 내려받습니다'); } }, '처리 대장');
   const buttons = { el: [scanBtn, maskBtn], extra: [ledgerBtn], draw: () => {
     scanBtn.hidden = !!view.running;
     scanBtn.disabled = maskBtn.disabled = !view.running && !view.files.length;
@@ -1405,11 +1413,13 @@ function maskPanel(panel) {
   } };
   const stop = () => { api('doc_stop').catch(() => {}); toast('지금 처리 중인 파일을 마치고 멈춥니다'); };
 
-  function start(tool) {
+  function start(tool, targets) {
     if (!view.on.size && !words(view.keywords).length) { toast('가릴 항목을 하나 이상 고르거나 더 가릴 말을 적어 주세요'); return; }
-    const options = { kinds: [...view.on], keywords: words(view.keywords), exceptions: words(view.exceptions), partial: view.partial, clear_metadata: view.meta, ocr: view.ocr };
+    const options = { kinds: [...view.on], keywords: words(view.keywords), exceptions: words(view.exceptions), partial: view.partial, clear_metadata: view.meta, ocr: view.ocr, out_dir: view.outDir };
     runDocJob(view, tool, options, (r) => {
       const done = r.items.filter((i) => i.status === '완료');
+      for (const f of view.files) if (f.picks && f.result?.stamp && f.result.stamp !== f.picks.stamp) f.picks = null;     // 파일이 바뀌어 고른 자리가 맞지 않는다
+        else if (f.picks) dropPicks(f, f.result?.stale || []);
       const found = done.reduce((s, i) => s + i.result.total, 0);
       const bad = r.items.filter((i) => i.status === '오류').length;
       const check = done.filter((i) => needsLook(i.result)).length;
@@ -1417,7 +1427,7 @@ function maskPanel(panel) {
       if (r.stopped) toast('멈췄습니다. 처리하지 않은 파일은 그대로입니다');
       else if (tool === 'scan') toast(`검사를 마쳤습니다. 파일 ${done.length}개에서 ${found}건을 찾았습니다${tail ? ` (${tail})` : ''}`, null, null, tail ? 7000 : 0);
       else toast(`끝났습니다. 파일 ${done.length}개에서 ${found}건을 가려 ‘이름_마스킹’ 파일로 저장했습니다${tail ? ` (${tail})` : ''}`, null, null, 7000);
-    });
+    }, targets);
   }
 
   const needsLook = (r) => r.remaining > 0 || r.image_only_pages.length > 0 || !!r.ocr_error || r.ocr_pages.length > 0;
@@ -1431,7 +1441,7 @@ function maskPanel(panel) {
     const r = f.result;
     const status = f.status === '처리 중' ? f.message
       : f.status === '완료' ? (r.scanned ? (r.total ? `${r.total}건 찾음 (아직 가리지 않음)` : '찾은 개인정보가 없습니다') : (r.total ? `${r.total}건 가림` : '가릴 것이 없어 정리만 했습니다'))
-          + (r.remaining ? ` · ${r.remaining}건 남음` : needsLook(r) ? ' · 확인 필요' : '')
+          + (r.remaining ? ` · ${r.remaining}건 남음` : needsLook(r) ? ' · 확인 필요' : '') + (r.scanned ? picksText(f) : r.skipped ? ` · 뺀 ${r.skipped}곳은 가리지 않음` : '')
         : f.status === '오류' ? f.error : f.status;
     const counts = r ? r.counts.slice(0, 3).map(([k, n]) => `${k} ${n}`).join(' · ') + (r.counts.length > 3 ? ` 외 ${r.counts.length - 3}종` : '') : '';
     const open = view.open === f.path;
@@ -1439,6 +1449,8 @@ function maskPanel(panel) {
       badge: extOf(f.name).slice(0, 4).toUpperCase(), status, warn: r && needsLook(r),
       meta: [counts || size(f.size)],
       actions: [r && r.output ? openBtn(r.output, '결과 열기') : r && r.scanned ? openBtn(f.path, '열기') : null,
+        f.locked ? h('button', { class: 'btn', type: 'button', disabled: !!view.running, onclick: () => askPassword(f, () => start('scan', [f])) }, '암호 넣기') : null,
+        r?.stamp && r.pages ? h('button', { class: 'btn', type: 'button', disabled: !!view.running, title: '쪽 그림을 보며 가리지 않을 곳을 빼거나, 도장·서명처럼 못 찾은 곳을 더합니다', onclick: () => pickOnPages(f, draw) }, '쪽에서 고르기') : null,
         folderBtn(r?.output || f.path),
         r && (r.total || lookNotes(r).length) ? toggleBtn(view, f, r.scanned ? '찾은 것' : '가린 것', draw) : null,
         removeBtn(view, f, draw)],
@@ -1459,6 +1471,127 @@ function maskPanel(panel) {
   };
   docFrame('mask', panel, { options, buttons, row, summary,
     empty: [h('strong', null, '개인정보를 가릴 파일을 넣어 주세요'), '‘검사만 하기’로 무엇이 몇 건 있는지 먼저 보고, ‘가리기’로 ‘이름_마스킹’ 파일을 만듭니다. 결과 파일은 보내기 전에 한 번 열어 확인해 주세요.'] });
+}
+
+// 쪽에서 고른 것: picks = { stamp, pages: { 쪽(0부터): { off: { 열쇠: 사각형들 }, add: [[x0, y0, x1, y1] (보이는 쪽에 대한 비율)] } } }
+const picksOf = (f, page) => (f.picks?.pages[page] || { off: {}, add: [] });
+function picksCount(f) {
+  const pages = Object.values(f.picks?.pages || {});
+  return { off: pages.reduce((s, p) => s + Object.keys(p.off).length, 0), add: pages.reduce((s, p) => s + p.add.length, 0) };
+}
+function picksText(f) {
+  const { off, add } = picksCount(f);
+  return [off ? ` · ${off}곳은 가리지 않음` : '', add ? ` · ${add}곳 직접 더함` : ''].join('');
+}
+function dropPicks(f, stale) {                  // 설정을 바꿔 다시 검사해, 지금 찾은 자리와 맞지 않게 된 ‘뺀 곳’을 지운다
+  if (!stale.length) return;
+  const keys = stale.map(([page, i]) => [page, Object.keys(f.picks.pages[page]?.off || {})[i]]);
+  for (const [page, key] of keys) delete f.picks.pages[page]?.off[key];
+  toast(`검사 결과가 달라져, ${f.name}에서 빼 두었던 ${stale.length}곳은 다시 가립니다`, null, null, 7000);
+}
+const picksToSend = (f) => (f.picks ? { stamp: f.picks.stamp,
+  pages: Object.fromEntries(Object.entries(f.picks.pages).map(([n, p]) => [n, { exclude: Object.values(p.off), add: p.add }])) } : null);
+
+function askPassword(f, done) {                  // 암호는 이 창이 열려 있는 동안만 기억한다
+  const input = h('input', { class: 'input', type: 'password', autocomplete: 'off', 'aria-label': 'PDF 암호' });
+  openScrim(h('form', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'PDF 암호 넣기', onsubmit: (e) => {
+    e.preventDefault();
+    if (!input.value) { input.focus(); return; }
+    f.password = input.value; closeScrim(); done();
+  } }, h('h2', null, 'PDF 암호 넣기'), h('p', { class: 'sub' }, f.name), input,
+  h('p', { class: 'sub' }, '암호는 저장하지 않습니다. 가린 결과 파일에는 암호가 걸리지 않습니다.'),
+  h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'), h('button', { class: 'btn primary', type: 'submit' }, '열어서 검사'))));
+  input.focus();
+}
+
+function pickOnPages(f, redraw) {
+  const stamp = f.result.stamp;
+  const title = h('strong', null, ''), info = h('p', { class: 'sub pick-info', 'aria-live': 'polite' });
+  const sheet = h('div', { class: 'pick-sheet' });
+  const prev = h('button', { class: 'btn', type: 'button', 'aria-label': '앞 쪽', onclick: () => show(now.page - 1) }, '‹');
+  const next = h('button', { class: 'btn', type: 'button', 'aria-label': '다음 쪽', onclick: () => show(now.page + 1) }, '›');
+  const nextFound = h('button', { class: 'btn ghost', type: 'button', onclick: () => {
+    show(now.found_on.find((n) => n > now.page) ?? now.found_on[0]);
+  } }, '찾은 것이 있는 다음 쪽');
+  const box = h('div', { class: 'dialog pick-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${f.name} 쪽에서 고르기` },
+    h('h2', null, f.name),
+    h('p', { class: 'sub' }, '노란 상자를 누르면 그곳은 가리지 않습니다. 다시 누르면 되돌립니다. 빈 곳을 끌면 가릴 곳을 더하고, 파란 상자를 누르면 뺍니다.'),
+    h('div', { class: 'pick-nav' }, prev, title, next, h('span', { class: 'grow' }), nextFound), sheet, info,
+    h('div', { class: 'dialog-foot' }, h('button', { class: 'btn primary', type: 'button', onclick: () => { closeScrim(); redraw(); } }, '다 골랐습니다')));
+  let now = null, seq = 0, first = true;
+
+  const edit = (change) => {                     // 이 쪽에서 고른 것을 바꾼다
+    f.picks ||= { stamp, pages: {} };
+    const p = f.picks.pages[now.page] ||= { off: {}, add: [] };
+    change(p);
+    if (!Object.keys(p.off).length && !p.add.length) delete f.picks.pages[now.page];
+    if (!Object.keys(f.picks.pages).length) f.picks = null;
+    redraw();
+    draw();
+  };
+  const place = (r) => `left:${r[0] * 100}%;top:${r[1] * 100}%;width:${(r[2] - r[0]) * 100}%;height:${(r[3] - r[1]) * 100}%`;
+  function draw() {
+    const picks = picksOf(f, now.page);
+    const had = sheet.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    sheet.querySelectorAll('.pick-box').forEach((b) => b.remove());
+    now.boxes.forEach((b) => {
+      const key = JSON.stringify(b.rects), off = key in picks.off;
+      b.view.forEach((r, i) => sheet.append(h('button', { class: `pick-box ${off ? 'off' : ''}`, type: 'button', style: place(r), 'data-key': `${key}${i}`, tabindex: i ? '-1' : '0',
+        'aria-pressed': String(!off), 'aria-label': `${b.kind} ${b.value} 가리기`, title: `${b.kind} · ${off ? '가리지 않음' : '가림'}`,
+        onclick: () => edit((p) => { if (off) delete p.off[key]; else p.off[key] = b.rects; }) })));
+    });
+    picks.add.forEach((r, i) => sheet.append(h('button', { class: 'pick-box add', type: 'button', style: place(r), 'data-key': `add${i}`, 'aria-label': `직접 더한 곳 ${i + 1} 빼기`, title: '직접 더한 곳 (누르면 뺍니다)',
+      onclick: () => edit((p) => { p.add.splice(i, 1); }) })));
+    if (had) [...sheet.querySelectorAll('.pick-box')].find((b) => b.dataset.key === had)?.focus();
+    const off = Object.keys(picks.off).length;
+    info.textContent = [`이 쪽에서 ${now.boxes.length}곳을 찾았습니다`, off ? `${off}곳은 가리지 않습니다` : '', picks.add.length ? `${picks.add.length}곳을 직접 더했습니다` : ''].filter(Boolean).join(' · ');
+  }
+  async function show(page) {
+    const mine = ++seq;
+    let r;
+    prev.disabled = next.disabled = nextFound.disabled = true;
+    try { r = await api('doc_page', { path: f.path, page, stamp, password: f.password || '', width: Math.round(Math.min(900, innerWidth) * Math.min(2, devicePixelRatio || 1)) }); } catch (e) {
+      if (mine === seq) { toast(e.message); if (!now) closeScrim(); else sync(); }
+      return;
+    }
+    if (mine !== seq || !box.isConnected) return;
+    now = r;
+    if (first) { first = false; if (r.found_on.length && !r.found_on.includes(r.page)) { show(r.found_on[0]); return; } }
+    sheet.replaceChildren(h('img', { src: r.image, alt: `${r.page + 1}쪽`, draggable: 'false' }));
+    sheet.style.aspectRatio = String(1 / r.ratio);
+    sheet.parentElement.scrollTop = 0;
+    draw();
+    sync();
+  }
+  function sync() {
+    title.textContent = `${now.page + 1} / ${now.pages}쪽`;
+    prev.disabled = now.page <= 0;
+    next.disabled = now.page >= now.pages - 1;
+    nextFound.disabled = !now.found_on.some((n) => n !== now.page);
+  }
+
+  // 빈 곳을 끌어 가릴 곳을 더한다
+  let from = null, ghost = null;
+  const at = (e) => { const b = sheet.getBoundingClientRect(); return [(e.clientX - b.left) / b.width, (e.clientY - b.top) / b.height].map((v) => Math.max(0, Math.min(1, v))); };
+  const span = (a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+  const drop = () => { from = null; ghost?.remove(); ghost = null; };
+  sheet.addEventListener('pointerdown', (e) => {
+    if (e.button || !now || e.target.closest('.pick-box')) return;
+    e.preventDefault();
+    sheet.setPointerCapture(e.pointerId);
+    from = at(e); ghost = h('div', { class: 'pick-ghost' }); sheet.append(ghost);
+  });
+  sheet.addEventListener('pointermove', (e) => { if (from) ghost.style.cssText = place(span(from, at(e))); });
+  sheet.addEventListener('pointercancel', drop);
+  sheet.addEventListener('pointerup', (e) => {
+    if (!from) return;
+    const r = span(from, at(e)), b = sheet.getBoundingClientRect();
+    drop();
+    if ((r[2] - r[0]) * b.width > 4 && (r[3] - r[1]) * b.height > 4) edit((p) => { p.add.push(r); });
+  });
+  openScrim(box);
+  box.querySelector('.dialog-foot button').focus();
+  show(0);
 }
 
 // ---------------------------------------------------------------------- 한글 용량 줄이기
@@ -1842,7 +1975,7 @@ if (MOBILE) {
   window.addEventListener('pagehide', () => { flushAll(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); });     // 휴대폰은 앱을 내릴 때 저장한다
 } else {
-  window.addEventListener('pagehide', () => { flushAll(); navigator.sendBeacon(`/api/bye?t=${TOKEN}`, '{}'); });
+  window.addEventListener('pagehide', () => { flushAll(); navigator.sendBeacon(`/api/bye?t=${TOKEN}`, JSON.stringify({ window: WINDOW })); });
   setInterval(() => api('ping').catch(() => {}), 20000);
 }
 

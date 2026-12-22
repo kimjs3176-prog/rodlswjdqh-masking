@@ -10,6 +10,7 @@ import csv
 import io
 import json
 import os
+import quopri
 import re
 import secrets
 import sqlite3
@@ -359,17 +360,38 @@ class Store:
     @staticmethod
     def _vcard_rows(text: str) -> list[list[str]]:
         """vCard 글을 CSV 와 같은 모양(첫 줄은 열 이름)으로 바꾼다."""
-        unfolded = re.sub(r"\r?\n[ \t]", "", text)              # 긴 줄을 나눠 적은 것을 다시 잇는다
+        lines: list[str] = []
+        for line in text.splitlines():                          # 긴 줄을 나눠 적은 것을 다시 잇는다
+            quoted = bool(lines) and "QUOTED-PRINTABLE" in lines[-1].split(":", 1)[0].upper()
+            if quoted and lines[-1].endswith("="):
+                lines[-1] = lines[-1][:-1] + line
+            elif lines and line[:1] in (" ", "\t"):
+                lines[-1] += line[1:]
+            else:
+                lines.append(line)
+
+        def plain(head: str, value: str) -> str:
+            """안드로이드·옛 아웃룩의 =ED=99=8D 꼴(vCard 2.1)을 글자로."""
+            if "QUOTED-PRINTABLE" not in head.upper():
+                return value
+            raw = quopri.decodestring(value.encode("utf-8"))
+            for encoding in ("utf-8", "cp949"):
+                try:
+                    return raw.decode(encoding).replace("\r\n", "\n").replace("\n", "\\n")
+                except UnicodeError:
+                    continue
+            return value
 
         def unesc(value: str) -> str:
             return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) in "nN" else m.group(1), value)
 
         rows = [["이름", "소속", "부서", "직위", "휴대전화", "사무실 전화", "이메일", "메모"]]
         card: dict[str, str] | None = None
-        for line in unfolded.splitlines():
+        for line in lines:
             if ":" not in line:
                 continue
             head, value = line.split(":", 1)
+            value = plain(head, value)
             name, *params = head.split(";")
             name = name.split(".")[-1].upper()               # item1.TEL 같은 묶음 이름
             kinds = ",".join(params).upper()

@@ -54,6 +54,7 @@ class MaskResult:
     unit: str = "쪽"                          # 엑셀은 "개 시트"
     notes: list[str] = field(default_factory=list)             # 사용자에게 알릴 사항
     remaining: int = 0                       # 저장 후 재검사에서 남은 건수
+    skipped: int = 0                         # 사람이 미리보기에서 빼서 가리지 않은 건수
 
     @property
     def counts(self) -> Counter:
@@ -454,22 +455,23 @@ def mask_pdf(
         state = _reveal(doc)
         for page in doc:
             override = overrides.get(page.number) or {}
-            # 사람이 뺀 곳은 이미 처리된 자리로 본다 (가리지 않고 재검사에서도 세지 않음)
-            done[page.number] = rects = _to_revealed(state, page.number, override.get("exclude", []))
+            excluded = _to_revealed(state, page.number, override.get("exclude", []))
             manual = _to_revealed(state, page.number, override.get("add", []))
-            for rect in manual:
-                page.add_redact_annot(rect, fill=opts.color)
-                result.findings.append(Finding(page.number + 1, MANUAL_KIND, "직접 지정", f"{page.number + 1}쪽"))
-            if manual:
-                page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
-                rects.extend(manual)
+            done[page.number] = rects = []
             is_ocr = clean = False
             # 스캔 쪽은 가린 뒤 다시 인식해서, 처음에 놓친 것이 보이면 또 가린다
             for attempt in range(MAX_OCR_PASSES):
                 scratch = result if attempt == 0 else MaskResult(source=src, output=None)
                 hits = [h for h in _scan_page(page, opts, scratch) if not _all_covered(h[1], rects)]
                 is_ocr = page.number + 1 in result.ocr_pages
-                if not hits:
+                if attempt == 0:
+                    # 사람이 뺀 곳은 이미 처리된 자리로 본다 (가리지 않고 재검사에서도 세지 않음).
+                    # 찾은 자리와 거의 같은 것만 인정한다. 다른 설정으로 검사했을 때의 자리가 지금 찾은 값을 덮지 않게.
+                    left = [h for h in hits if h[1] and all(any(_same_place(r, e) for e in excluded) for r in h[1])]
+                    result.skipped += len(left)
+                    rects.extend(r for h in left for r in h[1])
+                    hits = [h for h in hits if not any(h is x for x in left)]
+                if not hits and (attempt or not manual):
                     clean = True
                     break
                 for m, match_rects in hits:
@@ -477,6 +479,13 @@ def mask_pdf(
                         page.add_redact_annot(rect, fill=opts.color)
                         rects.append(rect)
                     result.findings.append(Finding(page.number + 1, m.kind, _preview(m.text)))
+                if attempt == 0 and manual:
+                    # 찾기를 마친 뒤에 더한다. 먼저 지우면 상자에 일부만 걸친 번호가 망가져 나머지를 못 찾고 남긴다.
+                    _clear_under(page, manual, result)
+                    for rect in manual:
+                        page.add_redact_annot(rect, fill=opts.color)
+                        result.findings.append(Finding(page.number + 1, MANUAL_KIND, "직접 지정", f"{page.number + 1}쪽"))
+                    rects.extend(manual)
                 # 글자는 삭제, 겹치는 이미지는 해당 부분의 픽셀을 지움
                 page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
                 if not is_ocr:
@@ -501,6 +510,39 @@ def mask_pdf(
     # 저장된 결과를 다시 열어 남은 개인정보가 없는지 확인 (스캔 쪽은 위에서 이미 확인)
     result.remaining += _count_remaining(dst, replace(opts, ocr=False), done)
     return result
+
+
+def _same_place(a: fitz.Rect, b: fitz.Rect) -> bool:
+    both = abs(a & b)
+    return both > 0 and both / (abs(a) + abs(b) - both) >= 0.9
+
+
+def _clear_under(page: fitz.Page, manual: list[fitz.Rect], result: MaskResult) -> None:
+    """직접 더한 자리에 걸친 도장·서명 주석과 입력 칸을 지운다. 이런 것은 쪽 내용 위에 따로 그려져 검은 칸으로 덮이지 않는다."""
+    def touched(rect) -> bool:
+        return any(rect.intersects(m) for m in manual)
+
+    removed = 0
+    annot = page.first_annot
+    while annot:
+        if annot.type[0] != fitz.PDF_ANNOT_REDACT and touched(annot.rect):
+            annot = page.delete_annot(annot)
+            removed += 1
+        else:
+            annot = annot.next
+    widget = page.first_widget
+    while widget:
+        if touched(widget.rect):
+            widget = page.delete_widget(widget)
+            removed += 1
+        else:
+            widget = widget.next
+    if removed:
+        result.notes.append(f"{page.number + 1}쪽: 직접 더한 자리에 걸친 도장·서명·메모·입력 칸 {removed}개를 지웠습니다.")
+    curves = [d["rect"] for d in page.get_drawings() if any(i[0] == "c" for i in d["items"])]
+    if any(r.intersects(m) and not m.contains(r) for r in curves for m in manual):
+        result.notes.append(f"{page.number + 1}쪽: 선으로 그린 그림(서명 등)이 상자 밖으로 나가 있어, 가린 부분도 파일 안에 남아 있을 수 있습니다. "
+                            "그림 전체를 덮게 상자를 넓혀 다시 가려 주세요.")
 
 
 def _covered(rect: fitz.Rect, done: list[fitz.Rect]) -> bool:
