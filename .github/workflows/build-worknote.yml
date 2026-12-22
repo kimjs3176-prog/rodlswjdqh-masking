@@ -40,7 +40,7 @@ jobs:
         run: python tools/version_info.py file_version_info.txt
 
       - name: exe 만들기
-        run: pyinstaller --onefile --windowed --name WorkNote --icon worknote/icon.ico --version-file file_version_info.txt --add-data "worknote/web;worknote/web" --add-data "worknote/form_files;worknote/form_files" --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --add-data "dist-notices/LICENSES.txt;." --collect-submodules anthropic --exclude-module tkinter --exclude-module pytest --exclude-module _pytest --exclude-module setuptools --exclude-module pkg_resources worknote_app.py
+        run: pyinstaller --onefile --windowed --name WorkNote --icon worknote/icon.ico --version-file file_version_info.txt --add-data "worknote/web;worknote/web" --add-data "worknote/form_files;worknote/form_files" --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --add-data "dist-notices/LICENSES.txt;." --collect-submodules anthropic --exclude-module tkinter --exclude-module pytest --exclude-module _pytest --exclude-module setuptools --exclude-module pkg_resources --exclude-module numpy --exclude-module psutil --exclude-module yaml --exclude-module packaging --exclude-module _distutils_hack --exclude-module PyInstaller --exclude-module altgraph --exclude-module pefile --exclude-module ordlookup --exclude-module win32ctypes --exclude-module docx --exclude-module pptx --exclude-module xlsxwriter --exclude-module lxml worknote_app.py
 
       - name: 코드 서명
         # 저장소 Settings → Secrets 에 WINDOWS_CERT_PFX(인증서 .pfx 를 base64 로), WINDOWS_CERT_PASSWORD 를
