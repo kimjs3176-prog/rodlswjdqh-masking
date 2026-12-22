@@ -59,12 +59,23 @@ def _running_instance() -> str | None:
         info = json.loads((data_dir() / "running.json").read_text(encoding="utf-8"))
         url = f"http://127.0.0.1:{int(info['port'])}"
         request = urllib.request.Request(f"{url}/api/ping", data=b"{}", headers={"X-Token": info["token"]})
-        with urllib.request.urlopen(request, timeout=1.5) as response:
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))       # 회사 프록시로 돌아가지 않게
+        with direct.open(request, timeout=1.5) as response:
             if response.status == 200:
                 return f"{url}/?t={info['token']}"
     except (OSError, ValueError, KeyError):
         pass
     return None
+
+
+def tell(message: str) -> None:
+    """창을 띄우지 못할 때 알리는 말."""
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(None, message, "업무수첩", 0x40)
+    elif sys.stderr:
+        print(message, file=sys.stderr)
 
 
 def acquire_lock(folder: Path):
@@ -143,8 +154,9 @@ def run() -> int:
             existing = _running_instance()
             if existing:
                 open_window(existing)
-                break
+                return 0
             time.sleep(0.25)
+        tell("업무수첩이 이미 켜져 있는데 응답하지 않습니다.\n잠시 뒤 다시 실행해 주세요. 계속 그러면 PC 를 다시 시작해 주세요.")
         return 0
     store, notice = open_store(folder)
     if updates.cleanup_old() and not notice:                # 지난 업데이트에서 남은 옛 exe
@@ -170,9 +182,7 @@ def run() -> int:
             time.sleep(0.5)
             now = time.monotonic()
             if now - last > 30:                 # PC 가 잠들었다 깨어났다 — 그동안의 침묵은 세지 않는다
-                api.last_seen = now
-                if api.bye_at is not None:
-                    api.bye_at = now
+                api.woke(now)
             last = now
             if api.restart_to is not None:     # 업데이트를 마쳤다: 자료를 닫고 새 exe 를 켠다
                 break

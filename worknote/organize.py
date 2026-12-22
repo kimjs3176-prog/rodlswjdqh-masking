@@ -26,11 +26,15 @@ _ACTION = re.compile(r"^(?:(?:할\s*일|todo|to-do|조치(?:\s*사항)?|액션|�
 _OWNER = (re.compile(r"@\s*([가-힣A-Za-z]{2,10})"),
           re.compile(r"담당(?:자)?\s*[:：]\s*([가-힣A-Za-z]{2,10})"),
           re.compile(r"담당(?:자)?\s+([가-힣A-Za-z]{2,10})\s*(?=$|[,，)])"),
-          re.compile(r"\(([가-힣]{2,4})\)"))
-_DUE = (re.compile(r"~?\s*(\d{4})[-./](\d{1,2})[-./](\d{1,2})\.?\s*(?:까지)?"),
-        re.compile(r"~?\s*(\d{1,2})월\s*(\d{1,2})일\s*(?:까지)?"),
-        re.compile(r"~?\s*(?<![\d./])(\d{1,2})/(\d{1,2})(?![\d./])\s*(?:까지)?"),
-        re.compile(r"~?\s*(?<![\d./])(\d{1,2})\.\s?(\d{1,2})\.?\s*까지"))      # '1.5억' 같은 소수와 헷갈리지 않게 '까지'가 있을 때만
+          re.compile(r"\((?!(?:초안|최종|최종안|수정|수정안|완료|예정|보류|긴급|참고|계속|추가|필수|선택|내부|외부|공유|가안|시안)\))([가-힣]{2,4})\)"))
+_DAY = r"(?:\s*\([월화수목금토일]\))?"          # 12월 24일(목)까지
+# '3/4분기', '예산 1/2 감액' 을 날짜로 읽지 않게, 12/24 꼴은 맨 앞이거나 ~ 가 붙었거나 뒤에 '까지'·괄호·쉼표·담당·줄 끝이 올 때만 기한으로 본다
+_MD = r"(?<![\d./])(\d{1,2})/(\d{1,2})(?![\d./])(?!\s*분기)"
+_DUE = (re.compile(r"~?\s*(\d{4})[-./](\d{1,2})[-./](\d{1,2})\.?" + _DAY + r"\s*(?:까지)?"),
+        re.compile(r"~?\s*(\d{1,2})월\s*(\d{1,2})일" + _DAY + r"\s*(?:까지)?"),
+        re.compile(r"(?:^|~)\s*" + _MD + _DAY + r"\s*(?:까지)?"),
+        re.compile(r"\s*" + _MD + _DAY + r"\s*(?:까지|(?=$|[,，()@]|담당))"),
+        re.compile(r"~?\s*(?<![\d./])(\d{1,2})\.\s?(\d{1,2})\.?" + _DAY + r"\s*까지"))      # '1.5억' 같은 소수와 헷갈리지 않게 '까지'가 있을 때만
 
 
 class OrganizeError(Exception):
@@ -52,7 +56,7 @@ def _due(text: str, today: date) -> tuple[str, str]:
                     when = when.replace(year=today.year + 1)
         except ValueError:
             continue
-        return when.isoformat(), (text[:m.start()] + text[m.end():]).strip()
+        return when.isoformat(), f"{text[:m.start()]} {text[m.end():]}".strip()
     return "", text
 
 

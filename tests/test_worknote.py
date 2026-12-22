@@ -1131,11 +1131,16 @@ def test_mask_pick_on_page(web, tmp_path, masker_home, rotation):
     assert all(0 <= v <= 1 for b in shown["boxes"] for r in b["view"] for v in r)
     assert web("doc_page", {**ask, "page": 99})[1]["page"] == 1                      # 없는 쪽은 마지막 쪽
     phone = shown["boxes"][0]["rects"]
-    picks = {"stamp": result["stamp"], "pages": {"0": {"exclude": phone, "add": [[sign.x0 / w, sign.y0 / h, sign.x1 / w, sign.y1 / h]]}}}
+    picks = {"stamp": result["stamp"], "pages": {"0": {"exclude": [phone], "add": [[sign.x0 / w, sign.y0 / h, sign.x1 / w, sign.y1 / h]]}}}
     item = _run(web, "mask", [src], files={str(src): {"picks": picks}})[0]
     text = _pdf_text(item["result"]["output"])
     assert "010-1234-5678" in text and "hong@" not in text and "SIGNATURE" not in text
-    assert item["result"]["remaining"] == 0
+    assert item["result"]["remaining"] == 0 and item["result"]["skipped"] == 1
+
+    # 설정을 바꿔 다시 검사하면, 맞지 않게 된 '뺀 곳'은 알려 주고 가릴 때도 쓰지 않는다
+    again = _run(web, "scan", [src], {"partial": True}, {str(src): {"picks": picks}})[0]["result"]
+    assert again["stale"] == [[0, 0]]
+    assert _run(web, "scan", [src], files={str(src): {"picks": picks}})[0]["result"]["stale"] == []
 
     _pii_pdf(src, "changed 010-9999-8888")                                              # 고른 뒤 파일이 바뀌면 엉뚱한 곳을 가리지 않는다
     item = _run(web, "mask", [src], files={str(src): {"picks": picks}})[0]
@@ -1185,19 +1190,23 @@ def test_mask_many_files_into_one_folder(web, tmp_path, masker_home):
 
 
 def test_mask_continues_when_worker_processes_die(web, tmp_path, masker_home, monkeypatch):
-    """하위 프로세스가 죽으면 끝나지 않은 파일만 한 스레드로 다시 한다 (대장에 두 번 적지 않는다)."""
+    """하위 프로세스가 죽으면 끝나지 않은 파일만 하나씩 다시 한다 (대장에 두 번 적지 않는다)."""
     from concurrent.futures import Future
     from concurrent.futures.process import BrokenProcessPool
 
     from pdf_masker import workers
 
     class Dying:
-        n = 0
+        def __init__(self, size):
+            self.n, self.size = 0, size
 
         def submit(self, fn, *args):
             f = Future()
+            if fn is os.getpid:                                                         # 프로세스가 켜지는지 보는 첫 일
+                f.set_result(1)
+                return f
             self.n += 1
-            if self.n == 1:
+            if self.n == 1 or self.size == 1:
                 f.set_result(fn(*args))
             else:
                 f.set_exception(BrokenProcessPool("죽음"))
@@ -1207,12 +1216,57 @@ def test_mask_continues_when_worker_processes_die(web, tmp_path, masker_home, mo
             pass
 
     monkeypatch.setattr(workers, "worker_count", lambda: 2)
-    monkeypatch.setattr(workers, "new_pool", lambda size: Dying())
+    monkeypatch.setattr(workers, "new_pool", Dying)
     paths = [_pii_pdf(tmp_path / f"{i}.pdf") for i in range(4)]
     items = _run(web, "mask", paths)
     assert [i["status"] for i in items] == ["완료"] * 4
     assert [Path(i["result"]["output"]).name for i in items] == [f"{i}_마스킹.pdf" for i in range(4)]
     assert len((masker_home / "ledger.jsonl").read_text(encoding="utf-8").splitlines()) == 4
+
+
+def _kill_worker(src, dst, *_):
+    """프로세스를 죽이는 파일 흉내. 만들다 만 결과를 남긴다."""
+    Path(dst).write_bytes(b"half")
+    if "나쁨" in str(src):
+        os._exit(1)
+    from pdf_masker.masker import MaskResult
+
+    return MaskResult(source=Path(src), output=Path(dst))
+
+
+def test_file_that_kills_worker_fails_alone(web, tmp_path, masker_home, monkeypatch):
+    """프로세스를 죽이는 파일은 그 파일만 오류로 두고, 업무수첩과 나머지 파일은 멀쩡하다."""
+    from pdf_masker import masker
+
+    monkeypatch.setattr(masker, "mask_file", _kill_worker)
+    paths = [_pii_pdf(tmp_path / f"{n}.pdf") for n in ("1", "나쁨", "2", "3")]
+    items = _run(web, "mask", paths)
+    assert [i["status"] for i in items] == ["완료", "오류", "완료", "완료"] and "멈췄습니다" in items[1]["error"]
+    assert sorted(p.name for p in tmp_path.glob("*_마스킹*")) == ["1_마스킹.pdf", "2_마스킹.pdf", "3_마스킹.pdf"]
+
+
+def _fail_halfway(src, dst, *_):
+    Path(dst).write_bytes(b"half")
+    raise OSError(28, "No space left on device")
+
+
+def test_failed_file_leaves_no_result(web, tmp_path, masker_home, monkeypatch):
+    from pdf_masker import masker, workers
+
+    monkeypatch.setattr(masker, "mask_file", _fail_halfway)
+    src = _pii_pdf(tmp_path / "a.pdf")
+    assert _run(web, "mask", [src])[0]["status"] == "오류" and not list(tmp_path.glob("*_마스킹*"))
+    monkeypatch.setattr(workers, "new_pool", lambda size: None)                         # 프로세스를 켤 수 없는 PC 에서도 같다
+    assert _run(web, "mask", [src])[0]["status"] == "오류" and not list(tmp_path.glob("*_마스킹*"))
+    monkeypatch.undo()
+
+
+def test_mask_without_worker_processes(web, tmp_path, masker_home, monkeypatch):
+    from pdf_masker import workers
+
+    monkeypatch.setattr(workers, "new_pool", lambda size: None)
+    items = _run(web, "mask", [_pii_pdf(tmp_path / f"{i}.pdf") for i in range(2)])
+    assert [i["status"] for i in items] == ["완료"] * 2 and "5678" not in _pdf_text(items[0]["result"]["output"])
 
 
 def test_closing_program_removes_half_made_results(tmp_path, masker_home, monkeypatch):
@@ -2003,3 +2057,83 @@ def test_missing_screen_files_are_explained(web, tmp_path, monkeypatch):
         urllib.request.urlopen(f"{web.base}/?t={web.api.token}", timeout=5)
     assert e.value.code == 500 and "다시 실행" in e.value.read().decode("utf-8")
     assert web.api.bye_at is not None                                    # 곧 끝나서 다시 켤 수 있다
+
+
+def test_closing_one_of_two_windows_keeps_program(web):
+    """두 번 실행해 창이 둘일 때 하나만 닫으면 계속 켜 두고, 마지막 창까지 닫으면 끝낸다."""
+    def call(name, window, body=None):
+        request = urllib.request.Request(f"{web.base}/api/{name}?t={web.api.token}", data=json.dumps(body or {}).encode(), headers={"X-Window": window})
+        assert urllib.request.urlopen(request, timeout=5).status == 200
+
+    call("ping", "a"), call("ping", "b")
+    call("bye", "", {"window": "b"})
+    assert web.api.bye_at is None
+    call("bye", "", {"window": "a"})
+    assert web.api.bye_at is not None
+    call("counts" if hasattr(web.api, "do_counts") else "update_poll", "a")               # 닫히며 보낸 저장이 늦게 와도 끝낸다
+    assert web.api.bye_at is not None
+    call("ping", "a")                                                                    # 뒤로 가기로 되살아난 창
+    assert web.api.bye_at is None
+    web.api.windows["b"] = 0 - 1e6                                                       # 소식이 끊긴 지 오래된 창은 세지 않는다
+    call("bye", "", {"window": "a"})
+    assert web.api.bye_at is not None
+
+
+def test_big_backup_can_be_restored(web):
+    from worknote import server
+
+    assert server.MAX_RESTORE > 500 * 1024 * 1024
+    web.api.store.add("notes", title="큰 자료", body="가" * (8 * 1024 * 1024))
+    status, data, _ = get(f"{web.base}/download/backup.db?t={web.api.token}")
+    assert status == 200 and len(data) > server.MAX_BODY
+    request = urllib.request.Request(f"{web.base}/api/restore", data=data, headers={"X-Token": web.api.token})
+    assert urllib.request.urlopen(request, timeout=30).status == 200
+
+
+def test_vcard_quoted_printable(store):
+    """안드로이드가 내보내는 vCard 2.1. 긴 값은 줄 끝에 = 를 두고 나눠 적는다."""
+    import quopri
+
+    def qp(text, encoding="utf-8"):
+        return "".join(f"={b:02X}" for b in text.encode(encoding))
+
+    org = qp("한국농업회사")
+    data = ("BEGIN:VCARD\r\nVERSION:2.1\r\n"
+            f"N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:{qp('홍')};{qp('길동')};;;\r\nFN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:{qp('홍길동')}\r\n"
+            f"TEL;CELL:010-1111-2222\r\nORG;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:{org[:30]}=\r\n{org[30:]}\r\nEND:VCARD\r\n"
+            f"BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=KS_C_5601-1987;ENCODING=QUOTED-PRINTABLE:{qp('김영희', 'cp949')}\r\nTEL;CELL:010-3333-4444\r\nEND:VCARD\r\n")
+    assert quopri.decodestring(qp("홍").encode()).decode() == "홍"
+    assert store.import_contacts(data.encode())[0] == 2
+    people = {c["name"]: c for c in store.all("contacts")}
+    assert set(people) == {"홍길동", "김영희"} and people["홍길동"]["org"] == "한국농업회사"
+
+
+def test_running_instance_ignores_proxy(web, monkeypatch):
+    """회사 프록시가 잡힌 PC 에서도 이미 켜진 업무수첩을 찾는다."""
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.delenv("no_proxy", raising=False), monkeypatch.delenv("NO_PROXY", raising=False)
+    folder = launcher.data_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "running.json").write_text(json.dumps({"port": int(web.base.rsplit(":", 1)[1]), "token": web.api.token}), encoding="utf-8")
+    assert launcher._running_instance()
+
+
+def test_doc_job_waits_for_update(web, tmp_path):
+    from worknote.server import ApiError
+
+    web.api.update = {"state": "downloading"}
+    with pytest.raises(ApiError, match="업데이트하는 중"):
+        web.api.do_doc_start({"tool": "shrink", "paths": [str(tmp_path / "a.hwpx")]})
+
+
+DUE_CASES = [("3/4분기 실적 정리", "3/4분기 실적 정리", "", ""), ("예산 1/2 감액안 작성", "예산 1/2 감액안 작성", "", ""),
+             ("보고서 제출 12/24(목)까지", "보고서 제출", "2026-12-24", ""), ("12월 24일(목)까지 제출 @김민수", "제출", "2026-12-24", "김민수"),
+             ("12/24 보고서 제출", "보고서 제출", "2026-12-24", ""), ("자료 취합 12/24, 담당 김민수", "자료 취합", "2026-12-24", "김민수"),
+             ("자료 취합 ~12/24 이후 공유", "자료 취합 이후 공유", "2026-12-24", ""), ("안건 정리 (초안)", "안건 정리 (초안)", "", ""),
+             ("안건 정리 (김민수)", "안건 정리", "", "김민수")]
+
+
+def test_due_is_not_fraction_or_quarter():
+    for line, task, due, owner in DUE_CASES:
+        got = _organize.organize_text(f"할 일: {line}", _date(2026, 12, 21))["actions"][0]
+        assert (got["task"], got["due"], got["owner"]) == (task, due, owner), line

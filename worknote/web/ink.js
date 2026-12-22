@@ -398,7 +398,7 @@ async function openOrganize(m) {
     async function apply() {
       const kept = (label, items) => items.filter((_, i) => box.querySelector(`input[data-group="${label}"][data-i="${i}"]`)?.checked);
       const before = { agenda: m.agenda, content: m.content, decisions: m.decisions };
-      const join = (old, lines) => [old.trim(), ...lines.filter((l) => !old.includes(l))].filter(Boolean).join('\n');
+      const join = (old, lines) => [old.trim(), ...lines.filter((l) => !old.split('\n').some((o) => o.trim() === l.trim()))].filter(Boolean).join('\n');
       const values = {};
       const agenda = kept('안건', r.agenda), decisions = kept('결정 사항', r.decisions), actions = kept('할 일', r.actions);
       if (agenda.length) values.agenda = join(m.agenda, agenda);

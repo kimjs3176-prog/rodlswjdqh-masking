@@ -2,7 +2,7 @@
 """문서 도구: 여러 파일을 차례로 처리하는 일(용량 줄이기, 개인정보 가리기)을 뒤에서 돌리고, 화면이 진행 상황을 받아 간다.
 
 한 번에 하나의 일만 돈다 (가리기는 파일 여러 개를 여러 프로세스로 나눠 한꺼번에 처리한다). 화면은 start 로 일을 맡기고 poll 로 파일마다의 상태를 받아 가며,
-stop 으로 멈춘다. 멈추면 처리 중이던 파일은 원본을 그대로 두고 결과 파일을 만들지 않는다.
+stop 으로 멈춘다. 용량 줄이기는 바로 멈추고(결과 파일을 만들지 않는다), 가리기는 처리 중이던 파일까지 마친다.
 """
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ def _mask_dict(result, scanned: bool) -> dict:
         "findings": [{"where": f.where or (f"{f.page}쪽" if f.page else ""), "kind": kind_label(f.kind), "value": f.preview}
                      for f in result.findings[:MAX_FINDINGS]],
         "ocr_pages": list(result.ocr_pages), "image_only_pages": list(result.image_only_pages),
-        "ocr_error": result.ocr_error, "notes": list(result.notes), "remaining": result.remaining,
+        "ocr_error": result.ocr_error, "notes": list(result.notes), "remaining": result.remaining, "skipped": result.skipped,
     }
 
 
@@ -172,8 +172,41 @@ def pick_overrides(path: str, picks: dict, password: str) -> dict | None:
             w, h = page.rect.width, page.rect.height
             add = [view_to_page(x0 * w, y0 * h, x1 * w, y1 * h, tuple(page.derotation_matrix), 1)
                    for x0, y0, x1, y1 in map(_rect, p.get("add") or [])]
-            out[number] = {"exclude": [_rect(r) for r in p.get("exclude") or []], "add": add}
+            out[number] = {"exclude": [_rect(r) for group in p.get("exclude") or [] for r in group], "add": add}
     return out
+
+
+def stale_picks(picks: dict, found: dict[int, list[dict]]) -> list[list[int]]:
+    """전에 뺀 자리 중 이번 검사에서 찾은 자리와 맞지 않는 것 [쪽, 순서]. 설정을 바꿔 다시 검사하면 생긴다."""
+    stale = []
+    for number, p in (picks.get("pages") or {}).items():
+        now = [b["rects"] for b in found.get(int(number), [])]
+        stale += [[int(number), i] for i, group in enumerate(p.get("exclude") or []) if group not in now]
+    return stale
+
+
+def _drop(path: Path) -> bool:
+    """만들다 만 결과 파일을 지운다. 다른 프로세스가 잡고 있어 못 지우면 False."""
+    try:
+        path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _start_pool(size: int):
+    """일할 프로세스들. 보안 프로그램 등이 막아 켤 수 없는 PC 면 None (이 프로그램 안에서 처리한다)."""
+    from pdf_masker import workers
+
+    pool = workers.new_pool(size)
+    if pool is None:
+        return None
+    try:
+        pool.submit(os.getpid).result(timeout=60)
+        return pool
+    except Exception:                           # noqa: BLE001
+        workers.terminate(pool)
+        return None
 
 
 def _mask_error(e: Exception, password: str) -> dict:
@@ -262,6 +295,8 @@ class Jobs:
                 for item in items:
                     if item["status"] == "대기":
                         item["status"] = "취소됨"
+                    elif item["status"] == "처리 중":           # 뜻밖의 문제로 끝까지 가지 못했다
+                        item["status"], item["error"] = "오류", "처리하다 멈췄습니다. 다시 해 주세요."
                 job["stopped"] = job["cancel"].is_set()
                 job["done"] = True
 
@@ -289,7 +324,7 @@ class Jobs:
                 item["status"], item["error"] = "오류", f"처리하지 못했습니다. ({type(e).__name__}: {e})"
 
     def _mask_all(self, job: dict, items: list[dict], options: dict, files: dict) -> None:
-        """검사·가리기. 파일이 여럿이면 여러 프로세스로 나눠 한꺼번에 처리한다."""
+        """검사·가리기. 따로 띄운 프로세스에서 처리해, 그동안 이 프로그램은 멈추지 않고 파일이 여럿이면 한꺼번에 한다."""
         from pdf_masker import settings, workers
         from pdf_masker.masker import mask_file, scan_file
 
@@ -322,7 +357,9 @@ class Jobs:
                 return None
 
         def fail(item: dict, e: Exception) -> None:
-            job["writing"].pop(item["path"], None)
+            out = job["writing"].pop(item["path"], None)
+            if out:                             # 덜 가려진 채 '_마스킹' 이름으로 남지 않게
+                _drop(out)
             item.update(_mask_error(e, str((files.get(item["path"]) or {}).get("password") or "")), status="오류")
 
         def finish(item: dict, result) -> None:
@@ -332,15 +369,39 @@ class Jobs:
             if scan and path.lower().endswith(".pdf"):
                 self.boxes[path] = {"stamp": item["stamp"], "pages": _boxes(result)}
                 data["stamp"] = item["stamp"]
+                data["stale"] = stale_picks((files.get(path) or {}).get("picks") or {}, self.boxes[path]["pages"])
             if not scan:
                 settings.append_ledger(result)
             item["result"], item["status"], item["pct"] = data, "완료", 100
 
+        def alone(item: dict, run: Callable) -> None:
+            call = prepare(item)
+            if not call:
+                return
+            try:
+                result = run(*call)
+            except BrokenProcessPool:
+                raise
+            except Exception as e:              # noqa: BLE001 — 한 파일이 실패해도 나머지는 계속한다
+                fail(item, e)
+            else:
+                finish(item, result)
+
         size = min(len(items), workers.worker_count())
-        pool = job["pool"] = workers.new_pool(size) if size > 1 else None
+        pool = job["pool"] = _start_pool(size) if items else None
         queue, running = list(items), {}
+        if pool is None:
+            def here(fn, *args):
+                with _pdf_lock:                 # MuPDF 는 여러 스레드에서 한꺼번에 쓰면 안 된다 (파일 찾기도 쓴다)
+                    return fn(*args)
+
+            for item in queue:
+                if job["cancel"].is_set():
+                    return
+                alone(item, here)
+            return
         try:
-            while pool and (queue or running):
+            while queue or running:
                 while queue and len(running) < size and not job["cancel"].is_set():
                     item = queue.pop(0)
                     call = prepare(item)
@@ -350,44 +411,52 @@ class Jobs:
                         except (RuntimeError, OSError):         # 풀이 망가졌다 (BrokenProcessPool 도 RuntimeError)
                             raise BrokenProcessPool from None
                 if not running:
-                    break
+                    return
                 for future in wait(running, timeout=0.2, return_when=FIRST_COMPLETED).done:
-                    item = running[future]
                     try:
                         result = future.result()
                     except BrokenProcessPool:
                         raise
-                    except Exception as e:      # noqa: BLE001 — 한 파일이 실패해도 나머지는 계속한다
-                        fail(item, e)
+                    except Exception as e:      # noqa: BLE001
+                        fail(running.pop(future), e)
                     else:
-                        finish(item, result)
-                    del running[future]
-        except BrokenProcessPool:               # 프로세스가 죽었다: 끝나지 않은 파일만 아래에서 한 스레드로 다시 한다
-            again = {id(i) for i in [*running.values(), *queue]} | {id(i) for i in items if i["status"] == "처리 중"}
-            queue = [i for i in items if id(i) in again]
-            for item in queue:                  # 만들다 만 결과 파일을 치우고 그 이름을 다시 쓴다
+                        finish(running.pop(future), result)
+            return
+        except BrokenProcessPool:               # 어떤 파일이 프로세스를 죽였다 (망가진 PDF, 메모리 부족)
+            workers.terminate(pool)             # 살아 있는 것까지 멈춰야 만들다 만 파일을 지울 수 있다
+            pool = None
+            queue = [i for i in items if i["status"] in ("대기", "처리 중")]
+            for item in queue:
                 out = job["writing"].pop(item["path"], None)
-                if out:
-                    out.unlink(missing_ok=True)
+                if out and _drop(out):
                     taken.discard(_same_key(out))
                 item["status"] = "대기"
         finally:
             if pool:
                 pool.shutdown(wait=False, cancel_futures=True)
+            job["pool"] = None
+        # 끝나지 않은 파일을 하나씩 다시 한다. 또 프로세스를 죽이는 파일만 오류로 두고 나머지는 마친다.
+        # (이 프로그램 안에서 하면 그 파일이 업무수첩까지 끝내 버린다)
+        try:
+            for item in queue:
+                if job["cancel"].is_set():
+                    return
+                if job["pool"] is None:
+                    job["pool"] = _start_pool(1)
+                try:
+                    if job["pool"] is None:
+                        raise BrokenProcessPool
+                    alone(item, lambda fn, *args: job["pool"].submit(fn, *args).result())
+                except BrokenProcessPool:
+                    if job["pool"]:
+                        workers.terminate(job["pool"])
+                        job["pool"] = None
+                    if not job["cancel"].is_set():
+                        fail(item, ValueError("이 파일을 처리하다 멈췄습니다. 파일이 망가졌거나 너무 큰 것 같습니다."))
+        finally:
+            if job["pool"]:
+                job["pool"].shutdown(wait=False, cancel_futures=True)
                 job["pool"] = None
-        for item in queue:
-            if job["cancel"].is_set():
-                return
-            call = prepare(item)
-            if not call:
-                continue
-            try:
-                with _pdf_lock:                 # MuPDF 는 여러 스레드에서 한꺼번에 쓰면 안 된다 (파일 찾기도 쓴다)
-                    result = call[0](*call[1:])
-            except Exception as e:              # noqa: BLE001
-                fail(item, e)
-            else:
-                finish(item, result)
 
     def page(self, path: str, number: int, width: int, password: str, stamp: str) -> dict:
         """검사한 PDF 한 쪽의 그림과 찾은 자리. 자리는 보이는 쪽에 대한 비율(0~1)로도 준다."""
@@ -433,10 +502,7 @@ class Jobs:
 
             terminate(job["pool"])
         for out in list(job["writing"].values()):
-            try:
-                out.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _drop(out)
 
     def poll(self, job_id: str) -> dict:
         job = self.job

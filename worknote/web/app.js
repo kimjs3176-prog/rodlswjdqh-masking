@@ -126,6 +126,7 @@ const growing = (el) => { el.addEventListener('input', () => autosize(el)); requ
 
 // ====================================================================== 서버와 주고받기
 
+const WINDOW = Math.random().toString(36).slice(2);     // 창마다 다른 이름. 창이 둘일 때 하나를 닫아도 프로그램이 끝나지 않게 한다
 async function api(name, body, raw) {
   if (MOBILE) return window.LOCAL_API(name, body, raw);
   let response;
@@ -134,7 +135,7 @@ async function api(name, body, raw) {
     response = await fetch(`/api/${name}`, {
       // keepalive 는 창을 닫는 순간에도 저장이 끝나게 해 주지만 64KB 까지만 보낼 수 있다. 긴 글·파일은 보통 방식으로 보낸다.
       method: 'POST', keepalive: !raw && new Blob([payload]).size < 60000,
-      headers: raw ? { 'X-Token': TOKEN } : { 'X-Token': TOKEN, 'Content-Type': 'application/json' },
+      headers: { 'X-Token': TOKEN, 'X-Window': WINDOW, ...(raw ? {} : { 'Content-Type': 'application/json' }) },
       body: payload,
     });
   } catch (e) {
@@ -1418,6 +1419,7 @@ function maskPanel(panel) {
     runDocJob(view, tool, options, (r) => {
       const done = r.items.filter((i) => i.status === '완료');
       for (const f of view.files) if (f.picks && f.result?.stamp && f.result.stamp !== f.picks.stamp) f.picks = null;     // 파일이 바뀌어 고른 자리가 맞지 않는다
+        else if (f.picks) dropPicks(f, f.result?.stale || []);
       const found = done.reduce((s, i) => s + i.result.total, 0);
       const bad = r.items.filter((i) => i.status === '오류').length;
       const check = done.filter((i) => needsLook(i.result)).length;
@@ -1439,7 +1441,7 @@ function maskPanel(panel) {
     const r = f.result;
     const status = f.status === '처리 중' ? f.message
       : f.status === '완료' ? (r.scanned ? (r.total ? `${r.total}건 찾음 (아직 가리지 않음)` : '찾은 개인정보가 없습니다') : (r.total ? `${r.total}건 가림` : '가릴 것이 없어 정리만 했습니다'))
-          + (r.remaining ? ` · ${r.remaining}건 남음` : needsLook(r) ? ' · 확인 필요' : '') + (r.scanned ? picksText(f) : '')
+          + (r.remaining ? ` · ${r.remaining}건 남음` : needsLook(r) ? ' · 확인 필요' : '') + (r.scanned ? picksText(f) : r.skipped ? ` · 뺀 ${r.skipped}곳은 가리지 않음` : '')
         : f.status === '오류' ? f.error : f.status;
     const counts = r ? r.counts.slice(0, 3).map(([k, n]) => `${k} ${n}`).join(' · ') + (r.counts.length > 3 ? ` 외 ${r.counts.length - 3}종` : '') : '';
     const open = view.open === f.path;
@@ -1481,8 +1483,14 @@ function picksText(f) {
   const { off, add } = picksCount(f);
   return [off ? ` · ${off}곳은 가리지 않음` : '', add ? ` · ${add}곳 직접 더함` : ''].join('');
 }
+function dropPicks(f, stale) {                  // 설정을 바꿔 다시 검사해, 지금 찾은 자리와 맞지 않게 된 ‘뺀 곳’을 지운다
+  if (!stale.length) return;
+  const keys = stale.map(([page, i]) => [page, Object.keys(f.picks.pages[page]?.off || {})[i]]);
+  for (const [page, key] of keys) delete f.picks.pages[page]?.off[key];
+  toast(`검사 결과가 달라져, ${f.name}에서 빼 두었던 ${stale.length}곳은 다시 가립니다`, null, null, 7000);
+}
 const picksToSend = (f) => (f.picks ? { stamp: f.picks.stamp,
-  pages: Object.fromEntries(Object.entries(f.picks.pages).map(([n, p]) => [n, { exclude: Object.values(p.off).flat(), add: p.add }])) } : null);
+  pages: Object.fromEntries(Object.entries(f.picks.pages).map(([n, p]) => [n, { exclude: Object.values(p.off), add: p.add }])) } : null);
 
 function askPassword(f, done) {                  // 암호는 이 창이 열려 있는 동안만 기억한다
   const input = h('input', { class: 'input', type: 'password', autocomplete: 'off', 'aria-label': 'PDF 암호' });
@@ -1967,7 +1975,7 @@ if (MOBILE) {
   window.addEventListener('pagehide', () => { flushAll(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); });     // 휴대폰은 앱을 내릴 때 저장한다
 } else {
-  window.addEventListener('pagehide', () => { flushAll(); navigator.sendBeacon(`/api/bye?t=${TOKEN}`, '{}'); });
+  window.addEventListener('pagehide', () => { flushAll(); navigator.sendBeacon(`/api/bye?t=${TOKEN}`, JSON.stringify({ window: WINDOW })); });
   setInterval(() => api('ping').catch(() => {}), 20000);
 }
 

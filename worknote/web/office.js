@@ -805,8 +805,8 @@ function between(a, b, hol){ const x=parseIso(a), y=parseIso(b); if(!x||!y) retu
   return {days, inclusive:days+1, work, back:x>y}; }
 // 공휴일 자료 끝 — 보는 날짜(기준일·결과·두 날짜 사이 양 끝 등) 가운데 하나라도 자료 마지막 날 뒤면 {last}, 자료가 아예 없으면 {last:''}
 function holGap(hol, dates){ const ds=(dates||[]).filter(d=>parseIso(d)); if(!ds.length) return null;
-  const hk=Object.keys(hol||{}).filter(k=>/^\d{4}-\d{2}-\d{2}$/.test(k)).sort(), last=hk[hk.length-1]||'';
-  return !last||ds.some(d=>d>last)?{last}:null; }
+  const hk=Object.keys(hol||{}).filter(k=>/^\d{4}-\d{2}-\d{2}$/.test(k)).sort(), first=hk.length?hk[0].slice(0,4)+'-01-01':'', last=hk.length?hk[hk.length-1].slice(0,4)+'-12-31':'';
+  return !last||ds.some(d=>d<first||d>last)?{first, last}:null; }
 // D-day — 거꾸로 센 끝날을 앞 근무일로 당겼으면 당긴 날까지로 센다
 function dueTag(r, now, hol){ if(!r) return ''; const dd=between(now, r.prev||r.date, hol); if(!dd) return '';
   const left=Math.max(0, dd.work-(isOff(parseIso(now), hol)?0:1));   // 오늘은 빼고, 끝날까지 근무일
