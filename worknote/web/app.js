@@ -509,7 +509,8 @@ function contactsPage(id) {
   split({
     title: '연락처', addLabel: '새 연락처', view, placeholder: '이름·소속·전화번호·첫소리(ㅎㄱㄷ)', empty: '아직 연락처가 없습니다',
     onAdd: async () => { view.q = ''; go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); },
-    chips: () => [MOBILE ? null : h('button', { class: 'chip', type: 'button', title: '엑셀 CSV, 휴대전화·아웃룩·구글에서 내보낸 vCard(.vcf)', onclick: () => picker.click() }, '가져오기'),
+    chips: () => [h('button', { class: 'chip', type: 'button', title: '명함, 메일 서명, 메신저 글, 엑셀 표를 그대로 붙여 넣으면 나눠 담습니다', onclick: () => pasteContacts() }, '붙여넣기로 추가'),
+      MOBILE ? null : h('button', { class: 'chip', type: 'button', title: '엑셀 CSV, 휴대전화·아웃룩·구글에서 내보낸 vCard(.vcf)', onclick: () => picker.click() }, '가져오기'),
       h('button', { class: 'chip', type: 'button', title: '엑셀에서 바로 열립니다', onclick: () => download('contacts.csv') }, '엑셀로 내보내기'),
       h('button', { class: 'chip', type: 'button', title: '휴대전화·아웃룩·구글 주소록에 넣을 수 있는 vCard(.vcf)', onclick: () => download('contacts.vcf') }, '휴대폰 주소록으로 내보내기'), picker],
     items: () => {
@@ -548,6 +549,107 @@ function contactsPage(id) {
           field('메모', growing(h('textarea', { rows: 3, value: c.memo, placeholder: '만난 자리, 담당 업무, 기억할 것', oninput: (e) => { edit('contacts', c, { memo: e.target.value }); } })), 'wide')));
     },
   });
+}
+
+// 붙여 넣은 글에서 연락처를 뽑아 확인하고 넣는다 (읽는 규칙은 people.js)
+const PEOPLE_FIELDS = [['name', '이름'], ['org', '소속'], ['dept', '부서'], ['position', '직위'], ['mobile', '휴대전화'], ['phone', '사무실 전화'], ['email', '이메일']];
+let pasted = '';                                 // 창을 실수로 닫아도 붙여 넣은 글이 남게 (넣고 나면 지운다)
+function pasteContacts() {
+  if ($('.scrim')) return;
+  let text = pasted;
+  const box = h('div', { class: 'palette dialog people-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '붙여넣기로 연락처 추가', 'data-keep': '1' });      // 바깥을 눌러도 닫지 않는다: 고치던 것이 사라지지 않게
+  const foot = (...kids) => h('div', { class: 'dialog-foot' }, ...kids);
+  function ask() {
+    const area = h('textarea', { class: 'input', rows: 11, 'aria-label': '연락처가 든 글', spellcheck: 'false', oninput: (e) => { pasted = e.target.value; },
+      placeholder: '예)\n홍길동 과장 / 한국상사 총무팀 / 010-1234-5678 / hong@example.com\n\n김영희 대리\n대한물산 영업부\nT. 02-123-4567  M. 010-9876-5432',
+      onkeydown: (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); read(); } } });
+    area.value = text;
+    const read = () => {
+      text = area.value;
+      if (!text.trim()) { toast('연락처가 든 글을 붙여 넣으세요'); area.focus(); return; }
+      const r = People.parse(text);
+      if (!r.people.length) { toast('이름이나 전화번호, 이메일을 찾지 못했습니다'); area.focus(); return; }
+      check(r);
+    };
+    box.replaceChildren(h('h2', null, '붙여넣기로 연락처 추가'),
+      h('p', { class: 'sub', style: 'margin:0' }, '명함, 메일 서명, 메신저 글, 엑셀 표를 그대로 붙여 넣으세요. 여러 명이어도 됩니다. 글은 이 ', MOBILE ? '기기' : 'PC', ' 밖으로 보내지 않습니다.'),
+      area, foot(h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'), h('button', { class: 'btn primary', type: 'button', onclick: read }, '정리하기')));
+    area.focus();
+  }
+  function check({ people, left }) {
+    const rows = people.map((p) => {
+      const row = { rec: { ...p, mobile: formatPhone(p.mobile), phone: formatPhone(p.phone) }, apart: false, on: true };
+      row.state = h('div', { class: 'people-state' });
+      row.check = h('input', { type: 'checkbox', class: 'check', 'aria-label': '이 사람 넣기', onchange: () => { row.on = row.check.checked; row.touched = true; row.el.classList.toggle('off', !row.on); count(); } });
+      const input = (key, label) => h('label', { class: `people-field f-${key}` }, h('span', null, label),
+        h('input', { class: 'input', type: 'text', value: row.rec[key], autocomplete: 'off', oninput: (e) => { row.rec[key] = e.target.value; judge(row); } }));
+      const memo = h('textarea', { class: 'input', rows: Math.min(4, (row.rec.memo.match(/\n/g) || []).length + 1), oninput: (e) => { row.rec.memo = e.target.value; judge(row); } });
+      memo.value = row.rec.memo;
+      row.el = h('li', { class: 'people-row' }, row.check, h('div', { class: 'people-body' }, row.state,
+        h('div', { class: 'people-grid' }, PEOPLE_FIELDS.map(([k, label]) => input(k, label)), row.rec.memo ? h('label', { class: 'people-field f-memo' }, h('span', null, '메모'), memo) : null)));
+      return row;
+    });
+    const button = h('button', { class: 'btn primary', type: 'button', onclick: save });
+    const count = () => { const n = rows.filter((r) => r.on).length; button.textContent = n ? `${n}명 넣기` : '넣을 사람 없음'; button.disabled = !n; };
+    function judge(row) {                        // 이미 있는 사람인지, 무엇이 비었는지 살핀다
+      const rec = row.rec, old = row.apart ? null : S.contacts.find((c) => People.samePerson(c, rec));
+      row.old = old;
+      row.fill = old ? People.fill(old, rec) : null;
+      const news = row.fill ? Object.keys(row.fill) : [];
+      if (!row.touched) row.on = old ? news.length > 0 : !!(rec.mobile || rec.phone || rec.email || rec.org || rec.dept || rec.position);      // 이름만 있는 것은 골라야 넣는다
+      row.check.checked = row.on;
+      row.el?.classList.toggle('off', !row.on);
+      const labels = Object.fromEntries([...PEOPLE_FIELDS, ['memo', '메모']]);
+      row.state.replaceChildren(...[
+        old ? h('span', { class: 'people-tag' }, '이미 있음') : null,
+        old ? h('span', null, news.length ? `${old.name || '이름 없음'}의 ${news.map((k) => labels[k]).join('·')}에 더합니다. 적혀 있던 것은 바꾸지 않습니다.` : '새로 더할 내용이 없습니다.') : null,
+        old ? h('button', { class: 'linkish', type: 'button', onclick: () => { row.apart = true; row.on = true; row.touched = true; judge(row); row.check.focus(); } }, '따로 넣기') : null,
+        !old && !rec.name.trim() ? h('span', { class: 'people-warn' }, '이름을 찾지 못했습니다. 적어 주세요.') : null,
+      ].filter(Boolean));
+      count();
+    }
+    async function save() {
+      button.disabled = true;
+      const made = [], filled = [];
+      const work = rows.filter((r) => r.on);
+      let failed = '';
+      try {
+        await flushAll();
+        for (const r of work) {
+          if (r.old) {
+            const news = People.fill(r.old, r.rec);      // 앞줄에서 이미 채웠을 수 있어 다시 본다
+            const before = Object.fromEntries(Object.keys(news).map((k) => [k, r.old[k]]));
+            if (Object.keys(news).length) { edit('contacts', r.old, news); filled.push([r.old, before]); }
+          } else made.push(await create('contacts', Object.fromEntries(People.FIELDS.map((k) => [k, (k === 'mobile' || k === 'phone' ? formatPhone(r.rec[k]) : r.rec[k]).trim()]))));
+        }
+        await flushAll();
+      } catch (e) { failed = e.message || '저장하지 못했습니다.'; }
+      if (!failed) pasted = '';
+      closeScrim();
+      V.contacts.q = '';
+      const first = made[0] || filled[0]?.[0];
+      if (first) go('contacts', first.id);
+      render();
+      const done = [made.length && `${made.length}명을 넣었습니다`, filled.length && `${filled.length}명의 빈 곳을 채웠습니다`].filter(Boolean).join('. ');
+      if (failed) toast(`${done ? `${done}. ` : ''}나머지는 넣지 못했습니다. ${failed}`, null, null, 7000);
+      if (!failed || done) toast(failed ? '넣은 것을 되돌릴 수 있습니다' : done, '되돌리기', async () => {
+        for (const c of made) await api('delete', { table: 'contacts', id: c.id });
+        S.contacts = S.contacts.filter((c) => !made.includes(c));
+        for (const [c, before] of filled.reverse()) edit('contacts', c, before);
+        await flushAll();
+        render();
+      }, 10000);
+    }
+    box.replaceChildren(...[h('h2', null, `${people.length}명을 찾았습니다`),
+      h('p', { class: 'sub', style: 'margin:0' }, '잘못 나눈 칸은 바로 고칠 수 있습니다. 넣지 않을 사람은 표시를 끄세요.'),
+      h('ul', { class: 'people-list' }, rows.map((r) => r.el)),
+      left.length ? h('details', { class: 'people-left' }, h('summary', null, `연락처로 보지 않은 글 ${left.length}줄`), h('pre', null, left.join('\n'))) : null,
+      foot(h('button', { class: 'btn', type: 'button', onclick: ask }, '돌아가기'), h('span', { class: 'grow' }), button)].filter(Boolean));
+    rows.forEach(judge);
+    button.disabled ? box.querySelector('input').focus() : button.focus();
+  }
+  openScrim(box);
+  ask();
 }
 
 // ====================================================================== 회의록
@@ -690,9 +792,9 @@ function closeLayer() {
 // 화면을 덮는 창(통합 검색, 폴더 고르기, 되살리기): 열면 그 안에서만 Tab 이 돌고, 닫으면 열기 전 자리로 돌아간다
 function openScrim(box) {
   const opener = document.activeElement;
-  const scrim = h('div', { class: 'scrim', onclick: (e) => { if (e.target === scrim) closeScrim(); }, onkeydown: (e) => {
+  const scrim = h('div', { class: 'scrim', onclick: (e) => { if (e.target === scrim && !box.dataset.keep) closeScrim(); }, onkeydown: (e) => {
     if (e.key !== 'Tab') return;
-    const stops = [...scrim.querySelectorAll('button:not([disabled]), input, a[href]')];
+    const stops = [...scrim.querySelectorAll('button:not([disabled]), input, textarea, select, a[href]')];
     if (!stops.length) return;
     const first = stops[0], last = stops.at(-1);
     if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
@@ -1770,6 +1872,7 @@ function openPalette() {
     ...PAGES.map(([key, label]) => ({ kind: '이동', title: label, run: () => go(key) })),
     { kind: '만들기', title: '새 메모', run: async () => { go('notes', (await create('notes')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '새 연락처', run: async () => { go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
+    { kind: '만들기', title: '연락처 붙여넣기로 추가', run: () => { go('contacts'); requestAnimationFrame(() => pasteContacts()); } },
     { kind: '만들기', title: '새 쪽지', run: async () => { await create('stickies', { color: 'yellow' }); go('stickies'); } },
     { kind: '만들기', title: '새 회의록', run: async () => { const d = new Date(); go('meetings', (await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     ...Object.entries(OFFICE_TABS).map(([key, t]) => ({ kind: '도구', title: t.find, run: () => openOffice(key) })),

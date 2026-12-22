@@ -578,3 +578,31 @@ body.inking { overflow: hidden; }
   .office-in textarea { height: 190px; }
   .office-money { grid-template-columns: minmax(0, 1fr) auto; } .office-money > .sub { grid-column: 1 / -1; font-size: 13px; margin-bottom: -10px; }
 }
+
+/* 붙여넣기로 연락처 추가 */
+.scrim:has(.people-dialog) { padding-top: 5vh; }
+.dialog.people-dialog { width: min(780px, 94vw); max-height: 90vh; grid-template-rows: auto auto minmax(0, 1fr) auto; }
+.people-dialog h2, .people-dialog p { margin: 0; }
+.people-dialog > textarea { min-height: 220px; }
+.people-list { list-style: none; margin: 0; padding: 0; overflow: auto; border-top: 1px solid var(--line); }
+.people-row { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; padding: 12px 2px; border-bottom: 1px solid var(--line); }
+.people-row .check { width: 18px; padding: 0; margin: 26px 0 0; border: 1.5px solid var(--faint); background: var(--surface); }
+.people-row .check:checked { background: var(--done); border-color: var(--done); }
+.people-row.off .people-grid { opacity: .5; }
+.people-state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; color: var(--sub); }
+.people-state:not(:empty) { margin-bottom: 8px; }
+.people-tag { background: var(--mark-soft); color: var(--ink); border-radius: 5px; padding: 1px 7px; font-weight: 600; }
+.people-warn { color: var(--danger); }
+.people-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.people-field { display: grid; gap: 3px; align-content: start; font-size: 12px; color: var(--sub); min-width: 0; }
+.people-row .people-field .input { font-size: 14px; padding: 6px 9px; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
+.people-row .people-field .input:focus { border-color: var(--pen); }
+.f-email { grid-column: span 2; }
+.f-memo { grid-column: 1 / -1; }
+.people-left { font-size: 13px; color: var(--sub); }
+.people-left pre { margin: 6px 0 0; max-height: 110px; overflow: auto; white-space: pre-wrap; font: inherit; }
+.dialog.people-dialog:has(.people-left) { grid-template-rows: auto auto minmax(0, 1fr) auto auto; }
+@media (max-width: 640px) {
+  .people-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .people-row .people-field .input { font-size: 16px; }
+}
