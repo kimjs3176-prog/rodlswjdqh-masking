@@ -13,22 +13,55 @@ import zipfile
 from dataclasses import replace
 from pathlib import Path
 
-from .masker import Finding, MaskOptions, MaskResult, _preview, detect
-from .patterns import _BIRTH_LABEL_ONLY, HY, mask_text
+from .masker import Finding, MaskOptions, MaskResult, _preview, detect, note_unsure
+from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_pieces, goes_on, is_filled, mask_text, starts_table
+from .shapes import copy_shapes
 
 SUFFIXES = (".xlsx", ".xlsm")
 
 
-def _load(path: Path):
+def _load(path: Path, rich: bool = False):
     import openpyxl
 
     try:
-        return openpyxl.load_workbook(path, keep_vba=path.suffix.lower() == ".xlsm")
+        return openpyxl.load_workbook(path, keep_vba=path.suffix.lower() == ".xlsm", rich_text=rich)
     except zipfile.BadZipFile:
         raise ValueError(
             "엑셀 파일을 열 수 없습니다. 암호가 걸려 있거나 손상된 파일입니다. "
             "암호를 해제한 뒤 다시 시도하세요."
         ) from None
+
+
+def _take_styled(wb) -> list:
+    """일부 글자만 굵게·빨갛게 한 칸을 보통 글로 바꿔 두고, 나중에 되돌릴 [(칸, 원래 글, 서식 조각들)]을 돌려준다."""
+    from openpyxl.cell.rich_text import CellRichText
+
+    out = []
+    for ws in wb.worksheets:
+        for cell in ws._cells.values():
+            if isinstance(cell._value, CellRichText):
+                text = str(cell._value)
+                out.append((cell, text, cell._value))
+                cell._value = text                 # value 로 넣으면 '=' 로 시작하는 글이 수식이 된다
+    return out
+
+
+def _give_styled(styled: list) -> None:
+    """가린 글을 원래 서식 조각에 나눠 담는다. 가려도 글자 수는 같다."""
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+
+    for cell, text, pieces in styled:
+        now = cell._value
+        if not isinstance(now, str) or cell.data_type != "s" or len(now) != len(text):
+            continue
+        out, at = CellRichText(), 0
+        for p in pieces:
+            size = len(str(p))
+            part, at = now[at:at + size], at + size
+            if part:
+                out.append(TextBlock(p.font, part) if isinstance(p, TextBlock) else part)
+        if out:
+            cell._value = out
 
 
 def _load_values(path: Path):
@@ -41,8 +74,8 @@ def _load_values(path: Path):
     return openpyxl.load_workbook(path, data_only=True)
 
 
-def _find(text: str, opts: MaskOptions, prev: str | None = None):
-    return detect(text, opts, prev)
+def _find(text: str, opts: MaskOptions, prev: str | None = None, column: str | None = None):
+    return detect(text, opts, prev, column)
 
 
 def _formatted(digits: str, number_format: str | None) -> str | None:
@@ -65,6 +98,14 @@ _PHONE_FULL = re.compile(r"[가-힣\s]{0,5}(?:전화|연락처|휴대폰|휴대�
 _RRN_FULL = re.compile(r".{0,6}(?:주민\s?(?:등록)?\s?번호|외국인\s?등록\s?번호).{0,10}")
 _LONG_FULL = re.compile(r".{0,8}(?:계좌|카드|면허)\s?번호.{0,10}")
 _BLANK_WORD = re.compile(r"\s*(?:없음|해당\s?없음|미상|미기재|비공개|미제출|N/?A|[^\w\s]+)\s*", re.I)
+
+
+_HEADS = set("연락처 전화 전화번호 휴대폰 휴대전화 이메일 소속 직위 직급 부서 부서명 금액 수량 단가 품명 품목 규격 항목 내용 구분 장소 사유 기간 일자 날짜 번호 연번 순번 비고 성별 나이".split())
+
+
+def _known_label(text: str) -> bool:
+    """다른 표의 머리글로 보이는 글 (연락처, 금액, 비고 등)."""
+    return re.sub(r"\s", "", text) in _HEADS
 
 
 def _valid_rrn_sum(digits: str) -> bool:
@@ -130,9 +171,9 @@ class _Walker:
         self.values = values                  # 수식의 저장된 결과를 읽기 위한 같은 문서
         self.formulas = 0
 
-    def text(self, value: str, sheet_no: int, where: str, prev: str | None = None) -> str:
+    def text(self, value: str, sheet_no: int, where: str, prev: str | None = None, column: str | None = None) -> str:
         """글자에서 개인정보를 찾아 기록하고, 가린 글자를 돌려준다."""
-        matches = _find(value, self.opts, prev)
+        matches = _find(value, self.opts, prev, column)
         for m in matches:
             self.result.findings.append(Finding(sheet_no, m.kind, _preview(m.text), where))
         return mask_text(value, matches, self.opts.partial) if matches else value
@@ -164,10 +205,30 @@ class _Walker:
                 )
 
             self.heads = {}
+            self.wide = {r.start_cell.coordinate: r.max_col - r.min_col + 1 for r in ws.merged_cells.ranges if r.max_col > r.min_col}      # 옆으로 합친 칸의 폭
+            self.doubt: set[int] = set()           # 양식의 이름표일지도 모르는 열. 바로 아래 칸을 보고 정한다
+            self.latest = None                     # 이 줄에서 바로 앞에 본 머리글 (열, 종류)
+            self.columns: dict[int, str] = {}      # 열 번호 → 성명·생년월일·주소
             self.shown = self.values[name] if self.values is not None and name in self.values.sheetnames else None
+            blank = 0
             for row in ws.iter_rows():
+                self.latest = None
                 if all(c.value is None for c in row):
-                    self.heads.clear()             # 빈 줄이 나오면 표가 끝난 것이다
+                    self.heads.clear()               # 빈 줄이 나오면 표가 끝난 것이다
+                    blank += 1
+                else:
+                    if blank > 1:                    # 여러 줄을 비웠으면 이름이 다시 이어지는 열만 남긴다
+                        for col, kind in list(self.columns.items()):
+                            near = [ws._cells.get((row[0].row + k, col)) for k in (0, 1, 2)]
+                            if not goes_on(kind, [x.value for x in near if x is not None and isinstance(x.value, str)]):
+                                del self.columns[col]
+                    if blank and self.columns and starts_table(
+                            [str(c.value) for c in row if c.value is not None],
+                            [(self.columns[c.column], c.value) for c in row if c.column in self.columns and isinstance(c.value, str)],
+                            [x.value for c in row if c.column in self.columns for k in (1, 2)
+                             if (x := ws._cells.get((c.row + k, c.column))) is not None and isinstance(x.value, str)]):
+                        self.columns.clear()         # 이름 목록은 사이에 한 줄을 비우는 일이 있다. 새 표의 머리글이 나올 때만 끝낸다
+                    blank = 0
                 self.pieces(row, no, name)
                 for cell in row:
                     self.cell(cell, no, f"{name}!{cell.coordinate}")
@@ -380,11 +441,32 @@ class _Walker:
             prev = _left_text(cell)
             if cell.data_type != "f" and self.birth(cell):
                 prev = "생년월일"
-            new = self.text(value, no, where, prev)
+            column = self.columns.get(cell.column) if cell.data_type != "f" else None
+            if column and value.strip() and cell.column in self.doubt:
+                self.doubt.discard(cell.column)
+                if next(column_pieces(column, value), None) is None:
+                    self.columns.pop(cell.column)
+                    column = None
+            new = self.text(value, no, where, prev, column)
+            if column:
+                note_unsure(self.result, self.opts, column, value, where, _find(value, self.opts, prev, column))
             if self.apply and new != value:
                 cell.value = new
             if cell.data_type != "f":
                 name = value.strip()
+                kind = column_kind(name)
+                if kind:
+                    self.latest = (cell.column, kind)
+                    for col in range(cell.column, cell.column + self.wide.get(cell.coordinate, 1)):
+                        self.columns[col] = kind
+                        self.doubt.discard(col)
+                else:
+                    if self.latest and name:
+                        if is_filled(self.latest[1], name):
+                            self.doubt.add(self.latest[0])
+                        self.latest = None
+                    if column in ("name", "person") and _known_label(name):
+                        self.columns.pop(cell.column, None)
                 if len(name) <= 20 and (_BIRTH_LABEL_ONLY.match(name) or _PHONE.search(name)
                                         or any(rx.fullmatch(name) for rx in (_AMOUNT, _RRN_FULL, _LONG_FULL))):
                     self.heads[cell.column] = (name.replace("\n", " "), cell.row)
@@ -450,7 +532,6 @@ _EXTERNAL = re.compile(r"xl/externalLinks/externalLink\d+\.xml$")
 _EXTERNAL_RELS = re.compile(r"xl/externalLinks/_rels/[^/]+\.rels$")
 _NODE = re.compile(r"(<(?:\w+:)?(t|v)(?:\s[^>]*)?>)([^<]+)(</(?:\w+:)?\2>)")
 _TARGET = re.compile(r'(Target=")([^"]*)(")')
-_SHAPE = re.compile(r"<(?:\w+:)?sp[\s>]")
 
 
 def _mask_part(name: str, xml: str, opts: MaskOptions, result: MaskResult) -> str:
@@ -478,25 +559,22 @@ def _mask_part(name: str, xml: str, opts: MaskOptions, result: MaskResult) -> st
     return _NODE.sub(node, xml)
 
 
+def _has_drawings(path: Path) -> bool:
+    with zipfile.ZipFile(path) as z:
+        return any(n.startswith("xl/drawings/") for n in z.namelist())
+
+
 def _is_extra_part(name: str) -> bool:
     return bool(_CHART.search(name) or _EXTERNAL.search(name) or _EXTERNAL_RELS.search(name))
 
 
 def _extra_parts(src: Path, dst: Path | None, opts: MaskOptions, result: MaskResult) -> None:
     """차트·외부 연결처럼 셀 밖에 따로 저장된 글을 검사한다. dst 가 있으면 그 파일에서 가린다."""
-    with zipfile.ZipFile(src) as z:
-        shapes = sum(len(_SHAPE.findall(z.read(n).decode("utf-8", "replace")))
-                     for n in z.namelist() if re.search(r"xl/drawings/drawing\d+\.xml$", n))
-        if dst is None:
+    if dst is None:
+        with zipfile.ZipFile(src) as z:
             for name in z.namelist():
                 if _is_extra_part(name):
                     _mask_part(name, z.read(name).decode("utf-8", "replace"), opts, result)
-    if shapes:
-        result.notes.append(
-            f"도형·글상자 {shapes}개는 " + ("결과 파일에 저장되지 않았습니다 (원본과 비교해 주세요)." if dst is not None
-                                       else "검사하지 않았습니다. 마스킹하면 결과 파일에서 빠집니다.")
-        )
-    if dst is None:
         return
     with zipfile.ZipFile(dst) as z:
         items = [(info, z.read(info)) for info in z.infolist()]
@@ -559,6 +637,7 @@ def scan_xlsx(path: str | Path, opts: MaskOptions | None = None) -> MaskResult:
         values.close()
     wb.close()
     _extra_parts(path, None, opts, result)
+    copy_shapes(path, None, opts, result)
     _images(path, None, opts, result)
     return result
 
@@ -571,7 +650,8 @@ def mask_xlsx(src: str | Path, dst: str | Path, opts: MaskOptions | None = None)
         raise ValueError("원본 파일을 덮어쓸 수 없습니다. 다른 저장 위치를 지정하세요.")
 
     result = MaskResult(source=src, output=dst, unit="개 시트")
-    wb = _load(src)
+    wb = _load(src, rich=True)
+    styled = _take_styled(wb)
     result.pages = len(wb.worksheets)
     values = _load_values(src)
     _Walker(wb, opts, result, apply=True, values=values).run()
@@ -584,9 +664,12 @@ def mask_xlsx(src: str | Path, dst: str | Path, opts: MaskOptions | None = None)
         wb.properties = DocumentProperties(creator="", lastModifiedBy="")
 
     dst.parent.mkdir(parents=True, exist_ok=True)
+    plain = {(ws.title, c.coordinate): c.value for ws in wb.worksheets for c in ws._cells.values()} if _has_drawings(src) else {}
+    _give_styled(styled)
     wb.save(dst)
-    wb.close()
     _extra_parts(src, dst, opts, result)
+    copy_shapes(src, dst, opts, result, lambda sheet, cell: plain.get((sheet, cell)))
+    wb.close()
     _images(src, dst, opts, result)
 
     # 저장된 결과를 다시 열어 남은 개인정보가 없는지 확인

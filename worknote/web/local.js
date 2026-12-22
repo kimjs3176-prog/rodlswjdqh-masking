@@ -15,7 +15,7 @@
   const INT = new Set(['pinned', 'favorite', 'meeting_id', 'done']);
   const NAME = { notes: 'title', contacts: 'name', meetings: 'title', actions: 'task', stickies: 'body' };
   const p2 = (n) => String(n).padStart(2, '0');
-  const now = () => { const d = new Date(); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`; };
+  const now = (d = new Date()) => { return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`; };
   // 항목마다 붙이는, 어느 기기에서나 같은 번호 (worknote/store.py new_uid 와 같다)
   const newUid = (old) => (old ? 'old-' : '') + [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
   const uidOf = (v) => (typeof v === 'string' && /^(?:ink:)?[0-9a-z-]{1,64}$/.test(v) ? v : '');
@@ -23,11 +23,11 @@
 
   // ---------------------------------------------------------------- 저장소
   let dbp = null;
-  const D = { settings: {}, inks: {}, inkStamps: {}, gone: {} };          // 메모리에 둔 자료 전체 (작으므로 켤 때 다 읽는다)
+  const D = { settings: {}, inks: {}, inkStamps: {}, gone: {}, trash: {} };          // 메모리에 둔 자료 전체 (작으므로 켤 때 다 읽는다)
   for (const t of Object.keys(SCHEMA)) D[t] = [];
   function open() {
     dbp ||= new Promise((resolve, reject) => {
-      const req = indexedDB.open('worknote', 2);
+      const req = indexedDB.open('worknote', 3);
       req.onupgradeneeded = () => {
         const db = req.result;
         const make = (name, options) => { if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, options); };
@@ -35,6 +35,7 @@
         make('settings', { keyPath: 'key' });
         make('inks', { keyPath: 'meeting_id' });
         make('gone', { keyPath: 'uid' });        // 지운 항목의 번호와 때 (내용은 남기지 않는다)
+        make('trash', { keyPath: 'uid' });       // 휴지통: 지운 항목의 내용. 이 기기에만 두고 옮기기 파일에는 넣지 않는다
       };
       req.onsuccess = () => { req.result.onversionchange = () => { req.result.close(); dbp = null; }; resolve(req.result); };      // 다른 탭이 새 판이면 비켜 준다
       req.onblocked = () => reject(new Error('서무비서가 다른 탭에도 열려 있습니다. 그 탭을 닫고 다시 열어 주세요.'));
@@ -55,11 +56,12 @@
   const req = (r) => new Promise((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
   async function load() {
     const db = await open();
-    const t = db.transaction([...Object.keys(SCHEMA), 'settings', 'inks', 'gone'], 'readonly');
+    const t = db.transaction([...Object.keys(SCHEMA), 'settings', 'inks', 'gone', 'trash'], 'readonly');
     for (const name of Object.keys(SCHEMA)) D[name] = await req(t.objectStore(name).getAll());
     D.settings = Object.fromEntries((await req(t.objectStore('settings').getAll())).map((r) => [r.key, r.value]));
     const inks = await req(t.objectStore('inks').getAll());
     D.gone = Object.fromEntries((await req(t.objectStore('gone').getAll())).map((r) => [r.uid, r]));
+    D.trash = Object.fromEntries((await req(t.objectStore('trash').getAll())).map((r) => [r.uid, r]));
     D.inks = Object.fromEntries(inks.map((r) => [r.meeting_id, r.data]));
     D.inkStamps = Object.fromEntries(inks.map((r) => [r.meeting_id, r.updated || find('meetings', r.meeting_id)?.updated || '']));
     const bare = Object.keys(SCHEMA).flatMap((name) => D[name].filter((r) => !r.uid).map((r) => [name, r]));      // 번호가 없던 때의 항목
@@ -73,6 +75,7 @@
       D.notes.push(...moved);
       D.stickies = [];
     }
+    await expireTrash();
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});     // 저장 공간이 모자라도 브라우저가 지우지 않게 부탁한다
   }
 
@@ -99,15 +102,63 @@
   }
   async function put(t, rec) { await tx([t], (s) => s(t).put(rec)); }
   const buried = (uid, t, when) => { const g = { uid, table: t, deleted: D.gone[uid]?.deleted > when ? D.gone[uid].deleted : when }; D.gone[uid] = g; return g; };
-  async function remove(t, id, when = now()) {   // when: 지운 때 (옮기기 파일에서 받은 것이면 저쪽에서 지운 때)
+  // ---- 휴지통 (worknote/store.py 와 같은 규칙)
+  const TRASH_DAYS = 30;
+  async function expireTrash() {
+    const limit = now(new Date(Date.now() - TRASH_DAYS * 864e5)), old = Object.values(D.trash).filter((r) => r.deleted < limit);
+    if (!old.length) return;
+    await tx(['trash'], (s) => old.forEach((r) => s('trash').delete(r.uid)));
+    for (const r of old) delete D.trash[r.uid];
+  }
+  function trashOf(t, row) {                     // 지우기 직전의 내용. 아무것도 적지 않은 것은 담지 않는다
+    const kept = { uid: row.uid, table: t, deleted: now(), row: { ...row } };
+    if (t === 'meetings') Object.assign(kept, { actions: D.actions.filter((a) => a.meeting_id === row.id).map(copyOf), ink: D.inks[row.id] ? { data: D.inks[row.id], updated: D.inkStamps[row.id] } : null });
+    else if (t === 'actions' && row.meeting_id) kept.meeting = find('meetings', row.meeting_id)?.uid || '';
+    return kept.actions?.length || kept.ink || SCHEMA[t].some((c) => !INT.has(c) && c !== 'color' && c !== 'repeat' && String(row[c] || '').trim()) ? kept : null;
+  }
+  async function untrash(uid) {
+    const kept = D.trash[uid] || fail('지운 항목 목록에 없는 것입니다. 이미 되살렸거나 보관 기간이 지났습니다.');
+    const g = D.gone[uid]?.deleted, later = g ? now(new Date(new Date(g.replace(' ', 'T')).getTime() + 1000)) : '';      // 지운 기기의 시계가 빨라도 다시 지워지지 않게
+    const stamp = !/^\d{4}-/.test(later) || later < now() ? now() : later;
+    const back = [];                             // [표, 새로 넣을 항목]
+    const prepare = (t, row, changed) => {
+      const here = D[t].find((r) => r.uid === row.uid);
+      if (here) return here;                     // 이미 돌아와 있으면 그대로 둔다
+      const { id, ...rest } = { ...row, ...changed, updated: stamp };
+      back.push([t, rest]);
+      return rest;
+    };
+    const home = kept.table === 'actions' && kept.row.meeting_id ? { meeting_id: D.meetings.find((m) => m.uid === kept.meeting)?.id || 0 } : {};
+    const rec = prepare(kept.table, kept.row, home);
+    const kids = (kept.actions || []).map((a) => prepare('actions', a, {}));
+    await tx([...new Set([kept.table, 'actions', 'inks', 'gone', 'trash'])], (s) => {
+      const rest = (id) => {
+        for (const a of kids) if (back.some(([, r]) => r === a)) { a.meeting_id = id; const q = s('actions').add(a); q.onsuccess = () => { a.id = q.result; }; }
+        if (kept.ink && !D.inks[id]) s('inks').put({ meeting_id: id, ...kept.ink });
+      };
+      if (rec.id) rest(rec.id);
+      else { const q = s(kept.table).add(rec); q.onsuccess = () => { rec.id = q.result; rest(rec.id); }; }
+      for (const [, r] of back) s('gone').delete(r.uid);
+      s('trash').delete(uid);
+    });
+    for (const [t, r] of back) { D[t].push(r); delete D.gone[r.uid]; }
+    if (kept.ink && !D.inks[rec.id]) { D.inks[rec.id] = kept.ink.data; D.inkStamps[rec.id] = kept.ink.updated; }
+    delete D.trash[uid];
+    return { table: kept.table, rec };
+  }
+
+  async function remove(t, id, when = now(), keep = true) {   // when: 지운 때 (옮기기 파일에서 받은 것이면 저쪽에서 지운 때)
     const gone = D[t].filter((r) => r.id === id);
     const actions = t === 'meetings' ? D.actions.filter((a) => a.meeting_id === id) : [];
-    await tx([t, 'actions', 'inks', 'gone'], (s) => {
+    const kept = keep ? gone.map((r) => trashOf(t, r)).filter(Boolean) : [];
+    await tx([...new Set([t, 'actions', 'inks', 'gone', 'trash'])], (s) => {
+      for (const k of kept) s('trash').put(k);
       for (const r of gone) s('gone').put(buried(r.uid, t, when));      // 딸린 할 일과 손글씨는 회의록을 지운 것에 포함된다
       s(t).delete(id);
       for (const a of actions) s('actions').delete(a.id);
       if (t === 'meetings') s('inks').delete(id);
     });
+    for (const k of kept) D.trash[k.uid] = k;
     D[t] = D[t].filter((r) => !gone.includes(r));
     if (actions.length) D.actions = D.actions.filter((a) => !actions.includes(a));
     if (t === 'meetings') { delete D.inks[id]; delete D.inkStamps[id]; }
@@ -328,6 +379,21 @@
       if (here == null && gone && when <= gone.deleted) continue;             // 이쪽에서 지운 손글씨
       if (here == null || when > D.inkStamps[mid]) { await setInk(mid, ink, when); if (here != null && here !== ink) updated++; }
     }
+    // 4) 저쪽에서 돌아온 항목은 휴지통에서 뺀다. 회의록이면 저쪽에 없던 할 일과 손글씨를 이쪽 휴지통에서 채운다
+    for (const kept of Object.values(D.trash)) {
+      const here = D[kept.table].find((r) => r.uid === kept.uid);
+      if (!here) continue;
+      for (const a of kept.actions || []) {
+        const old = D.actions.find((x) => x.uid === a.uid);
+        if (old && old.updated < a.updated) {      // 저쪽 것보다 나중에 고친 할 일: 이쪽 내용을 살린다
+          for (const c of [...SCHEMA.actions, 'updated']) if (c !== 'meeting_id' && a[c] !== undefined) old[c] = a[c];
+          await put('actions', old);
+        } else if (!old && !D.gone[a.uid]) await add('actions', Object.fromEntries(SCHEMA.actions.map((c) => [c, c === 'meeting_id' ? here.id : a[c] ?? (INT.has(c) ? 0 : '')])), a);
+      }
+      if (kept.ink && !(D.inks[here.id] && D.inkStamps[here.id] >= kept.ink.updated) && !D.gone[`ink:${here.uid}`]) await setInk(here.id, kept.ink.data, kept.ink.updated);
+      await tx(['trash'], (s) => s('trash').delete(kept.uid));
+      delete D.trash[kept.uid];
+    }
     return { added, updated, deleted };
   }
 
@@ -362,7 +428,23 @@
       await touched();
       return copyOf(rec);
     },
-    async delete(b) { await remove(table(b), +b.id); await touched(); return {}; },
+    async delete(b) { await remove(table(b), +b.id, now(), b.keep !== false); await touched(); return {}; },
+    async trashed() {
+      await expireTrash();
+      return { items: Object.values(D.trash).filter((k) => !D[k.table].some((r) => r.uid === k.uid)).sort((a, b) => (a.deleted < b.deleted ? 1 : a.deleted > b.deleted ? -1 : 0))
+        .map((k) => ({ uid: k.uid, table: k.table, deleted: k.deleted, row: copyOf(k.row), actions: k.actions?.length || 0, ink: !!k.ink })) };
+    },
+    async untrash(b) {
+      const { table: t, rec } = await untrash(String(b.uid || ''));
+      await touched();
+      return { table: t, rec: copyOf(rec), actions: t === 'meetings' ? D.actions.filter((a) => a.meeting_id === rec.id).map(copyOf) : [], ink_pages: t === 'meetings' ? inkPages()[rec.id] || 0 : 0 };
+    },
+    async empty_trash(b) {
+      const uids = b.uid ? [String(b.uid)] : Object.keys(D.trash);
+      await tx(['trash'], (s) => uids.forEach((u) => s('trash').delete(u)));
+      for (const u of uids) delete D.trash[u];
+      return {};
+    },
     async setting(b) { await setSetting(String(b.key), String(b.value)); return {}; },
     async sent(b) {                              // 옮기기 파일을 내보냈다. 파일을 만든 뒤에 고친 것이 있으면 그때부터 다시 센다
       await setSetting('last_sent', String(b.at));

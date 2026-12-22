@@ -36,6 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="가리지 않을 값 (예: 기관 대표번호, 여러 번 지정 가능)")
     ap.add_argument("--ledger", action="store_true", help="처리 대장에 기록 (서무비서와 같은 대장)")
     ap.add_argument("--partial", action="store_true", help="부분 마스킹 (예: 주민번호 뒷자리만)")
+    ap.add_argument("--guess", action="store_true", help="'성명' 열에서 이름인지 알 수 없는 칸(외국인 이름 등)도 가림")
     ap.add_argument("--keep-metadata", action="store_true", help="문서 속성(작성자 등)을 지우지 않음")
     ap.add_argument("--no-ocr", action="store_true", help="스캔(이미지) 쪽의 글자 인식(OCR)을 하지 않음")
     ap.add_argument("--password", help="암호가 걸린 PDF 의 암호")
@@ -64,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         regexes=args.regex,
         exceptions=args.exceptions,
         partial=args.partial,
+        guess=args.guess,
         clear_metadata=not args.keep_metadata,
         ocr=not args.no_ocr,
     )

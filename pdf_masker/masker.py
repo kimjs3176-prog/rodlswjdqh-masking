@@ -16,7 +16,7 @@ from typing import Iterable
 import pymupdf as fitz
 
 from . import ocr
-from .patterns import MANUAL_KIND, find_pii, kind_label, mask_text
+from .patterns import MANUAL_KIND, column_kind, column_pieces, find_pii, goes_on, is_filled, kind_label, looks_unsure, Match, mask_text, starts_table
 
 MAX_OCR_PASSES = 3
 SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx", ".docx", ".docm", ".pptx", ".pptm")
@@ -31,6 +31,7 @@ class MaskOptions:
     color: tuple[float, float, float] = (0, 0, 0)
     clear_metadata: bool = True              # 작성자 등 문서 속성 삭제
     ocr: bool = True                         # 스캔(이미지) 쪽을 글자 인식으로 처리
+    guess: bool = False                      # True: '성명' 열에서 이름인지 알 수 없는 칸도 가림
     exceptions: list[str] = field(default_factory=list)  # 가리지 않을 값 (기관 대표번호 등)
 
 
@@ -55,7 +56,10 @@ class MaskResult:
     unit: str = "쪽"                          # 엑셀은 "개 시트"
     notes: list[str] = field(default_factory=list)             # 사용자에게 알릴 사항
     remaining: int = 0                       # 저장 후 재검사에서 남은 건수
+    unsure: list[tuple[str, str]] = field(default_factory=list, repr=False)      # '성명' 열에 있는데 이름으로 보이지 않아 그대로 둔 것 (자리, 앞 두 글자만)
     skipped: int = 0                         # 사람이 미리보기에서 빼서 가리지 않은 건수
+    form_labels: list = field(default_factory=list, repr=False)       # 열 머리글이 아니라 양식의 이름표로 본 자리 [(쪽 번호, 자리)]. 값을 지운 뒤 재검사할 때 쓴다
+    open_columns: list = field(default_factory=list, repr=False)      # 쪽 끝까지 이어진 표의 이름 열 (다음 쪽에서 이어 본다)
 
     @property
     def counts(self) -> Counter:
@@ -85,9 +89,45 @@ class MaskResult:
         return "\n".join(lines)
 
 
-def detect(text: str, opts: "MaskOptions", prev: str | None = None):
-    """옵션에 맞춰 개인정보를 찾는다. prev 는 바로 앞 칸·문단의 글 (표의 '성명' 칸 다음 이름 찾기용)."""
-    return find_pii(text, opts.kinds, opts.keywords, opts.regexes, opts.exceptions, prev)
+def detect(text: str, opts: "MaskOptions", prev: str | None = None, column: str | None = None):
+    """옵션에 맞춰 개인정보를 찾는다. prev 는 바로 앞 칸·문단의 글 (표의 '성명' 칸 다음 이름 찾기용).
+    column 은 그 칸이 있는 열의 머리글 종류 (patterns.column_kind). 열로 찾은 것은 다른 방법으로 찾은 것에 더하기만 한다."""
+    matches = find_pii(text, opts.kinds, opts.keywords, opts.regexes, opts.exceptions, prev)
+    for at, piece, label in column_pieces(column, text):
+        for m in find_pii(piece, opts.kinds, (), (), opts.exceptions, label):
+            if not any(m.start + at < o.end and o.start < m.end + at for o in matches):
+                matches.append(replace(m, start=m.start + at, end=m.end + at, mask_start=m.mask_start + at, mask_end=m.mask_end + at))
+    if opts.guess:
+        for start, piece in list(_unsure(opts, column, text, matches)):
+            matches.append(Match("name", start, start + len(piece), start + 1, start + len(piece), piece))
+    return matches
+
+
+def _unsure(opts: "MaskOptions", kind: str | None, text: str, matches):
+    """'성명' 열의 칸에서 이름일지도 모르는데 찾지 못한 글 (시작 자리, 글). 한 칸에 여럿이면 하나씩 본다."""
+    if kind != "name" or not (opts.kinds is None or "name" in opts.kinds) or len(text) > 200:
+        return
+    for m in re.finditer(r"[^,，/·;&\n]+", text):
+        if any(x.kind in ("name", MANUAL_KIND) and x.start < m.end() and m.start() < x.end for x in matches):
+            continue
+        rest = "".join(" " if any(x.start <= at < x.end for x in matches) else text[at] for at in range(m.start(), m.end()))
+        if looks_unsure(kind, rest.strip()) and rest.strip() not in (opts.exceptions or ()):
+            yield m.start() + len(rest) - len(rest.lstrip()), rest.strip()
+
+
+def note_unsure(result: MaskResult, opts: "MaskOptions", kind: str | None, text: str, where: str, matches=()) -> None:
+    """'성명' 열의 칸에서 이름일지도 모르는데 가리지 않은 것을 적어 둔다."""
+    if not opts.guess:
+        for _, rest in _unsure(opts, kind, text, matches):
+            result.unsure.append((where, rest[:2 if len(rest) > 3 else 1] + "*" * min(6, len(rest) - (2 if len(rest) > 3 else 1))))
+
+
+def _tell_unsure(result: MaskResult) -> MaskResult:
+    if result.unsure:
+        shown = ", ".join(f"{where} ‘{text}’" for where, text in result.unsure[:5])
+        rest = f" 외 {len(result.unsure) - 5}곳" if len(result.unsure) > 5 else ""
+        result.notes.append(f"‘성명’ 열에 이름인지 알 수 없어 그대로 둔 칸이 {len(result.unsure)}곳 있습니다. 이름이면 ‘더 가릴 말’에 적거나 ‘이름인지 알 수 없는 칸도 가리기’를 켜고 다시 해 주세요: {shown}{rest}")
+    return result
 
 
 def _preview(text: str) -> str:
@@ -163,6 +203,103 @@ def _redact(page: fitz.Page, rects: list[fitz.Rect], color) -> None:
         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS, text=fitz.PDF_REDACT_TEXT_NONE)
 
 
+def _columns(blocks: list, carry: list | None = None, forms: list | None = None, passed: list | None = None) -> dict[int, dict[int, str]]:
+    """표에서 '성명'·'생년월일' 머리글 아래로 이어진 줄: {글 덩어리 번호: {줄 시작 자리: 머리글 종류}}.
+
+    머리글과 자리가 가로로 겹치고, 사이가 너무 벌어지지 않은 것만 잇는다.
+    carry 는 앞쪽 끝까지 이어진 열들 [(종류, 머리글 자리, 이 쪽 줄 간격)]. 이 쪽 끝까지 이어진 것으로 바꿔 넣는다.
+    """
+    lines = []
+    for i, (text, boxes, _) in enumerate(blocks):
+        start = 0
+        for part in text.split("\n"):
+            box = _bbox(boxes[start:start + len(part)])
+            if part.strip() and box is not None:
+                lines.append((i, start, part, box, column_kind(part)))
+            start += len(part) + 1
+    lines.sort(key=lambda x: x[3].y0)
+    found: dict[int, dict[int, str]] = {}
+    lowest = max((x[3].y1 for x in lines), default=0)
+    ended = []
+    heads = []
+    for _, _, _, head, kind in lines:
+        if not kind or any(abs(f.x0 - head.x0) < 1 and abs(f.y0 - head.y0) < 1 for f in forms or ()):
+            continue
+        if not _beside_value(head, kind, lines):
+            heads.append((head, kind, False))
+        elif forms is not None:
+            forms.append(head)
+    heads += [(head, kind, True) for kind, head in carry or ()]
+    def in_row(box: fitz.Rect) -> bool:
+        return any(abs((x[3].y0 + x[3].y1) - (box.y0 + box.y1)) < box.height * 0.6 and (x[3].x0 >= box.x1 or x[3].x1 <= box.x0) for x in lines)
+
+    def under(at: int, head: fitz.Rect) -> list[str]:
+        """lines 의 at 번째부터 그 열에 있는 글 둘."""
+        out: list[str] = []
+        for _, _, part, box, other in lines[at:]:
+            if min(box.x1, head.x1 + head.height) - max(box.x0, head.x0 - head.height) > 0.5 * min(box.width, head.width):
+                out.append(part)
+                if other or len(out) > 1:
+                    break
+        return out
+
+    for head, kind, before in heads:
+        bottom, tall, near, above, odd, over, done = head.y1, head.height, False, None, [], "", True
+        for at, (i, start, part, box, other) in enumerate(lines):
+            if (not before and box.y0 < head.y1 - 1) or min(box.x1, head.x1 + tall) - max(box.x0, head.x0 - tall) <= 0.5 * min(box.width, head.width):
+                continue
+            named = next(column_pieces(kind, part), None) is not None
+            if before and not near:            # 앞쪽에서 이어진 열: 쪽 머리말을 지나 첫 이름이 나온 곳부터
+                if other:
+                    done = False
+                    break
+                if not named:
+                    above, over = box, part
+                    continue
+                if above is not None and box.y0 - above.y1 < 2 * tall and starts_table(
+                        [x[2] for x in lines if abs((x[3].y0 + x[3].y1) - (above.y0 + above.y1)) < tall], [(kind, over)], under(at, head)):
+                    done = False
+                    break                  # 바로 위에 다른 머리글이 있는 새 표
+                bottom, near = box.y0, True
+            if other or box.y0 - bottom > 8 * tall:
+                done = False
+                break                      # 다른 표의 머리글이거나 멀리 떨어진 글
+            if not named and near and starts_table([x[2] for x in lines if abs((x[3].y0 + x[3].y1) - (box.y0 + box.y1)) < tall], [(kind, part)], under(at + 1, head)):
+                done = False
+                break                      # 바로 아래에 이어진 다른 표
+            if not named and kind in ("name", "person") and len(part.strip()) > 12 and re.search("[가-힣]", part) and not in_row(box) and not goes_on(kind, under(at + 1, head)):
+                done = False
+                break                      # 표가 끝나고 본문이 이어진다
+            if named:
+                found.setdefault(i, {})[start] = kind
+                if passed is not None:
+                    passed.append((kind, part, i, start))       # 한 칸에 여럿이면 그중에도 있을 수 있다
+                near = True
+                if passed is not None:
+                    passed += [x[:4] for x in odd]              # 이름과 이름 사이에 낀 것만. 표 아래의 글은 아니다
+                odd = []
+            else:
+                odd.append((kind, part, i, start, in_row(box)))
+            bottom = box.y1
+        if passed is not None and (near or not before):
+            passed += [x[:4] for x in odd if x[4]]      # 옆 칸에도 글이 있으면 표의 줄이다
+        if done:
+            if near and lowest - bottom < 6 * tall:
+                ended.append((kind, head))
+    if carry is not None:
+        carry[:] = ended
+    return found
+
+
+def _beside_value(head: fitz.Rect, kind: str, lines: list) -> bool:
+    """'성명 | 홍길동' 처럼 바로 오른쪽에 값이 있으면 열 머리글이 아니라 양식의 이름표다."""
+    right = [x for x in lines if x[3].x0 >= head.x1 - 1 and abs((x[3].y0 + x[3].y1) - (head.y0 + head.y1)) < head.height]
+    if not right or not is_filled(kind, min(right, key=lambda x: x[3].x0)[2]):
+        return False
+    below = next((x for x in lines if x[3].y0 >= head.y1 - 1 and min(x[3].x1, head.x1) > max(x[3].x0, head.x0)), None)
+    return below is None or next(column_pieces(kind, below[2]), None) is None      # 아래에 이름이 이어지면 열 머리글이다
+
+
 def _bbox(boxes) -> fitz.Rect | None:
     r = fitz.Rect()
     for b in boxes:
@@ -171,7 +308,7 @@ def _bbox(boxes) -> fitz.Rect | None:
     return None if r.is_empty else r
 
 
-def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = None):
+def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = None, carry: list | None = None, forms: list | None = None, passed: list | None = None):
     """(Match, 가릴 사각형 목록) 목록. 여러 줄에 걸친 항목은 줄마다 사각형을 만든다.
 
     남길 글자(생년월일의 '년·월·일' 등)는 가리지 않도록 그 앞뒤로 사각형을 나눈다.
@@ -180,9 +317,20 @@ def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = N
     blocks = list(_page_lines(page, textpage))
     texts = [b[0] for b in blocks]
     bounds = [_bbox(b[1]) for b in blocks]
+    passed = [] if passed is None else passed
+    columns = _columns(blocks, carry, forms, passed)
+    if opts.guess:
+        for kind, _, i, start in passed:
+            columns.setdefault(i, {}).setdefault(start, kind)
     for i, (text, boxes, lines) in enumerate(blocks):
         prev = _left_neighbor(texts, bounds, i) if "\n" not in text else None
-        for m in detect(text, opts, prev):
+        matches = detect(text, opts, prev)
+        for start, kind in columns.get(i, {}).items():
+            for m in detect(text[start:].split("\n", 1)[0], opts, None, kind):
+                if not any(m.start + start < o.end and o.start < m.end + start for o in matches):
+                    matches.append(replace(m, start=m.start + start, end=m.end + start,
+                                           mask_start=m.mask_start + start, mask_end=m.mask_end + start))
+        for m in matches:
             s, e = (m.mask_start, m.mask_end) if opts.partial else (m.start, m.end)
             segments: list[fitz.Rect] = []
             current, current_line = None, None
@@ -243,7 +391,10 @@ def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
     # 입력 양식 칸의 값은 _doc_extras 에서 칸 값 자체를 고치므로 여기서는 뺀다
     # (칸 아래에 깔린 쪽 본문의 글은 그대로 가린다)
     widgets = _widget_values(page)
-    hits = [h for h in _hits(page, opts) if not _in_widget(h[0], h[1], widgets)]
+    before, forms = list(result.open_columns), [r for n, r in result.form_labels if n == page.number]
+    known = len(forms)
+    passed: list = []
+    hits = [h for h in _hits(page, opts, carry=result.open_columns, forms=forms, passed=passed) if not _in_widget(h[0], h[1], widgets)]
     has_text = bool(page.get_text().strip())
 
     if opts.ocr and not result.ocr_error and ocr.needs_ocr(page):
@@ -253,11 +404,16 @@ def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
             result.ocr_error = str(exc) or type(exc).__name__
         else:
             result.ocr_pages.append(number)
-            for m, rects in _hits(page, opts, textpage):
+            seen = _hits(page, opts, textpage, before, forms)
+            result.open_columns = result.open_columns or before
+            for m, rects in seen:
                 if not any(r.intersects(x) for r in rects for _, old in hits for x in old):
                     hits.append((m, rects))
             has_text = True
 
+    for kind, text, _, _ in passed:
+        note_unsure(result, opts, kind, text, f"{number}쪽", detect(text, opts, None, kind))
+    result.form_labels += [(page.number, r) for r in forms[known:]]
     if not has_text and page.get_image_info():
         result.image_only_pages.append(number)
     return hits
@@ -544,6 +700,7 @@ def mask_pdf(
         _doc_extras(doc, opts, result, apply=True)
 
         overrides = overrides or {}
+        sure = replace(opts, guess=False)      # 이름을 지운 표는 짐작이 달라지므로, 다시 볼 때는 짐작하지 않는다
         # 꺼 둔 레이어·잘라 낸 영역 밖의 글도 찾아 지운다 (저장 전에 쪽 영역은 되돌림)
         state = _reveal(doc)
         for page in doc:
@@ -555,7 +712,7 @@ def mask_pdf(
             # 스캔 쪽은 가린 뒤 다시 인식해서, 처음에 놓친 것이 보이면 또 가린다
             for attempt in range(MAX_OCR_PASSES):
                 scratch = result if attempt == 0 else MaskResult(source=src, output=None)
-                hits = [h for h in _scan_page(page, opts, scratch) if not _all_covered(h[1], rects)]
+                hits = [h for h in _scan_page(page, opts if attempt == 0 else sure, scratch) if not _all_covered(h[1], rects)]
                 is_ocr = page.number + 1 in result.ocr_pages
                 if attempt == 0:
                     # 사람이 뺀 곳은 이미 처리된 자리로 본다 (가리지 않고 재검사에서도 세지 않음).
@@ -587,7 +744,7 @@ def mask_pdf(
             if is_ocr and not clean:
                 scratch = MaskResult(source=src, output=None)
                 result.remaining += sum(
-                    not _all_covered(r, rects) for _, r in _scan_page(page, opts, scratch)
+                    not _all_covered(r, rects) for _, r in _scan_page(page, sure, scratch)
                 )
 
         _restore(doc, state)
@@ -602,7 +759,7 @@ def mask_pdf(
         doc.close()
 
     # 저장된 결과를 다시 열어 남은 개인정보가 없는지 확인 (스캔 쪽은 위에서 이미 확인)
-    result.remaining += _count_remaining(dst, replace(opts, ocr=False), done, spared, before)
+    result.remaining += _count_remaining(dst, replace(opts, ocr=False), done, spared, before, result.form_labels)
     return result
 
 
@@ -650,16 +807,21 @@ def _all_covered(rects: list[fitz.Rect], done: list[fitz.Rect]) -> bool:
 
 
 def _count_remaining(path: Path, opts: MaskOptions, done: dict[int, list[fitz.Rect]], spared: dict[int, list[fitz.Rect]],
-                     before: dict[int, set[str]]) -> int:
+                     before: dict[int, set[str]], forms: list = ()) -> int:
     """결과 파일에 아직 남아 있는 개인정보 건수 (사람이 뺀 자리는 제외, 메모·첨부 등 포함).
 
     글자를 인식하지 않고 파일에 든 글만 보므로, 검은 칸 아래라도 글이 있으면 덜 지워진 것이다."""
-    scratch = MaskResult(source=path, output=None)
+    scratch = MaskResult(source=path, output=None, form_labels=list(forms))
     with fitz.open(path) as doc:
         left = _doc_extras(doc, opts, scratch, apply=False) + len(scratch.findings)
         _reveal(doc)  # 가릴 때와 같은 좌표·같은 범위로 검사
         for page in doc:
-            for m, r in _scan_page(page, opts, scratch):
+            hits = _scan_page(page, replace(opts, guess=False), scratch)
+            if opts.guess:                     # 이름을 지운 표는 짐작이 달라진다. 처음에 찾았던 값이 남았을 때만 센다
+                known = {(m.start, m.text) for m, _ in hits}
+                hits += [(m, r) for m, r in _hits(page, opts) if m.kind == "name" and (m.start, m.text) not in known
+                         and _squeeze(m.text) in before.get(page.number, ())]
+            for m, r in hits:
                 if _all_covered(r, spared.get(page.number, [])):
                     continue
                 # 일부만 가리면 남긴 글자끼리 이어져 또 찾힌다 ('홍길동' → '홍동'). 원래 값 그대로인 것만 덜 지워진 것이다
@@ -676,6 +838,10 @@ def is_supported(path: str | Path) -> bool:
 def mask_file(src, dst, opts: MaskOptions | None = None, password: str | None = None,
               overrides: dict | None = None) -> MaskResult:
     """파일 종류(PDF·엑셀·한글·워드·파워포인트)에 맞는 방법으로 마스킹한다. overrides 는 PDF 에만 쓴다."""
+    return _tell_unsure(_mask_any(src, dst, opts, password, overrides))
+
+
+def _mask_any(src, dst, opts, password, overrides) -> MaskResult:
     suffix = Path(src).suffix.lower()
     if suffix == ".pdf":
         return mask_pdf(src, dst, opts, password, overrides)
@@ -696,6 +862,10 @@ def mask_file(src, dst, opts: MaskOptions | None = None, password: str | None = 
 
 def scan_file(src, opts: MaskOptions | None = None, password: str | None = None) -> MaskResult:
     """파일을 바꾸지 않고 탐지만 한다."""
+    return _tell_unsure(_scan_any(src, opts, password))
+
+
+def _scan_any(src, opts, password) -> MaskResult:
     suffix = Path(src).suffix.lower()
     if suffix == ".pdf":
         return scan_pdf(src, opts, password)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""문서 도구: 여러 파일을 차례로 처리하는 일(용량 줄이기, 개인정보 가리기)을 뒤에서 돌리고, 화면이 진행 상황을 받아 간다.
+"""문서 도구: 여러 파일을 차례로 처리하는 일(용량 줄이기, 개인정보 가리기, PDF 합치기·나누기)을 뒤에서 돌리고, 화면이 진행 상황을 받아 간다.
 
 한 번에 하나의 일만 돈다 (가리기는 파일 여러 개를 여러 프로세스로 나눠 한꺼번에 처리한다). 화면은 start 로 일을 맡기고 poll 로 파일마다의 상태를 받아 가며,
 stop 으로 멈춘다. 용량 줄이기는 바로 멈추고(결과 파일을 만들지 않는다), 가리기는 처리 중이던 파일까지 마친다.
@@ -10,7 +10,9 @@ from __future__ import annotations
 import base64
 import math
 import os
+import re
 import secrets
+import shutil
 import tempfile
 import threading
 from concurrent.futures import FIRST_COMPLETED, wait
@@ -18,7 +20,7 @@ from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Callable
 
-from . import shrink
+from . import bindpdf, shrink
 
 MAX_FILES = 2000
 
@@ -104,6 +106,72 @@ def _shrink_pdf(path: str, progress: Callable[[int, str], None], cancel: threadi
         workers.terminate(pool)
 
 
+def _bind(job: dict, items: list[dict], specs: list[dict], every: int, name: str) -> dict:
+    """합치기 한 번, 또는 파일 하나 나누기."""
+    from pdf_masker import workers
+
+    from .filesearch import _pdf_lock
+    from .forms import _copy_new, safe_name
+
+    first = Path(specs[0]["path"])
+    single = len(specs) == 1
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        log, made = Path(tmp) / "progress", Path(tmp) / "out"
+        made.mkdir()
+        call = (bindpdf.split, specs[0], every, str(made), str(log)) if every else (bindpdf.join, specs, str(made / "out.pdf"), str(log))
+        if job["pool"] is None:
+            job["pool"] = _start_pool(1)        # 여러 파일을 나눌 때는 이어서 쓴다. 다 하면 _bind_all 이 멈춘다
+        if job["pool"] is None:
+            with _pdf_lock:
+                result = call[0](*call[1:])
+        else:
+            try:
+                task = job["pool"].submit(*call)
+                while not wait([task], timeout=0.2).done:
+                    if job["cancel"].is_set():
+                        workers.terminate(job["pool"])         # 쓰던 파일을 놓아야 임시 폴더가 지워진다
+                        job["pool"] = None
+                        raise shrink.Cancelled
+                    try:
+                        pct, _, message = log.read_text(encoding="utf-8").partition("\n")
+                        for item in items:
+                            item["pct"], item["message"] = int(pct), message
+                    except (OSError, ValueError):
+                        pass
+                result = task.result()
+            except BrokenProcessPool:
+                workers.terminate(job["pool"])
+                job["pool"] = None
+                raise ValueError("처리하다 멈췄습니다. 손상된 파일이 있는 것 같습니다. 원본은 그대로입니다.") from None
+        if job["cancel"].is_set():
+            raise shrink.Cancelled
+        try:
+            n = 1
+            if every:
+                while True:                     # 이미 있는 폴더에는 섞지 않는다
+                    folder = first.with_name(f"{first.stem}_나눔" + (f" ({n})" if n > 1 else ""))
+                    try:
+                        folder.mkdir()
+                        break
+                    except FileExistsError:
+                        n += 1
+                try:
+                    for file in result["files"]:
+                        _copy_new(made / file, folder / file)
+                except OSError:
+                    shutil.rmtree(folder, ignore_errors=True)      # 방금 만든 폴더. 일부만 남기지 않는다
+                    raise
+                return {**result, "output": str(folder), "name": folder.name, "folder": True, "files": len(result["files"])}
+            whole = single and not (specs[0].get("pages") or "").strip()
+            stem = safe_name(re.sub(r"\.pdf$", "", name.strip(), flags=re.I)) if name.strip() else first.stem + (
+                "" if whole and first.suffix.lower() != ".pdf" else "_돌림" if whole else "_쪽고름" if single else "_합침")
+            while not _copy_new(made / "out.pdf", dest := first.with_name(f"{stem}{f' ({n})' if n > 1 else ''}.pdf")):
+                n += 1
+            return {**result, "output": str(dest), "name": dest.name, "folder": False, "size": dest.stat().st_size}
+        except OSError as e:
+            raise ValueError(f"원본이 있는 폴더에 저장하지 못했습니다. 폴더에 쓸 수 있는지, 이름이 너무 길지 않은지 확인해 주세요. ({e.strerror or e})") from None
+
+
 # ---------------------------------------------------------------- 개인정보 가리기 (엔진은 pdf_masker/)
 
 MASK_EXTS = (".pdf", ".xlsx", ".xlsm", ".hwpx", ".docx", ".docm", ".pptx", ".pptm")
@@ -124,7 +192,7 @@ def mask_options(options: dict):
     kinds = options.get("kinds")
     kinds = None if kinds is None else [k for k in kinds if k in KINDS]
     return MaskOptions(kinds=kinds, keywords=words("keywords"), exceptions=words("exceptions"),
-                       partial=bool(options.get("partial")), clear_metadata=options.get("clear_metadata", True) is not False,
+                       partial=bool(options.get("partial")), guess=bool(options.get("guess")), clear_metadata=options.get("clear_metadata", True) is not False,
                        ocr=options.get("ocr", True) is not False)
 
 
@@ -155,7 +223,7 @@ def _mask_dict(result, scanned: bool) -> dict:
         "findings": [{"where": f.where or (f"{f.page}쪽" if f.page else ""), "kind": kind_label(f.kind), "value": f.preview}
                      for f in result.findings[:MAX_FINDINGS]],
         "ocr_pages": list(result.ocr_pages), "image_only_pages": list(result.image_only_pages),
-        "ocr_error": result.ocr_error, "notes": list(result.notes), "remaining": result.remaining, "skipped": result.skipped,
+        "ocr_error": result.ocr_error, "notes": list(result.notes), "remaining": result.remaining, "unsure": len(result.unsure), "skipped": result.skipped,
     }
 
 
@@ -295,7 +363,7 @@ def ledger_xlsx() -> tuple[int, bytes]:
         return rows, target.read_bytes()
 
 
-TOOLS: dict[str, tuple[str, ...]] = {"shrink": (".hwpx", ".pdf"), "scan": MASK_EXTS, "mask": MASK_EXTS}
+TOOLS: dict[str, tuple[str, ...]] = {"shrink": (".hwpx", ".pdf"), "scan": MASK_EXTS, "mask": MASK_EXTS, "bind": bindpdf.EXTS}
 
 
 class Jobs:
@@ -319,7 +387,7 @@ class Jobs:
             items = [{"path": p, "name": os.path.basename(p), "status": "대기", "pct": 0, "message": "", "result": None, "error": "", "locked": False}
                      for p in paths]
             job = self.job = {"id": secrets.token_hex(6), "tool": tool, "items": items, "done": False, "stopped": False,
-                              "cancel": threading.Event(), "pool": None, "writing": {}}
+                              "cancel": threading.Event(), "pool": None, "writing": {}, "result": None}
 
         def work():
             try:
@@ -331,6 +399,8 @@ class Jobs:
                         item["status"], item["error"] = "오류", "이 기능에서 다룰 수 없는 파일입니다."
                 if tool == "shrink":
                     self._shrink_all(job, ready, options)
+                elif tool == "bind":
+                    self._bind_all(job, ready, options, files or {})
                 else:
                     self._mask_all(job, ready, options, files or {})
             finally:
@@ -364,6 +434,44 @@ class Jobs:
                 item["status"], item["error"] = "오류", str(e)
             except Exception as e:              # noqa: BLE001 — 한 파일이 실패해도 나머지는 계속한다
                 item["status"], item["error"] = "오류", f"처리하지 못했습니다. ({type(e).__name__}: {e})"
+
+    @staticmethod
+    def _bind_all(job: dict, items: list[dict], options: dict, files: dict) -> None:
+        """PDF 합치기(모두를 하나로)·나누기(파일마다). 결과가 다 되면 원본 옆에 새 이름으로 둔다."""
+        every = int(options.get("every") or 0)
+        specs = [{"path": i["path"], **{k: (files.get(i["path"]) or {}).get(k) for k in ("pages", "turn", "password")}} for i in items]
+        if len(items) < len(job["items"]) and not every:
+            return                              # 다룰 수 없는 파일이 섞였다. 빠진 채로 합치지 않는다
+        try:
+            for part in ([[i] for i in range(len(items))] if every else [list(range(len(items)))]):
+                if job["cancel"].is_set():
+                    return
+                mine = [items[i] for i in part]
+                for item in mine:
+                    item["status"], item["pct"], item["message"] = "처리 중", 0, "읽는 중"
+                try:
+                    done = _bind(job, mine, [specs[i] for i in part], every, str(options.get("name") or ""))
+                except shrink.Cancelled:
+                    for item in mine:
+                        item["status"], item["message"] = "취소됨", "멈췄습니다. 원본은 그대로입니다."
+                    return
+                except bindpdf.BindError as e:
+                    for n, item in enumerate(mine):
+                        bad = n == e.index
+                        item.update(status="오류" if bad else "취소됨", error=e.message if bad else "", locked=bad and e.locked)
+                except Exception as e:          # noqa: BLE001 — 한 파일이 실패해도 나머지는 계속한다
+                    for item in mine:
+                        item["status"], item["error"] = "오류", str(e) if isinstance(e, ValueError) else f"처리하지 못했습니다. ({type(e).__name__}: {e})"
+                else:
+                    for item in mine:
+                        item["status"], item["pct"], item["result"] = "완료", 100, done
+                    job["result"] = done
+        finally:
+            if job["pool"]:
+                from pdf_masker import workers
+
+                workers.terminate(job["pool"])
+                job["pool"] = None
 
     def _mask_all(self, job: dict, items: list[dict], options: dict, files: dict) -> None:
         """검사·가리기. 따로 띄운 프로세스에서 처리해, 그동안 이 프로그램은 멈추지 않고 파일이 여럿이면 한꺼번에 한다."""
@@ -551,7 +659,7 @@ class Jobs:
         if not job or job["id"] != job_id:
             return {"stale": True, "done": True, "items": []}
         done = job["done"]
-        return {"done": done, "stopped": job["stopped"],
+        return {"done": done, "stopped": job["stopped"], "result": job["result"],
                 "items": [{k: v for k, v in item.items()} for item in job["items"]]}
 
     def stop(self) -> None:

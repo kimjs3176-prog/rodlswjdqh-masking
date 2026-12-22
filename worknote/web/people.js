@@ -290,8 +290,8 @@ function table(lines, left) {                    // 첫 줄에 항목 이름이 
 }
 
 const same = (a, b) => (!!a.mobile && digits(a.mobile) === digits(b.mobile)) || (!!a.email && a.email.toLowerCase() === (b.email || '').toLowerCase());
-const bare = (s) => s.replace(/\(주\)|㈜|주식회사|[\s-]/g, '').toLowerCase();
-const clash = (a, b, k) => !!a[k] && !!b[k] && bare(a[k]) !== bare(b[k]);
+const flat = (s) => s.replace(/\(주\)|㈜|주식회사|[\s-]/g, '').toLowerCase();
+const clash = (a, b, k) => !!a[k] && !!b[k] && flat(a[k]) !== flat(b[k]);
 // 같은 사람인지: 이름이 같고 번호·메일·소속이 어긋나지 않거나, 이름이 어긋나지 않고 휴대전화·메일이 같다 (대표 메일을 함께 쓰는 다른 사람은 다른 사람)
 function samePerson(a, b) {
   const an = (a.name || '').replace(/\s/g, ''), bn = (b.name || '').replace(/\s/g, '');
@@ -335,12 +335,56 @@ function fill(old, rec) {
     if (!old[k]) out[k] = rec[k];
     else if (clash(old, rec, k) && !(old.memo || '').includes(rec[k])) notes.push(`${{ org: '소속', dept: '부서', position: '직위', mobile: '휴대전화', phone: '전화', email: '이메일', name: '이름' }[k]}: ${rec[k]}`);
   }
-  for (const l of (rec.memo || '').split('\n')) if (l && !(old.memo || '').includes(l)) notes.push(l);
+  for (const l of (rec.memo || '').split('\n')) if (l && !(old.memo || '').split('\n').includes(l)) notes.push(l);
   if (notes.length) out.memo = [old.memo, ...notes].filter(Boolean).join('\n');
   return out;
 }
 
-const api = { FIELDS, parse, samePerson, fill };
+// 겹치는 연락처 묶음 [{ keep: 남길 것, rest: 합칠 것들, values: 남길 것에 더할 값, sure }]. sure 는 휴대전화나 메일까지 같은 묶음
+function twins(list) {
+  const full = (c) => FIELDS.filter((k) => c[k]).length, groups = [], known = new Map();
+  const marks = (r) => [r.name?.trim() && `n${r.name.replace(/\s/g, '')}`, digits(r.mobile || '') && `m${digits(r.mobile)}`, r.email && `e${r.email.toLowerCase()}`].filter(Boolean);
+  const order = [...list].sort((a, b) => !a.name?.trim() - !b.name?.trim() || (b.favorite || 0) - (a.favorite || 0) || full(b) - full(a) || a.id - b.id);      // 많이 적힌 것에 합친다
+  for (const c of order) {
+    if (!marks(c).length) continue;
+    const near = [...new Set(marks(c).flatMap((m) => known.get(m) || []))].filter((g) => samePerson(g.all, c));
+    const exact = near.filter((g) => same(g.all, c));
+    const to = exact.length === 1 ? exact[0] : !exact.length && near.length === 1 ? near[0] : null;      // 여럿과 맞으면 누구인지 알 수 없다
+    if (to) { to.sure &&= exact.length === 1; to.rest.push(c); Object.assign(to.all, fill(to.all, c)); } else if (!near.length) groups.push({ keep: c, rest: [], all: { ...c }, sure: true });
+    const g = to || (near.length ? null : groups.at(-1));
+    if (g) for (const m of marks(g.all)) { const at = known.get(m); if (!at) known.set(m, [g]); else if (at.length < 50 && !at.includes(g)) at.push(g); }
+  }
+  return groups.filter((g) => g.rest.length).map(({ keep, rest, all, sure }) => ({ keep, rest, sure,
+    values: Object.fromEntries([...FIELDS.filter((k) => all[k] !== keep[k]).map((k) => [k, all[k]]), ...(rest.some((c) => c.favorite) && !keep.favorite ? [['favorite', 1]] : [])]) }));
+}
+
+// '김가람 과장, 총무팀 이나래' 처럼 적은 참석자에 맞는 연락처. 이름이 같은 사람이 여럿이고 소속으로도 가릴 수 없으면 엉뚱한 사람일 수 있어 뺀다
+const squash = (s) => String(s || '').replace(/\s/g, '').toLowerCase();
+function named(list, text) {
+  const out = [], has = (t) => list.some((c) => squash(c.name) && squash(t).includes(squash(c.name)));
+  // '김가람/대한물산' 은 한 사람, '김가람/이나래' 는 두 사람
+  const parts = String(text || '').split(/[,，·;\n]+/).flatMap((p) => { const bits = p.split('/'); return bits.length > 1 && bits.every(has) ? bits : [bits.join(' ')]; });
+  for (const part of parts) {
+    const words = part.replace(/[()[\]]/g, ' ').split(/\s+/).filter(Boolean).map((w) => w.replace(/님$/, '')), spans = new Map();      // '남궁 라온' 처럼 띄어 적은 이름도
+    for (let i = 0; i < words.length; i++) for (let n = 1; n < 5 && i + n <= words.length; n++) spans.set(squash(words.slice(i, i + n).join('')), [i, i + n]);
+    let names = [...new Set(list.map((c) => squash(c.name)).filter((n) => n && spans.has(n)))];
+    names = names.filter((a) => !names.some((b) => b !== a && b.length > a.length && spans.get(b)[0] <= spans.get(a)[0] && spans.get(b)[1] >= spans.get(a)[1]));      // '이 나래' 는 나래가 아니라 이나래
+    names.sort((a, b) => spans.get(a)[0] - spans.get(b)[0]);
+    // 이름과 직위를 뺀 나머지는 소속으로 본다. 하나라도 연락처와 다르면 이름만 같은 다른 사람일 수 있다
+    const where = words.filter((w, k) => !names.some((n) => k >= spans.get(n)[0] && k < spans.get(n)[1]) && !TITLE_RX.test(w) && !/^(?:외|및|등|\d{1,3}[명인]?|0\d[\d-]{7,}|불참|온라인|대면|비대면|배석|(?:참석|참여)?(?:예정|자)?|참석|참여|[&+-])$/.test(w)).map(squash);
+    const fits = (c) => where.every((w) => [c.org, c.dept].some((x) => x && w.length > 1 && squash(x).includes(w)));
+    for (const n of names) {
+      let found = list.filter((c) => squash(c.name) === n);
+      if (where.length) found = found.filter((c) => fits(c) || (found.length === 1 && !c.org?.trim() && !c.dept?.trim() && where.every((w) => w.length > 1)));
+      if (found.length === 1 && !out.includes(found[0])) out.push(found[0]);
+    }
+  }
+  return out;
+}
+// 이메일 칸에서 주소 하나 ('이름 <주소>' 나 여럿을 적은 칸이면 처음 것)
+const mailOf = (c) => /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/.exec(c.email || '')?.[0] || '';
+
+const api = { mailOf, FIELDS, parse, samePerson, fill, twins, named };
 if (typeof window !== 'undefined') window.People = api;
 if (typeof module !== 'undefined') module.exports = api;
 })();

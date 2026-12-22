@@ -43,3 +43,15 @@ test("적은 글에서 알아보기", () => {
   assert.deepEqual(R.read("매일 우편물 확인", T), { task: "우편물 확인", due: "2026-12-22", repeat: "day" });
   for (const text of ["매주 보고 양식 고치기", "매일유업 견적 받기", "매월 40일 정산", "보고서"]) assert.deepEqual(R.read(text, T), { task: text, due: "", repeat: "" });
 });
+
+test("날짜 앞말까지 읽어야 하는 기한은 어림잡지 않는다", () => {
+  const u = (t) => R.until(t, "2026-12-22");
+  assert.deepEqual(u("내년도 12월 30일까지 보고"), { task: "보고", due: "2027-12-30" });
+  assert.deepEqual(u("26. 12. 30.까지 보고"), { task: "보고", due: "2026-12-30" });
+  assert.deepEqual(u("1월 5일부터 1월 9일까지 휴가"), { task: "1월 5일부터 1월 9일까지 휴가", due: "2027-01-09" });
+  for (const t of ["내후년 1월 5일까지 보고", "올 3월 1일까지 정리", "지난 12월 30일까지 자료", "차주 금요일까지 보고", "다음다음 주 금요일까지 보고", "1분기 말일까지 보고"]) assert.deepEqual(u(t), { task: t, due: "" });
+});
+test("띄어 적은 '다음 다음 주'와 버전 번호", () => {
+  for (const t of ["다음 다음 주 금요일까지 보고", "다음 다음 달 10일까지 보고", "버전 27.1.3까지 지원"]) assert.deepEqual(R.until(t, "2026-12-22"), { task: t, due: "" });
+  assert.equal(R.until("다음 주 금요일까지 보고", "2026-12-22").due, "2027-01-01");
+});

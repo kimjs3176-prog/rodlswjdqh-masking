@@ -9,6 +9,13 @@ async function repath(from, to) {                // 고정·최근 목록에 적
     if (list.includes(from)) await setting(key, JSON.stringify(to ? [...new Set(list.map((p) => (p === from ? to : p)))] : list.filter((p) => p !== from))).catch(() => {});
   }
 }
+async function repathAll(pairs) {               // 여러 파일이 한꺼번에 바뀌었을 때. 서로 이름을 바꾼 것도 있어 하나씩 고치면 엉뚱한 파일을 가리킨다
+  const to = new Map(pairs);
+  for (const key of ['file_pins', 'file_opened']) {
+    const list = jsonSetting(key);
+    if (list.some((p) => to.has(p))) await setting(key, JSON.stringify([...new Set(list.map((p) => to.get(p) || p))])).catch(() => {});
+  }
+}
 
 // ---------------------------------------------------------------- 옮기기와 휴지통 (한 개든 여러 개든 배열로)
 let cutFile = null;
@@ -113,6 +120,57 @@ function renameFile(row, f, done) {
   fill(at, input);
   input.focus();
   input.setSelectionRange(0, f.name.length - ext.length);      // 확장자는 빼고 골라 둔다
+}
+
+// 여러 파일의 이름을 한꺼번에
+function renameMany(fs, done) {
+  const how = { base: '', find: '', to: '', before: '', after: '', number: '', start: '1' };
+  const list = h('div', { class: 'rename-list', tabindex: '0', 'aria-label': '바뀔 이름' }), note = h('p', { class: 'sub', 'aria-live': 'polite' });
+  const go = h('button', { class: 'btn primary', type: 'submit' }, '바꾸기');
+  let plan = [];
+  const draw = () => {
+    plan = Renames.plan(fs, how);
+    const will = plan.filter((x) => !x.same && !x.why).length, bad = plan.filter((x) => x.why).length;
+    fill(list, ...plan.slice(0, 200).map((x) => h('div', { class: `rename-row ${x.why ? 'bad' : x.same ? 'same' : ''}` }, h('span', { title: x.file.name }, x.file.name), h('span', { 'aria-hidden': 'true' }, '→'), h('span', { title: x.name }, x.name, x.why ? h('small', null, x.why) : null))));
+    note.textContent = [bad ? `${bad}개는 쓸 수 없는 이름이라 바꿀 수 없습니다. 고쳐 주세요` : will ? `${will}개의 이름이 바뀝니다. 확장자는 그대로입니다` : '위 칸을 채우면 바뀔 이름을 여기서 보여 줍니다', plan.length > 200 ? '앞의 200개만 보입니다' : ''].filter(Boolean).join(' · ');
+    go.disabled = !will || !!bad;
+    go.textContent = will ? `${will}개 바꾸기` : '바꾸기';
+  };
+  const text = (k, label, placeholder = '') => h('label', { class: 'rename-field' }, h('span', null, label), h('input', { class: 'input', type: 'text', placeholder, spellcheck: 'false', autocomplete: 'off', oninput: (e) => { how[k] = e.target.value; draw(); } }));
+  const start = h('input', { class: 'input mb', type: 'number', min: 0, step: 1, value: how.start, 'aria-label': '시작 번호', oninput: (e) => { how.start = e.target.value; draw(); } });
+  const number = h('select', { class: 'input', 'aria-label': '번호 붙이기', onchange: (e) => { how.number = e.target.value; draw(); } }, [['', '붙이지 않음'], ['before', '앞에'], ['after', '뒤에']].map(([v, t]) => h('option', { value: v }, t)));
+  openScrim(h('form', { class: 'dialog wide rename-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '이름 한꺼번에 바꾸기', onsubmit: async (e) => {
+    e.preventDefault();
+    if (go.disabled) return;
+    const todo = Renames.steps(plan);
+    closeScrim();
+    const now = new Map(fs.map((f) => [f.path, f.path]));
+    const rename = async (path, name) => { const r = await api('rename', { path, name }); if (r.taken) throw new Error(`‘${name}’ 은 이미 있는 이름입니다`); return r.path; };
+    const run = async (list, doing) => {           // 바뀐 [[전 경로, 새 경로]] 와 결과
+      const was = new Map(now); let r;
+      let n = 0;
+      const el = h('div', { class: 'toast', role: 'status' }), since = Date.now();
+      try { r = await Renames.walk(list, now, (path, name) => { if (Date.now() - since > 400) { el.textContent = `${doing} ${Math.min(++n, list.length)} / ${list.length}`; if (!el.isConnected) $('#toasts').append(el); } else n++; return rename(path, name); }); } finally { el.remove(); }
+      const pairs = [...now].map(([k, p]) => [was.get(k), p]).filter(([a, b]) => a !== b);
+      if (pairs.length) { await repathAll(pairs); done(pairs); }
+      return { ...r, pairs };
+    };
+    const why = ({ stuck, backed }) => `${baseName(stuck[0][0])}: ${stuck[0][1]}${!backed ? '' : [...now.values()].some((p) => /~바꾸는중/.test(p)) ? '. 이름을 되돌리지 못한 파일도 있습니다. 파일을 닫고 다시 눌러 주세요' : '. 이름이 섞이지 않게 나머지도 그대로 두었습니다'}`;
+    const moved = () => [...now].filter(([k, p]) => k !== p);
+    const restore = async () => {                // 처음 이름으로. 막힌 것이 있으면 파일을 닫은 뒤 다시 할 수 있게
+      const back = Renames.steps(moved().map(([k, p]) => ({ file: { ...asFile(p), first: k }, name: baseName(k) })));
+      const b = await run(back.map((s) => [s.file.first, s.name]), '되돌리는 중');
+      if (moved().length) toast(`되돌리지 못한 것이 있습니다. ${b.stuck.length ? why(b) : ''}`, '다시 되돌리기', restore, 20000); else toast(`파일 ${b.pairs.length}개의 이름을 되돌렸습니다`);
+    };
+    const r = await run(todo.map((s) => [s.file.path, s.name]), '이름을 바꾸는 중');
+    if (r.made.length) toast(`파일 ${r.pairs.length}개의 이름을 바꿨습니다`, '되돌리기', restore, 10000);
+    if (r.stuck.length) toast(`${r.stuck.length > 1 && !r.backed ? `${r.stuck.length}개는 바꾸지 못했습니다. ` : ''}${why(r)}`, r.backed && moved().length ? '원래 이름으로' : null, restore, r.backed && moved().length ? 20000 : 8000);
+  } }, h('h2', null, `파일 ${fs.length}개의 이름 바꾸기`),
+  h('div', { class: 'rename-fields' }, text('find', '찾을 글자', '예: (초안)'), text('to', '바꿀 글자', '비우면 지웁니다'), text('before', '앞에 붙이기'), text('after', '뒤에 붙이기'), text('base', '통째로 새 이름', '예: 붙임 → 붙임_01, 붙임_02'),
+    h('div', { class: 'rename-field' }, h('span', null, '번호'), h('div', { class: 'checks' }, number, start, '부터'))),
+  list, note, h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'), go)));
+  draw();
+  $('.rename-dialog input').focus();
 }
 
 // ---------------------------------------------------------------- 오른쪽 단추 메뉴
