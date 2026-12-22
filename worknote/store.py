@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import tempfile
@@ -88,6 +89,16 @@ def format_phone(text: str) -> str:
     return raw
 
 
+def new_uid(old: bool = False) -> str:
+    """항목마다 붙이는, 어느 기기에서나 같은 번호. 번호가 없던 때(1.6 이하)의 항목은 'old-' 로 시작한다."""
+    return ("old-" if old else "") + secrets.token_hex(12)
+
+
+def _uid(value) -> str:
+    """옮기기 파일에서 읽은 번호. 모양이 다르면 없는 것으로 본다."""
+    return value if isinstance(value, str) and re.fullmatch(r"(?:ink:)?[0-9a-z-]{1,64}", value) else ""
+
+
 def merge_key(table: str, row: dict) -> str:
     """두 기기의 자료에서 같은 항목을 알아보는 열쇠: 만든 때 + 이름(제목·이름·할 일·쪽지 첫 줄)."""
     name = {"notes": "title", "contacts": "name", "meetings": "title", "actions": "task", "stickies": "body"}[table]
@@ -99,7 +110,7 @@ def matches(row: dict, query: str) -> bool:
     words = query.casefold().split()
     if not words:
         return True
-    text = " ".join(str(v) for k, v in row.items() if isinstance(v, str) and k not in ("created", "updated")).casefold()
+    text = " ".join(str(v) for k, v in row.items() if isinstance(v, str) and k not in ("created", "updated", "uid")).casefold()
     initials = digits = None
     for word in words:
         if word in text:
@@ -140,15 +151,19 @@ class Store:
 
         with self.db:
             for table, cols in SCHEMA.items():
-                defs = ", ".join(column(c) for c in (*cols, "created", "updated"))
+                defs = ", ".join(column(c) for c in (*cols, "created", "updated", "uid"))
                 self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY AUTOINCREMENT, {defs})")
                 have = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
-                for c in (*cols, "created", "updated"):
+                for c in (*cols, "created", "updated", "uid"):
                     if c not in have:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column(c)}")
+                for r in self.db.execute(f"SELECT id FROM {table} WHERE uid = ''").fetchall():
+                    self.db.execute(f"UPDATE {table} SET uid = ? WHERE id = ?", [new_uid(old=True), r["id"]])
             self.db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             # 회의록 손글씨 (쪽마다 획 목록, JSON). 크기가 커서 처음 불러올 때 보내지 않고 회의록을 열 때 따로 읽는다.
             self.db.execute("CREATE TABLE IF NOT EXISTS inks (meeting_id INTEGER PRIMARY KEY, data TEXT NOT NULL, updated TEXT NOT NULL DEFAULT '')")
+            # 지운 항목의 번호와 때 (내용은 남기지 않는다). 다른 기기와 합칠 때 그쪽에서도 지우고, 지운 것이 되살아나지 않게 한다.
+            self.db.execute("CREATE TABLE IF NOT EXISTS gone (uid TEXT PRIMARY KEY, tbl TEXT NOT NULL, deleted TEXT NOT NULL)")
 
     def close(self) -> None:
         self.db.close()
@@ -164,11 +179,11 @@ class Store:
     def add(self, table: str, **values) -> int:
         self._check(table, values)
         stamp = now()
-        cols = [*values, "created", "updated"]
+        cols = [*values, "created", "updated", "uid"]
         with self.db:
             cur = self.db.execute(
                 f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                [*values.values(), stamp, stamp],
+                [*values.values(), stamp, stamp, new_uid()],
             )
         return cur.lastrowid
 
@@ -181,10 +196,21 @@ class Store:
     def delete(self, table: str, row_id: int) -> None:
         self._check(table, {})
         with self.db:
-            if table == "meetings":
-                self.db.execute("DELETE FROM actions WHERE meeting_id = ?", [row_id])
-                self.db.execute("DELETE FROM inks WHERE meeting_id = ?", [row_id])
-            self.db.execute(f"DELETE FROM {table} WHERE id = ?", [row_id])
+            row = self.get(table, row_id)
+            if row is not None:
+                self._bury(row["uid"], table, now())
+            self._drop(table, row_id)
+
+    def _bury(self, uid: str, table: str, when: str) -> None:
+        """지운 것으로 적어 둔다. 이미 적혀 있으면 더 늦은 때를 남긴다."""
+        self.db.execute("INSERT INTO gone (uid, tbl, deleted) VALUES (?, ?, ?) "
+                        "ON CONFLICT(uid) DO UPDATE SET deleted = max(deleted, excluded.deleted)", [uid, table, when])
+
+    def _drop(self, table: str, row_id: int) -> None:
+        if table == "meetings":                 # 딸린 할 일과 손글씨는 회의록을 지운 것에 포함된다 (따로 적지 않는다)
+            self.db.execute("DELETE FROM actions WHERE meeting_id = ?", [row_id])
+            self.db.execute("DELETE FROM inks WHERE meeting_id = ?", [row_id])
+        self.db.execute(f"DELETE FROM {table} WHERE id = ?", [row_id])
 
     def get(self, table: str, row_id: int) -> dict | None:
         self._check(table, {})
@@ -199,16 +225,17 @@ class Store:
     def purge_empty(self) -> None:
         """'새로 만들기'만 누르고 아무것도 적지 않은 빈 항목을 지운다."""
         with self.db:
-            self.db.execute("DELETE FROM notes WHERE trim(title) = '' AND trim(body) = ''")
-            self.db.execute(
-                "DELETE FROM contacts WHERE trim(name || org || dept || position || mobile || phone || email || memo) = ''"
-            )
-            self.db.execute(
-                "DELETE FROM meetings WHERE trim(title || place || attendees || agenda || content || decisions) = '' "
-                "AND id NOT IN (SELECT meeting_id FROM actions) AND id NOT IN (SELECT meeting_id FROM inks)"
-            )
-            self.db.execute("DELETE FROM stickies WHERE trim(body) = ''")
-            self.db.execute("DELETE FROM actions WHERE meeting_id = 0 AND trim(task) = ''")
+            for table, blank in (
+                ("notes", "trim(title) = '' AND trim(body) = ''"),
+                ("contacts", "trim(name || org || dept || position || mobile || phone || email || memo) = ''"),
+                ("meetings", "trim(title || place || attendees || agenda || content || decisions) = '' "
+                             "AND id NOT IN (SELECT meeting_id FROM actions) AND id NOT IN (SELECT meeting_id FROM inks)"),
+                ("stickies", "trim(body) = ''"),
+                ("actions", "meeting_id = 0 AND trim(task) = ''"),
+            ):
+                for r in self.db.execute(f"SELECT id, uid, updated FROM {table} WHERE {blank}").fetchall():
+                    self._bury(r["uid"], table, r["updated"])       # 내용을 비운 때 지운 것으로 본다
+                    self._drop(table, r["id"])
 
     # ------------------------------------------------------------ 설정
 
@@ -241,8 +268,11 @@ class Store:
             if data:
                 self.db.execute("INSERT OR REPLACE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)", [meeting_id, data, now()])
                 self.db.execute("UPDATE meetings SET updated = ? WHERE id = ?", [now(), meeting_id])
-            else:
+                self.db.execute("DELETE FROM gone WHERE uid = (SELECT 'ink:' || uid FROM meetings WHERE id = ?)", [meeting_id])
+            elif self.ink(meeting_id):
                 self.db.execute("DELETE FROM inks WHERE meeting_id = ?", [meeting_id])
+                if m := self.get("meetings", meeting_id):
+                    self._bury(f"ink:{m['uid']}", "inks", now())
 
     def ink_pages(self) -> dict[int, int]:
         """손글씨가 있는 회의록과 그 쪽 수."""
@@ -421,9 +451,9 @@ class Store:
                     skipped += 1
                     continue
                 seen.add(ident)
-                cols = [*values, "created", "updated"]
+                cols = [*values, "created", "updated", "uid"]
                 self.db.execute(f"INSERT INTO contacts ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                                [*values.values(), stamp, stamp])
+                                [*values.values(), stamp, stamp, new_uid()])
                 added += 1
         return added, skipped
 
@@ -431,18 +461,23 @@ class Store:
 
     def export_data(self) -> dict:
         """휴대폰판·다른 PC 로 옮길 자료 전체. 설정과 API 키는 넣지 않는다."""
-        inks = {str(r["meeting_id"]): r["data"] for r in self.db.execute("SELECT meeting_id, data FROM inks")}
-        return {"app": "worknote", "v": 1, "exported": now(), "tables": {t: self.all(t) for t in SCHEMA}, "inks": inks}
+        rows = self.db.execute("SELECT meeting_id, data, updated FROM inks").fetchall()
+        return {"app": "worknote", "v": 1, "exported": now(), "tables": {t: self.all(t) for t in SCHEMA},
+                "inks": {str(r["meeting_id"]): r["data"] for r in rows},
+                "ink_stamps": {str(r["meeting_id"]): r["updated"] for r in rows},
+                "gone": [{"uid": r["uid"], "table": r["tbl"], "deleted": r["deleted"]} for r in self.db.execute("SELECT * FROM gone")]}
 
     def merge_data(self, data: dict) -> dict[str, int]:
-        """옮겨 온 자료를 지금 자료에 합친다. 같은 항목(만든 때가 같은 것)은 더 늦게 고친 쪽을 남기고,
-        없는 항목은 더한다. 지운 것은 옮겨지지 않는다. 더한 수와 바꾼 수를 돌려준다."""
+        """옮겨 온 자료를 지금 자료에 합친다. 같은 항목(번호 uid 가 같은 것)은 더 늦게 고친 쪽을 남기고, 없는 항목은 더하고,
+        저쪽에서 지운 항목은 지운다. 지운 뒤에 다른 기기에서 고친 항목은 남긴다. 더한·바꾼·지운 수를 돌려준다."""
+        if isinstance(data, dict) and data.get("app") == "worknote" and data.get("enc"):
+            raise ValueError("암호가 걸린 옮기기 파일입니다. 암호를 넣어 주세요.")
         if not isinstance(data, dict) or data.get("app") != "worknote" or not isinstance(data.get("tables"), dict):
             raise ValueError("업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.")
         self.keep_copy("합치기 전")
-        added = updated = 0
+        added = updated = deleted = 0
         ids: dict[str, dict[int, int]] = {t: {} for t in SCHEMA}
-        newer: dict[int, bool] = {}                     # 회의록마다 받은 쪽이 더 새것인지 (손글씨를 바꿀지)
+        stamp_of: dict[int, str] = {}                   # 받은 회의록마다 고친 때 (손글씨의 때가 따로 없는 옛 파일에 쓴다)
 
         def rows(table):
             got = data["tables"].get(table) or []
@@ -455,12 +490,53 @@ class Store:
                 out[c] = (int(v) if str(v).lstrip("-").isdigit() else 0) if c in INT_COLUMNS else ("" if v is None else str(v))
             return out
 
+        def legacy(uid):                                # 번호가 없던 때의 항목: 두 기기에 서로 다른 번호로 있을 수 있다
+            return not uid or uid.startswith("old-")
+
+        # 회의록은 딸린 할 일을 고친 것도 고친 것으로 친다
+        latest: dict[str, str] = {}
+        for a in rows("actions"):
+            key = str(a.get("meeting_id"))
+            latest[key] = max(latest.get(key, ""), str(a.get("updated") or ""))
+
         with self.db:
+            # 1) 저쪽에서 지운 것
+            for g in data["gone"] if isinstance(data.get("gone"), list) else []:
+                uid, table, when = (_uid(g.get("uid")), g.get("table"), str(g.get("deleted") or "")) if isinstance(g, dict) else ("", "", "")
+                if not uid or not when:
+                    continue
+                if table == "inks":
+                    here = self.db.execute("SELECT i.meeting_id, i.updated FROM inks i JOIN meetings m ON m.id = i.meeting_id WHERE m.uid = ?",
+                                           [uid.removeprefix("ink:")]).fetchone()
+                    if here is not None:
+                        if here["updated"] > when:
+                            continue
+                        self.db.execute("DELETE FROM inks WHERE meeting_id = ?", [here["meeting_id"]])
+                        updated += 1
+                elif table in SCHEMA:
+                    here = self.db.execute(f"SELECT id, updated FROM {table} WHERE uid = ?", [uid]).fetchone()
+                    if here is not None:
+                        last = here["updated"]
+                        if table == "meetings":
+                            last = max([last, *(a["updated"] for a in self.actions(here["id"]))])
+                        if last > when:
+                            continue                    # 지운 뒤에 이쪽에서 고쳤다: 남긴다
+                        self._drop(table, here["id"])
+                        deleted += 1
+                else:
+                    continue
+                self._bury(uid, table, when)
+            gone = {r["uid"]: r["deleted"] for r in self.db.execute("SELECT uid, deleted FROM gone")}
+
+            # 2) 저쪽에 있는 것
             for table in ("notes", "contacts", "meetings", "stickies", "actions"):
                 mine: dict[str, list[dict]] = {}
+                by_uid: dict[str, dict] = {}
                 for r in self.all(table):
                     mine.setdefault(r["created"], []).append(r)
+                    by_uid[r["uid"]] = r
                 incoming = rows(table)
+                theirs = {_uid(r.get("uid")) for r in incoming}
                 stamps: dict[str, int] = {}
                 for r in incoming:
                     stamps[str(r.get("created") or "")] = stamps.get(str(r.get("created") or ""), 0) + 1
@@ -470,48 +546,66 @@ class Store:
                     if table == "actions" and values["meeting_id"]:
                         values["meeting_id"] = ids["meetings"].get(values["meeting_id"], -1)
                         if values["meeting_id"] < 0:
-                            continue                    # 회의록을 못 찾은 할 일
+                            continue                    # 회의록을 못 찾은(또는 지운) 할 일
                     stamp_c, stamp_u = str(r.get("created") or now()), str(r.get("updated") or now())
-                    # 같은 항목 찾기: 만든 때가 같고 이름도 같으면 같은 것. 이름이 다르면(고친 경우) 그때 만든 것이
-                    # 양쪽에 하나씩뿐일 때만 같은 것으로 본다. 헷갈리면 덮어쓰지 않고 새로 더한다.
-                    same = [o for o in mine.get(stamp_c, []) if o["id"] not in used]
-                    named = [o for o in same if merge_key(table, o) == merge_key(table, {**values, "created": stamp_c})]
-                    alone = len(same) == 1 and len(mine.get(stamp_c, [])) == 1 and stamps.get(stamp_c, 0) == 1
-                    old = named[0] if named else (same[0] if alone else None)
+                    uid = _uid(r.get("uid"))
                     their = int(r["id"]) if str(r.get("id", "")).isdigit() else None
+                    old = by_uid.get(uid) if uid else None
+                    if old is not None and old["id"] in used:
+                        old, uid = None, ""             # 한 파일에 같은 번호가 둘: 뒤의 것은 다른 항목으로 본다
+                    if old is None and uid in gone:
+                        last = max(stamp_u, latest.get(str(r.get("id")), "")) if table == "meetings" else stamp_u
+                        if last <= gone[uid]:
+                            continue                    # 이쪽에서 지운 항목
+                        self.db.execute("DELETE FROM gone WHERE uid = ?", [uid])      # 지운 뒤에 저쪽에서 고쳤다: 되살린다
+                    elif old is None:
+                        # 번호로 못 찾으면 옛 항목끼리만: 만든 때가 같고 이름도 같으면 같은 것. 이름이 다르면(고친 경우) 그때 만든 것이
+                        # 양쪽에 하나씩뿐일 때만 같은 것으로 본다. 헷갈리면 덮어쓰지 않고 새로 더한다.
+                        same = [o for o in mine.get(stamp_c, []) if o["id"] not in used and o["uid"] not in theirs
+                                and (legacy(uid) or legacy(o["uid"]))]
+                        named = [o for o in same if merge_key(table, o) == merge_key(table, {**values, "created": stamp_c})]
+                        alone = len(same) == 1 and len(mine.get(stamp_c, [])) == 1 and stamps.get(stamp_c, 0) == 1
+                        old = named[0] if named else (same[0] if alone else None)
+                        if old is not None and uid and uid < old["uid"]:      # 양쪽이 같은 번호를 쓰게 맞춘다 (숫자·a~f 로 시작하는 새 번호가 먼저)
+                            self.db.execute(f"UPDATE {table} SET uid = ? WHERE id = ?", [uid, old["id"]])
                     if old is not None:
                         used.add(old["id"])
-                        is_newer = stamp_u > old["updated"]
-                        if is_newer and any(values[c] != old[c] for c in values):
+                        if stamp_u > old["updated"]:
                             sets = ", ".join(f"{c} = ?" for c in [*values, "updated"])
                             self.db.execute(f"UPDATE {table} SET {sets} WHERE id = ?", [*values.values(), stamp_u, old["id"]])
-                            updated += 1
-                        if their is not None:
-                            ids[table][their] = old["id"]
-                            if table == "meetings":
-                                newer[old["id"]] = is_newer
-                        continue
-                    cols = [*values, "created", "updated"]
-                    cur = self.db.execute(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                                          [*values.values(), stamp_c, stamp_u])
-                    mine.setdefault(stamp_c, []).append({**values, "id": cur.lastrowid, "created": stamp_c, "updated": stamp_u})
-                    used.add(cur.lastrowid)
+                            updated += any(values[c] != old[c] for c in values)
+                        here_id = old["id"]
+                    else:
+                        cols = [*values, "created", "updated", "uid"]
+                        row = {**values, "created": stamp_c, "updated": stamp_u, "uid": uid or new_uid(old=True)}
+                        here_id = self.db.execute(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                                                  [row[c] for c in cols]).lastrowid
+                        mine.setdefault(stamp_c, []).append({**row, "id": here_id})
+                        by_uid[row["uid"]] = {**row, "id": here_id}
+                        used.add(here_id)
+                        added += 1
                     if their is not None:
-                        ids[table][their] = cur.lastrowid
+                        ids[table][their] = here_id
                         if table == "meetings":
-                            newer[cur.lastrowid] = True
-                    added += 1
+                            stamp_of[their] = stamp_u
+
+            # 3) 손글씨: 더 늦게 쓴 쪽을 남긴다
             inks = data.get("inks") if isinstance(data.get("inks"), dict) else {}
+            ink_stamps = data.get("ink_stamps") if isinstance(data.get("ink_stamps"), dict) else {}
             for their_id, ink in inks.items():
                 mid = ids["meetings"].get(int(their_id)) if str(their_id).isdigit() else None
                 if not mid or not isinstance(ink, str) or not ink:
                     continue
-                here = self.db.execute("SELECT data FROM inks WHERE meeting_id = ?", [mid]).fetchone()
-                if here is None or (newer.get(mid) and here["data"] != ink):
-                    self.db.execute("INSERT OR REPLACE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)", [mid, ink, now()])
-                    if here is not None:
-                        updated += 1
-        return {"added": added, "updated": updated}
+                when = str(ink_stamps.get(their_id) or stamp_of.get(int(their_id), ""))
+                here = self.db.execute("SELECT data, updated FROM inks WHERE meeting_id = ?", [mid]).fetchone()
+                key = "ink:" + self.get("meetings", mid)["uid"]
+                if here is None and key in gone and when <= gone[key]:
+                    continue                            # 이쪽에서 지운 손글씨
+                if here is None or when > here["updated"]:
+                    self.db.execute("INSERT OR REPLACE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)", [mid, ink, when])
+                    self.db.execute("DELETE FROM gone WHERE uid = ?", [key])
+                    updated += here is not None and here["data"] != ink
+        return {"added": added, "updated": updated, "deleted": deleted}
 
     # ------------------------------------------------------------ 백업
 
@@ -591,8 +685,16 @@ class Store:
                 if not {"notes", "contacts", "meetings"} <= tables:
                     raise ValueError("업무수첩 백업 파일(.db)이 아닙니다.")
                 self.keep_copy("복원 전")
+                gone = [(r["uid"], r["tbl"]) for r in self.db.execute("SELECT uid, tbl FROM gone")]
                 source.backup(self.db)
             finally:
                 source.close()
         self._ensure_schema()
+        with self.db:                               # 지웠다가 백업으로 되살린 것은 지금 고친 것으로 친다. 아니면 다른 기기와 합칠 때 다시 지워진다
+            for uid, table in gone:
+                if table in SCHEMA:
+                    self.db.execute(f"UPDATE {table} SET updated = ? WHERE uid = ?", [now(), uid])
+                else:
+                    self.db.execute("UPDATE inks SET updated = ? WHERE meeting_id = (SELECT id FROM meetings WHERE uid = ?)",
+                                    [now(), uid.removeprefix("ink:")])
         return {t: self.db.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in SCHEMA}

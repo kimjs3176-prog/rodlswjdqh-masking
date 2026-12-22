@@ -451,3 +451,46 @@ body.inking { overflow: hidden; }
 }
 .device-note { margin: 36px 0 0; color: var(--faint); font-size: 13px; }
 .linkish { border: 0; background: none; padding: 4px 0; color: var(--pen); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+
+/* 옮기기 파일 암호, 휴대폰판 보관 알림 */
+.move-form { display: grid; gap: 12px; }
+.move-box { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 14px; gap: 10px; }
+.move-line { display: flex; gap: 8px; }
+.move-line .input { flex: 1; min-width: 0; }
+.move-line .btn { flex: none; }
+.move-box > .btn { justify-self: start; }
+.move-pass { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--sunk); border-radius: 12px; padding: 10px 14px; }
+.move-pass > div { min-width: 0; }
+.move-pass span { display: block; font-size: 12.5px; }
+.move-pass code { font: 600 17px/1.5 inherit; font-family: inherit; overflow-wrap: anywhere; user-select: all; }
+.move-pass .btn { flex: none; }
+.keep-notice { background: var(--sunk); border-radius: 14px; padding: 14px 16px; margin: 0 0 20px; }
+.keep-notice p { margin: 4px 0 12px; font-size: 13.5px; color: var(--sub); }
+.keep-foot { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* 기업조회 */
+.field-action { align-content: end; }
+.field-action .btn { justify-self: start; }
+.biz-ask { display: flex; gap: 10px; align-items: center; }
+.biz-ask { padding: 12px 14px; }
+.biz-ask textarea { flex: 1; min-width: 0; min-height: 0; max-height: 160px; field-sizing: content; }
+.dialog:focus { outline: none; }
+.biz-ask .btn { flex: none; }
+.biz { background: var(--surface); border: 1px solid var(--line); border-radius: 13px; padding: 16px 18px; margin: 14px 0 0; display: grid; gap: 10px; }
+.biz-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.biz-head h2 { margin: 0; }
+.biz dl { display: grid; grid-template-columns: max-content 1fr; gap: 5px 18px; margin: 0; }
+.biz dt { color: var(--sub); }
+.biz dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.biz dd .linkish { margin-left: 10px; padding: 0; font-size: 13px; }
+.biz-state { font-size: 13px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--sunk); color: var(--sub); white-space: nowrap; }
+.biz-state.good { color: var(--done); background: color-mix(in srgb, var(--done) 12%, var(--surface)); }
+.biz-state.bad { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
+.biz-foot { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.biz-note { margin: 14px 0 0; color: var(--danger); }
+.biz-table { margin-top: 14px; overflow-x: auto; }
+.biz-table table { border-collapse: collapse; width: 100%; background: var(--surface); }
+.biz-table th, .biz-table td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.biz-table th { color: var(--sub); font-weight: 600; font-size: 13px; }
+.company-steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.capture + div .keep-notice { margin-top: 14px; }

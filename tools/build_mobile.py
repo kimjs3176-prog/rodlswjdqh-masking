@@ -21,8 +21,9 @@ WEB = ROOT / "worknote" / "web"
 sys.path.insert(0, str(ROOT))
 from worknote import __version__  # noqa: E402
 
-FILES = ["app.css", "app.js", "ink.js", "local.js", "fonts/PretendardVariable.woff2", "fonts/OFL.txt"]
-INK, MARK, PEN, BG = "#17202E", "#FFE14A", "#2545E8", "#F2F3EE"
+ICONS = ["icon-32.png", "icon-192.png", "icon-512.png", "apple-touch-icon.png"]      # tools/make_icons.py 가 그린 것
+FILES = ["app.css", "app.js", "vault.js", "ink.js", "local.js", *ICONS, "fonts/PretendardVariable.woff2", "fonts/OFL.txt"]
+BG = "#F2F3EE"
 
 CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; "
        "script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
@@ -38,7 +39,6 @@ def page() -> str:
         '<meta name="apple-mobile-web-app-capable" content="yes">',
         '<meta name="apple-mobile-web-app-title" content="업무수첩">',
         '<link rel="manifest" href="manifest.webmanifest">',
-        '<link rel="icon" href="icon-192.png">',
         '<link rel="apple-touch-icon" href="apple-touch-icon.png">',
     ]))
     html = html.replace('content="width=device-width, initial-scale=1"',
@@ -54,33 +54,6 @@ def page() -> str:
         if need not in html:
             raise SystemExit(f"index.html 모양이 바뀌어 휴대폰판을 만들 수 없습니다: {need}")
     return html
-
-
-def icon(size: int, maskable: bool = False):
-    """공책 한 권과 노란 형광펜 줄. 마스크형(안드로이드)은 가운데 80% 안에 그림을 넣는다."""
-    from PIL import Image, ImageDraw
-
-    s = size * 4                                     # 크게 그려 줄여서 가장자리를 매끄럽게
-    im = Image.new("RGBA", (s, s), BG if maskable else (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    if not maskable:
-        d.rounded_rectangle([0, 0, s - 1, s - 1], radius=s * 0.22, fill=BG)
-    k = 0.62 if maskable else 0.74                   # 공책이 차지하는 폭
-    w, hgt = s * k * 0.78, s * k
-    x0, y0 = (s - w) / 2 + s * 0.02, (s - hgt) / 2
-    d.rounded_rectangle([x0, y0, x0 + w, y0 + hgt], radius=s * 0.05, fill=INK)
-    # 책등의 고리
-    for i in range(4):
-        cy = y0 + hgt * (0.2 + i * 0.2)
-        d.rounded_rectangle([x0 - s * 0.035, cy - s * 0.012, x0 + s * 0.04, cy + s * 0.012], radius=s * 0.012, fill=PEN)
-    # 종이 위 글줄과 형광펜
-    lx0, lx1 = x0 + w * 0.22, x0 + w * 0.84
-    d.rounded_rectangle([lx0 - s * 0.01, y0 + hgt * 0.30, lx1 + s * 0.01, y0 + hgt * 0.42], radius=s * 0.02, fill=MARK)
-    for j, frac in enumerate((0.36, 0.56, 0.72)):
-        y = y0 + hgt * frac
-        end = lx1 if j < 2 else lx0 + (lx1 - lx0) * 0.6
-        d.rounded_rectangle([lx0, y - s * 0.012, end, y + s * 0.012], radius=s * 0.012, fill="#FFFFFF" if j else INK)
-    return im.resize((size, size), Image.LANCZOS)
 
 
 def manifest() -> str:
@@ -143,6 +116,7 @@ def build(out: Path) -> Path:
     (out / "fonts").mkdir(parents=True)
     for name in FILES:
         shutil.copyfile(WEB / name, out / name)
+    shutil.copyfile(WEB / "icon-maskable-512.png", out / "icon-maskable-512.png")
     local = (out / "local.js").read_text(encoding="utf-8")
     if "'__VERSION__'" not in local:
         raise SystemExit("local.js 에 판 번호 자리(__VERSION__)가 없습니다")
@@ -150,13 +124,8 @@ def build(out: Path) -> Path:
     (out / "index.html").write_text(page(), encoding="utf-8")
     (out / "sw-register.js").write_text(SW_REGISTER, encoding="utf-8")
     (out / "manifest.webmanifest").write_text(manifest(), encoding="utf-8")
-    icon(192).save(out / "icon-192.png", optimize=True)
-    icon(512).save(out / "icon-512.png", optimize=True)
-    icon(512, maskable=True).save(out / "icon-maskable-512.png", optimize=True)
-    icon(180, maskable=True).convert("RGB").save(out / "apple-touch-icon.png", optimize=True)
     (out / ".nojekyll").write_text("", encoding="utf-8")
-    cached = ["./", "index.html", "sw-register.js", "manifest.webmanifest", "icon-192.png", "icon-512.png",
-              "apple-touch-icon.png", *FILES]
+    cached = ["./", "index.html", "sw-register.js", "manifest.webmanifest", *FILES]
     digest = hashlib.sha256()
     for name in sorted(set(cached) - {"./"}):
         digest.update(name.encode() + (out / name).read_bytes())

@@ -23,12 +23,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, doctools, filesearch, organize, preview, updates
+from . import __version__, company, doctools, filesearch, organize, preview, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-        ".woff2": "font/woff2", ".svg": "image/svg+xml", ".txt": "text/plain; charset=utf-8"}
+        ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png", ".txt": "text/plain; charset=utf-8"}
 MAX_BODY = 20 * 1024 * 1024
 MAX_MOVE = 200 * 1024 * 1024                  # 옮기기 파일은 손글씨까지 전부 들어 있어 더 크게 받는다
 RAW_BODY = {"import_contacts", "restore", "merge"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
@@ -191,6 +191,33 @@ class Api:
             raise ApiError("API 키 모양이 아닙니다. 복사한 키를 그대로 붙여 넣어 주세요.")
         organize.save_key(key)
         return self.do_ai_status(None)
+
+    # ------------------------------------------------------------ 기업조회 (공공데이터포털)
+
+    def do_company_status(self, _):
+        return {"has_key": bool(company.saved_key())}
+
+    def do_company_key(self, body):
+        key = str(body.get("key") or "").strip()
+        if key and (not 20 <= len(key) <= 400 or not key.isascii() or not key.isprintable() or " " in key):
+            raise ApiError("인증키 모양이 아닙니다. 공공데이터포털의 '일반 인증키'를 그대로 붙여 넣어 주세요.")
+        company.save_key(key)
+        return self.do_company_status(None)
+
+    def do_company_page(self, body):
+        """활용신청 화면을 브라우저로 연다 (정해 둔 두 주소만)."""
+        url = company.KEY_PAGES.get(str(body.get("which")))
+        if url is None:
+            raise ApiError("없는 화면입니다.")
+        self.web_opener(url)
+        return {}
+
+    def do_company_lookup(self, body):
+        """사용자가 '조회'를 눌렀을 때만 부른다. 적은 상호·번호만 보낸다."""
+        try:
+            return company.lookup(str(body.get("text") or "")[:4000], company.saved_key())
+        except company.CompanyError as e:
+            raise ApiError(str(e)) from None
 
     def do_ai_organize(self, body):
         """손글씨 그림과 적은 글을 Claude 로 정리한다. 화면이 'AI 정리'를 켜고 보낼 것을 보여 준 뒤에만 부른다."""

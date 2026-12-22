@@ -1506,16 +1506,16 @@ def test_export_and_merge_round_trip(tmp_path):
         a.set_ink(mid, json.dumps({"v": 1, "pages": [[{"c": "#000", "w": 2, "p": [1, 2, .5]}]]}))
         data = json.loads(json.dumps(a.export_data()))              # 파일로 갔다 오는 것과 같게
         assert data["app"] == "worknote" and len(data["tables"]["meetings"]) == 1 and str(mid) in data["inks"]
-        assert b.merge_data(data) == {"added": 3, "updated": 0}
+        assert b.merge_data(data) == {"added": 3, "updated": 0, "deleted": 0}
         bm = b.all("meetings")[0]
         assert b.all("actions")[0]["meeting_id"] == bm["id"] and b.ink_pages() == {bm["id"]: 1}
-        assert b.merge_data(data) == {"added": 0, "updated": 0}      # 같은 파일을 또 합쳐도 그대로
+        assert b.merge_data(data) == {"added": 0, "updated": 0, "deleted": 0}      # 같은 파일을 또 합쳐도 그대로
         # 받은 쪽에서 고친 것이 더 새것이면 남는다, 보낸 쪽이 더 새것이면 바뀐다
         b.db.execute("UPDATE meetings SET place = '2층', updated = '2999-01-01 00:00:00' WHERE id = ?", [bm["id"]])
         b.db.commit()
         assert b.merge_data(data)["updated"] == 0 and b.get("meetings", bm["id"])["place"] == "2층"
         back = json.loads(json.dumps(b.export_data()))
-        assert a.merge_data(back) == {"added": 0, "updated": 1} and a.get("meetings", mid)["place"] == "2층"
+        assert a.merge_data(back) == {"added": 0, "updated": 1, "deleted": 0} and a.get("meetings", mid)["place"] == "2층"
     finally:
         a.close(), b.close()
 
@@ -1531,7 +1531,7 @@ def test_merge_keeps_items_made_in_the_same_second_apart(store):
     one = [{"id": 9, "name": "홍길동", "created": "2026-12-02 09:00:00", "updated": "2026-12-02 09:00:00"}]
     store.merge_data(_move({"contacts": one}))
     renamed = [{**one[0], "name": "홍길동 과장", "updated": "2026-12-03 09:00:00"}]
-    assert store.merge_data(_move({"contacts": renamed})) == {"added": 0, "updated": 1}
+    assert store.merge_data(_move({"contacts": renamed})) == {"added": 0, "updated": 1, "deleted": 0}
     assert [c["name"] for c in store.all("contacts")] == ["홍길동 과장"]
 
 
@@ -1542,7 +1542,7 @@ def test_merge_rejects_other_files_and_skips_orphans(store):
     got = store.merge_data(_move({"actions": [{"id": 1, "meeting_id": 77, "task": "주인 없는 할 일"}],
                                   "notes": [{"id": 1, "title": "x", "pinned": "많이"}]},   # 숫자 칸에 글자 → 0
                                  inks={"55": "{}"}))
-    assert got == {"added": 1, "updated": 0} and store.all("actions") == [] and store.all("notes")[0]["pinned"] == 0
+    assert got == {"added": 1, "updated": 0, "deleted": 0} and store.all("actions") == [] and store.all("notes")[0]["pinned"] == 0
 
 
 def test_merge_over_http_backs_up_first(web, store, tmp_path, monkeypatch):
@@ -1552,7 +1552,7 @@ def test_merge_over_http_backs_up_first(web, store, tmp_path, monkeypatch):
     assert web("merge", raw=json.dumps({"app": "x"}).encode())[0] == 400
     move = _move({"notes": [{"id": 1, "title": "휴대폰에서", "created": "2026-12-01 08:00:00", "updated": "2026-12-01 08:00:00"}]})
     status, r = web("merge", raw=b"\xef\xbb\xbf" + json.dumps(move, ensure_ascii=False).encode())
-    assert status == 200 and r["result"] == {"added": 1, "updated": 0}
+    assert status == 200 and r["result"] == {"added": 1, "updated": 0, "deleted": 0}
     folder = store.backup_dir()
     assert folder is not None and len(list(folder.glob("합치기 전_*.db"))) == 1
     status, body, headers = get(f"{web.base}/download/move.json?t={web.api.token}")
@@ -1596,3 +1596,222 @@ def test_merge_accepts_files_larger_than_other_uploads(web):
     raw = json.dumps(big, ensure_ascii=False).encode()
     assert len(raw) > 20 * 1024 * 1024
     assert web("merge", raw=raw)[1]["result"]["added"] == 1
+
+
+# ---------------------------------------------------------------- 지운 항목 반영 (번호 uid, gone)
+
+def _tick(monkeypatch):
+    """부를 때마다 1초씩 가는 시계 (같은 초에 겹치지 않게)."""
+    import worknote.store as mod
+    count = [0]
+
+    def fake():
+        count[0] += 1
+        return f"2026-12-22 {9 + count[0] // 3600:02d}:{count[0] // 60 % 60:02d}:{count[0] % 60:02d}"
+    monkeypatch.setattr(mod, "now", fake)
+
+
+def _send(a, b):
+    return b.merge_data(json.loads(json.dumps(a.export_data())))
+
+
+def test_merge_carries_deletions_both_ways(tmp_path, monkeypatch):
+    _tick(monkeypatch)
+    a, b = Store(tmp_path / "a.db"), Store(tmp_path / "b.db")
+    try:
+        keep, drop = a.add("notes", title="남길 메모"), a.add("notes", title="지울 메모")
+        mid = a.add("meetings", title="지울 회의")
+        a.add("actions", meeting_id=mid, task="딸린 할 일")
+        a.set_ink(mid, '{"v":1,"pages":[[{"p":[1,1,1]}]]}')
+        assert _send(a, b)["added"] == 4
+        a.delete("notes", drop), a.delete("meetings", mid)
+        old_file = json.loads(json.dumps(b.export_data()))
+        assert _send(a, b) == {"added": 0, "updated": 0, "deleted": 2}
+        assert [n["title"] for n in b.all("notes")] == ["남길 메모"] and not b.all("meetings") and not b.all("actions") and not b.ink_pages()
+        assert b.merge_data(old_file) == {"added": 0, "updated": 0, "deleted": 0}         # 지우기 전에 만든 파일을 합쳐도 되살아나지 않는다
+        assert "지울" not in json.dumps(b.export_data(), ensure_ascii=False)               # 지운 기록에 내용은 남지 않는다
+        # 지운 뒤 다른 쪽에서 고친 것은 남긴다 (회의록은 딸린 할 일만 고쳐도)
+        m2 = a.add("meetings", title="고친 회의")
+        a.add("actions", meeting_id=m2, task="표 만들기")
+        _send(a, b)
+        a.delete("meetings", m2), a.delete("notes", keep)
+        b.update("actions", b.all("actions")[0]["id"], done=1)
+        assert _send(a, b) == {"added": 0, "updated": 0, "deleted": 1}
+        assert _send(b, a) == {"added": 2, "updated": 0, "deleted": 0}
+        assert [m["title"] for m in a.all("meetings")] == ["고친 회의"] and a.all("actions")[0]["done"] == 1
+        assert _send(a, b) == _send(b, a) == {"added": 0, "updated": 0, "deleted": 0}
+    finally:
+        a.close(), b.close()
+
+
+def test_merge_handwriting_cleared_and_blank_items(tmp_path, monkeypatch):
+    _tick(monkeypatch)
+    a, b = Store(tmp_path / "a.db"), Store(tmp_path / "b.db")
+    ink = '{"v":1,"pages":[[{"p":[1,1,1]}]]}'
+    try:
+        mid, nid = a.add("meetings", title="회의"), a.add("notes", title="비울 메모")
+        a.set_ink(mid, ink)
+        _send(a, b)
+        a.set_ink(mid, "")
+        a.update("notes", nid, title="")
+        a.purge_empty()
+        assert _send(b, a)["added"] == 0 and a.ink_pages() == {} and a.all("notes") == []
+        _send(a, b)
+        assert b.ink_pages() == {} and b.all("notes") == []
+        bm = b.all("meetings")[0]["id"]
+        b.set_ink(bm, ink)
+        a.update("meetings", mid, place="3층")                      # 한쪽은 손글씨, 한쪽은 글을 고쳤다: 둘 다 남는다
+        _send(b, a), _send(a, b)
+        for s in (a, b):
+            assert len(s.ink_pages()) == 1 and s.all("meetings")[0]["place"] == "3층"
+    finally:
+        a.close(), b.close()
+
+
+def test_restore_brings_deleted_items_back_for_other_devices_too(tmp_path, monkeypatch):
+    _tick(monkeypatch)
+    a, b = Store(tmp_path / "a.db"), Store(tmp_path / "b.db")
+    try:
+        nid = a.add("notes", title="실수로 지움")
+        _send(a, b)
+        a.backup(tmp_path / "copy.db")
+        a.delete("notes", nid)
+        _send(a, b)
+        assert b.all("notes") == []
+        a.restore((tmp_path / "copy.db").read_bytes())
+        assert _send(b, a)["deleted"] == 0 and len(a.all("notes")) == 1
+        assert _send(a, b)["added"] == 1
+    finally:
+        a.close(), b.close()
+
+
+def test_old_data_gets_numbers_and_still_matches(tmp_path):
+    import sqlite3
+    paths = [tmp_path / "a.db", tmp_path / "b.db"]
+    for p in paths:                                                 # 1.6 에서 이미 주고받아 양쪽에 있는, 번호가 없는 항목
+        s = Store(p)
+        s.add("notes", title="예전 메모")
+        s.close()
+        db = sqlite3.connect(p)
+        db.execute("UPDATE notes SET uid = '', created = '2026-12-01 09:00:00', updated = '2026-12-01 09:00:00'")
+        db.commit(), db.close()
+    a, b = (Store(p) for p in paths)
+    try:
+        assert a.all("notes")[0]["uid"].startswith("old-") and a.all("notes")[0]["uid"] != b.all("notes")[0]["uid"]
+        assert _send(a, b)["added"] == 0 and _send(b, a)["added"] == 0
+        assert a.all("notes")[0]["uid"] == b.all("notes")[0]["uid"]
+        a.delete("notes", a.all("notes")[0]["id"])
+        assert _send(a, b)["deleted"] == 1
+        assert a.all("notes", "old-") == []
+    finally:
+        a.close(), b.close()
+
+
+def test_merge_ignores_broken_numbers_and_sealed_files(store):
+    nid = store.add("notes", title="그대로")
+    bad = _move({"notes": [{"id": 1, "title": "가", "uid": "<b>"}, {"id": 2, "title": "나", "uid": "abc"}, {"id": 3, "title": "다", "uid": "abc"}]})
+    bad["gone"] = [None, 3, {"uid": 5}, {"uid": "x", "table": "settings", "deleted": "2999"}, {"uid": store.get("notes", nid)["uid"], "table": "notes"}]
+    assert store.merge_data(bad) == {"added": 3, "updated": 0, "deleted": 0}
+    assert len({n["uid"] for n in store.all("notes")}) == 4
+    with pytest.raises(ValueError, match="암호"):
+        store.merge_data({"app": "worknote", "v": 2, "enc": {"alg": "x"}, "data": ""})
+
+
+# ---------------------------------------------------------------- 기업조회
+
+from worknote import company as _company
+
+
+def _corp(name, crno, bzno, when, **more):
+    return {"corpNm": name, "crno": crno, "bzno": bzno, "enpRprFnm": "홍길동", "enpBsadr": "서울특별시 중구", "enpDtadr": "1층", "enpEstbDt": "20010203",
+            "enpEmpeCnt": "12", "fssCorpChgDtm": when, **more}
+
+
+def _fake_portal(monkeypatch, corps=(), states=None, fail=None):
+    """공공데이터포털 흉내. 보낸 요청을 모아 돌려준다."""
+    sent = []
+
+    def fake(request):
+        sent.append((request.full_url, request.data))
+        if fail:
+            raise fail
+        if "nts-businessman" in request.full_url:
+            data = [{"b_no": n, "b_stt": "", "tax_type": "국세청에 등록되지 않은 사업자등록번호입니다."} | (states or {}).get(n, {}) for n in json.loads(request.data)["b_no"]]
+            return json.dumps({"status_code": "OK", "data": data}).encode()
+        items = {"item": list(corps)} if corps else ""
+        return json.dumps({"response": {"header": {"resultCode": "00"}, "body": {"items": items}}}).encode()
+    monkeypatch.setattr(_company, "_open", fake)
+    return sent
+
+
+def test_company_numbers():
+    assert _company.valid_number("1248100998") and not _company.valid_number("1248100999") and not _company.valid_number("124810099")
+    assert _company.find_numbers("A 124-81-00998, 2208162517\n124-81-00998 전화 010-1234-5678 법인 130111-0006246") == ["1248100998", "2208162517"]
+
+
+def test_company_lookup_by_name_and_number(monkeypatch):
+    corps = [_corp("가나전자(주)", "1101110000011", "1248100998", "20200101"), _corp("가나전자(주)", "1101110000011", "1248100998", "20240101", enpRprFnm="김새로"),
+             _corp("가나", "1101110000022", "2208162517", "20200101")]
+    sent = _fake_portal(monkeypatch, corps, {"1248100998": {"b_stt": "계속사업자", "tax_type": "부가가치세 일반과세자"}, "2208162517": {"b_stt": "폐업자", "end_dt": "20230501"}})
+    r = _company.lookup("가나", "k+/=")
+    assert [i["name"] for i in r["items"]] == ["가나", "가나전자(주)"] and r["items"][1]["ceo"] == "김새로"     # 법인마다 가장 새것, 이름이 똑같은 것 먼저
+    assert r["items"][0]["state"] == "폐업자" and r["items"][0]["closed"] == "2023-05-01" and r["items"][1]["founded"] == "2001-02-03"
+    assert "serviceKey=k%2B%2F%3D" in sent[0][0]
+    r = _company.lookup("124-81-00998", "k")
+    assert len(r["items"]) == 1 and r["items"][0]["name"] == "가나전자(주)" and r["items"][0]["state"] == "계속사업자"
+    r = _company.lookup("1248100998 2208162517 124-81-00999", "k")
+    assert [i["state"] for i in r["items"]] == ["계속사업자", "폐업자", ""] and [i["valid"] for i in r["items"]] == [True, True, False]
+    # 번호 거르기가 듣지 않아 엉뚱한 회사가 와도 섞지 않는다
+    _fake_portal(monkeypatch, corps[2:], {})
+    r = _company.lookup("124-81-00998", "k")
+    assert r["items"][0]["name"] == "" and r["items"][0]["state"] == "미등록"
+
+
+def test_company_errors_and_key(monkeypatch, tmp_path):
+    import urllib.error
+    from io import BytesIO
+    monkeypatch.setenv("WORKNOTE_HOME", str(tmp_path))
+    _company.save_key("ab%2Bcd%3D%3D")
+    assert _company.saved_key() == "ab+cd=="
+    _company.save_key("ab+cd==")
+    assert _company.saved_key() == "ab+cd=="
+    sent = _fake_portal(monkeypatch)
+    assert _company.lookup("가나전자", "")["need_key"] and _company.lookup("1248100998", "")["need_key"] and not _company.lookup("1248100999", "")["need_key"]
+    assert sent == []                                                # 키가 없으면 아무것도 보내지 않는다
+    for text in ("가", "12345"):
+        with pytest.raises(_company.CompanyError):
+            _company.lookup(text, "k")
+    for fail, word in ((urllib.error.HTTPError("https://x?serviceKey=SECRET", 401, "no", {}, BytesIO(b'{"code":-4,"msg":"x"}')), "인증키"),
+                       (urllib.error.URLError("down"), "인터넷"), (TimeoutError(), "답하지"),
+                       (urllib.error.HTTPError("https://x?serviceKey=SECRET", 500, "no", {}, BytesIO(b"")), "500")):
+        _fake_portal(monkeypatch, fail=fail)
+        with pytest.raises(_company.CompanyError, match=word) as e:
+            _company.lookup("가나전자", "SECRET")
+        assert "SECRET" not in str(e.value)
+        if not isinstance(fail, urllib.error.HTTPError):
+            note = _company.lookup("1248100998", "SECRET")            # 번호 조회는 안 되는 까닭만 알리고 번호는 보여 준다
+            assert note["items"][0]["valid"] and note["notes"]
+    monkeypatch.setattr(_company, "_open", lambda r: b"<OpenAPI_ServiceResponse><returnAuthMsg>SERVICE_KEY_IS_NOT_REGISTERED_ERROR</returnAuthMsg></OpenAPI_ServiceResponse>")
+    with pytest.raises(_company.CompanyError, match="활용신청"):
+        _company.lookup("가나전자", "k")
+
+
+def test_company_api(web, monkeypatch, tmp_path):
+    monkeypatch.setenv("WORKNOTE_HOME", str(tmp_path / "home"))
+    opened = []
+    web.api.web_opener = opened.append
+    assert web("company_status", {})[1] == {"has_key": False}
+    assert web("company_key", {"key": "짧은 키"})[0] == 400
+    assert web("company_key", {"key": "a" * 40})[1] == {"has_key": True}
+    assert "a" * 40 not in json.dumps(web("boot", {})[1])              # 키는 화면으로 다시 보내지 않는다
+    assert web("company_page", {"which": "http://evil"})[0] == 400 and web("company_page", {"which": "status"})[0] == 200
+    assert opened == [_company.KEY_PAGES["status"]]
+    _fake_portal(monkeypatch, [_corp("가나", "1", "1248100998", "2")], {"1248100998": {"b_stt": "휴업자"}})
+    assert web("company_lookup", {"text": "가나"})[1]["items"][0]["state"] == "휴업자"
+
+
+def test_app_icons():
+    root = Path(__file__).resolve().parent.parent / "worknote"
+    assert (root / "icon.ico").read_bytes()[:4] == b"\0\0\1\0"
+    for name in ("icon-32.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"):
+        assert (root / "web" / name).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
