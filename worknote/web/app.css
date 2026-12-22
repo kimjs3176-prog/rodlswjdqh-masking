@@ -834,3 +834,12 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .organize-option .stack { display: grid; gap: 4px; justify-items: stretch; }
 .organize-option .bad { color: var(--danger); margin: 4px 0; }
 .organize-option .path { overflow-wrap: anywhere; margin: 4px 0; }
+
+/* ---- 문서 도구: PDF 합치기·나누기 */
+.input.bind-pages { width: 108px; padding: 5px 9px; }
+.input.bind-name { width: min(360px, 100%); padding: 6px 10px; }
+.bind-turn { width: 66px; } .file.doc .acts .btn.ghost:disabled { opacity: .35; }
+.bind-made { display: flex; gap: 8px; align-items: center; margin-top: 10px; padding: 12px 14px; background: var(--pen-soft); border-radius: 12px; }
+.bind-made > div { flex: 1; min-width: 0; overflow-wrap: anywhere; } .bind-made p { margin: 2px 0 0; }
+.bind-move { cursor: grab; } .bind-move.moving { opacity: .45; }
+.bind-move.to-before { box-shadow: inset 0 3px 0 var(--pen); } .bind-move.to-after { box-shadow: inset 0 -3px 0 var(--pen); }

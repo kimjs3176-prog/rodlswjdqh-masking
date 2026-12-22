@@ -223,6 +223,20 @@ def selftest() -> int:
             if not zipfile.is_zipfile(forms.make_copy(f["file"], tmp / "서식")):
                 return 20
 
+        # PDF 합치기와 회의록 한글 문서: 구성 요소와 서식이 exe 에 들어갔는지
+        import pymupdf
+
+        from worknote import bindpdf, minutes
+
+        with pymupdf.open() as doc:
+            doc.new_page()
+            doc.save(os.path.join(tmp, "one.pdf"))
+        Image.new("RGB", (60, 40), "red").save(os.path.join(tmp, "two.png"))
+        joined = bindpdf.join([{"path": os.path.join(tmp, n)} for n in ("one.pdf", "two.png")], os.path.join(tmp, "both.pdf"), os.path.join(tmp, "log"))
+        meeting = dict.fromkeys(("title", "date", "place", "attendees", "agenda", "content", "decisions"), "시험")
+        if joined["pages"] != 2 or not minutes.make(meeting, []).startswith(b"PK"):
+            return 25
+
         # 화면 파일(웹·글꼴)이 exe 에 들어갔고, 서버를 거쳐 읽고 쓸 수 있는지
         import json
         import threading
@@ -242,7 +256,7 @@ def selftest() -> int:
         try:
             with urllib.request.urlopen(f"{base}/?t={api.token}", timeout=10) as r:
                 page = r.read().decode("utf-8")
-            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "explorer.js", "repeat.js", "calendar.js", "weekly.js", "duplicatespage.js", "app.css", "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2"):
+            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "explorer.js", "repeat.js", "calendar.js", "weekly.js", "bindpage.js", "duplicatespage.js", "app.css", "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2"):
                 with urllib.request.urlopen(f"{base}/{name}", timeout=10) as r:
                     if len(r.read()) < 1000:
                         return 6

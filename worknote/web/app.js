@@ -13,7 +13,8 @@ const V = {                                     // 화면마다 기억할 것 (�
   forms: { q: '', group: '', open: null },
   tools: { tab: 'mask',
     mask: { files: [], kinds: null, running: false, job: null, open: null },
-    shrink: { files: [], mode: 'standard', target: 10, skip: true, running: false, job: null, open: null } },
+    shrink: { files: [], mode: 'standard', target: 10, skip: true, running: false, job: null, open: null },
+    bind: { files: [], mode: 'join', every: 1, name: '', made: null, running: false, job: null, open: null } },
 };
 
 const ICONS = {
@@ -1313,7 +1314,7 @@ function filesPage() {
       one ? { label: '이름 바꾸기', key: 'F2', run: () => renameFile(box, f, renamed) } : undefined,
       { label: '다른 폴더로 옮기기', run: () => moveFile(fs, left) }, { label: '잘라내기', key: 'Ctrl+X', run: () => toClipboard(fs, left) }, { label: '복사', key: 'Ctrl+C', run: () => toClipboard(fs, left, true) },
       { label: '경로 복사', run: () => copy(fs.map((x) => x.path).join('\n'), '경로를') }, null,
-      one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, one && fits('shrink', f.name) ? { label: '용량 줄이기', run: () => sendToTool('shrink', f.path) } : undefined,
+      one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, one && fits('shrink', f.name) ? { label: '용량 줄이기', run: () => sendToTool('shrink', f.path) } : undefined, fs.every((x) => fits('bind', x.name)) ? { label: one ? 'PDF 합치기·나누기' : 'PDF로 합치기', run: () => sendToTool('bind', fs.map((x) => x.path)) } : undefined,
       { label: '휴지통으로', key: 'Delete', danger: true, run: () => trashFile(fs, left) },
     ].filter((it, i, all) => it !== undefined && (it || all.slice(0, i).some(Boolean))), box);
   };
@@ -1707,12 +1708,14 @@ const DOC_TOOLS = {
     intro: '주민등록번호·전화번호·계좌번호 같은 개인정보를 찾아 지웁니다. 가린 글자는 복사·검색으로도 되살릴 수 없습니다.' },
   shrink: { title: '용량 줄이기', exts: ['.hwpx', '.pdf'], word: '한글(hwpx)·PDF',
     intro: '한글(hwpx)·PDF 문서 속 큰 그림을 문서에 보이는 크기에 맞춰 줄여, 메일로 보내기 쉬운 용량으로 만듭니다.' },
+  bind: { title: 'PDF 합치기·나누기', exts: ['.pdf', '.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff'], word: 'PDF·사진',
+    intro: '여러 PDF와 사진을 하나로 묶고, 필요한 쪽만 뽑거나 여러 파일로 나눕니다.' },
 };
 const pct = (before, after) => (before ? Math.round((1 - after / before) * 100) : 0);
 const sameFile = (a, b) => a.toLowerCase() === b.toLowerCase();
 const extOf = (name) => (name.includes('.') ? name.split('.').pop() : '').toLowerCase();
 const fits = (tool, name) => DOC_TOOLS[tool].exts.includes(`.${extOf(name)}`);
-const docRunning = () => V.tools.mask.running || V.tools.shrink.running;
+const docRunning = () => Object.values(V.tools).some((t) => t.running);
 
 function oldFormat(names) {                      // 옛 형식이면 새 형식으로 저장하라고 알려 줄 말
   if (names.some((n) => /\.hwp$/i.test(n))) return 'hwp 파일은 한글에서 ‘다른 이름으로 저장 → hwpx’ 로 바꾼 뒤 넣어 주세요';
@@ -1732,9 +1735,9 @@ function addDocs(tool, files, quiet) {
   return added;
 }
 
-async function sendToTool(tool, path) {          // 파일 찾기에서 문서 도구로 넘긴다
+async function sendToTool(tool, paths) {          // 파일 찾기에서 문서 도구로 넘긴다
   let r;
-  try { r = await api('doc_files', { paths: [path], exts: DOC_TOOLS[tool].exts }); } catch (e) { toast(e.message); return; }
+  try { r = await api('doc_files', { paths: [].concat(paths), exts: DOC_TOOLS[tool].exts }); } catch (e) { toast(e.message); return; }
   if (!r.files.length) { toast('파일을 찾을 수 없습니다'); return; }
   if (V.tools[tool].running) { toast('처리가 끝난 뒤 넣어 주세요'); return; }
   addDocs(tool, r.files, true);
@@ -1744,7 +1747,7 @@ async function sendToTool(tool, path) {          // 파일 찾기에서 문서 �
 
 // 맡긴 일을 서버에 보내고, 끝날 때까지 파일마다의 상태를 받아 온다
 async function runDocJob(view, tool, options, finished, targets = view.files) {
-  const extra = Object.fromEntries(targets.filter((f) => f.password || f.picks).map((f) => [f.path, { password: f.password || '', picks: picksToSend(f) }]));
+  const extra = Object.fromEntries(targets.filter((f) => f.password || f.picks || f.pages || f.turn).map((f) => [f.path, { password: f.password || '', picks: picksToSend(f), pages: f.pages || '', turn: f.turn || 0 }]));
   let job;
   try { ({ job } = await api('doc_start', { tool, paths: targets.map((f) => f.path), options, files: extra })); } catch (e) { toast(e.message); return; }
   for (const f of targets) Object.assign(f, { status: '대기', pct: 0, message: '', result: null, error: '', locked: false });
@@ -1788,7 +1791,7 @@ function toolsPage() {
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '문서 도구')),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, DOC_TOOLS[tab].intro))),
     tabs, panel));
-  (tab === 'mask' ? maskPanel : shrinkPanel)(panel);
+  ({ mask: maskPanel, shrink: shrinkPanel, bind: bindPanel })[tab](panel);
 }
 
 // 두 도구가 함께 쓰는 틀: 끌어다 놓는 곳, 도구 줄, 파일 목록
@@ -1994,15 +1997,15 @@ function dropPicks(f, stale) {                  // 설정을 바꿔 다시 검�
 const picksToSend = (f) => (f.picks ? { stamp: f.picks.stamp,
   pages: Object.fromEntries(Object.entries(f.picks.pages).map(([n, p]) => [n, { exclude: Object.values(p.off), add: p.add }])) } : null);
 
-function askPassword(f, done) {                  // 암호는 이 창이 열려 있는 동안만 기억한다
+function askPassword(f, done, action = '열어서 검사', note = '암호는 저장하지 않습니다. 가린 결과 파일에는 암호가 걸리지 않습니다.') {                  // 암호는 이 창이 열려 있는 동안만 기억한다
   const input = h('input', { class: 'input', type: 'password', autocomplete: 'off', 'aria-label': 'PDF 암호' });
   openScrim(h('form', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'PDF 암호 넣기', onsubmit: (e) => {
     e.preventDefault();
     if (!input.value) { input.focus(); return; }
     f.password = input.value; closeScrim(); done();
   } }, h('h2', null, 'PDF 암호 넣기'), h('p', { class: 'sub' }, f.name), input,
-  h('p', { class: 'sub' }, '암호는 저장하지 않습니다. 가린 결과 파일에는 암호가 걸리지 않습니다.'),
-  h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'), h('button', { class: 'btn primary', type: 'submit' }, '열어서 검사'))));
+  h('p', { class: 'sub' }, note),
+  h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'), h('button', { class: 'btn primary', type: 'submit' }, action))));
   input.focus();
 }
 
@@ -2276,6 +2279,7 @@ function openPalette() {
     { kind: '도구', title: '겹치는 연락처 합치기 (중복 정리)', run: () => { go('contacts'); requestAnimationFrame(() => mergeContacts()); } },
     { kind: '이동', title: '포스트잇 판', run: () => { S.settings.note_view = 'board'; setting('note_view', 'board').catch(() => {}); go('notes'); } },
     { kind: '만들기', title: '새 회의록', run: async () => { const d = new Date(); go('meetings', (await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
+    ...(MOBILE ? [] : Object.entries(DOC_TOOLS).map(([key, t]) => ({ kind: '도구', title: t.title, run: () => { V.tools.tab = key; go('tools'); } }))),
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),
     ...Object.entries(OFFICE_TABS).map(([key, t]) => ({ kind: '도구', title: t.find, run: () => openOffice(key) })),
     { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', run: () => openWeekly() },
