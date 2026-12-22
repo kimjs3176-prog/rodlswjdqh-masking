@@ -428,14 +428,16 @@ function homePage() {
   const before = $('.capture textarea');         // 다시 그리기 전에 적던 글과 자리
   const keep = before && !before.disabled ? { text: before.value, focus: document.activeElement === before, at: before.selectionStart } : null;
   const wasOpen = !!$('details.done-tasks')?.open;
-  const input = h('textarea', { rows: 2, placeholder: V.capture === 'tasks' ? '할 일을 적으세요. ‘매주 금요일 주간보고’처럼 적으면 되풀이됩니다' : MOBILE ? '떠오른 것을 적고 저장을 누르세요' : '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모', value: keep ? keep.text : '' });
+  const input = h('textarea', { rows: 2, placeholder: V.capture === 'tasks' ? '할 일을 적으세요. ‘금요일까지 보고서’처럼 적으면 기한이, ‘매주 금요일 주간보고’처럼 적으면 반복이 됩니다' : MOBILE ? '떠오른 것을 적고 저장을 누르세요' : '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모', value: keep ? keep.text : '' });
   const save = async () => {
     const text = input.value.trim();
     if (!text || input.disabled) return;
-    let said = '';
+    let said = '', undo = null;
     input.disabled = true;                       // 저장되는 동안 Enter 를 또 눌러도 두 번 들어가지 않게
     try {
-      if (V.capture === 'tasks') { const t = Repeat.read(text.replace(/\s*\n\s*/g, ' '), ymd(new Date())); await create('actions', { meeting_id: 0, ...t }); if (t.repeat) said = `${Repeat.label(t.repeat, t.due)} 할 일로 넣었습니다`; }
+      if (V.capture === 'tasks') { const t = Repeat.read(text.replace(/\s*\n\s*/g, ' '), ymd(new Date())); const made = await create('actions', { meeting_id: 0, ...t });
+        if (t.repeat) said = `${Repeat.label(t.repeat, t.due)} 할 일로 넣었습니다`;
+        else if (t.due) { said = `${dayLabel(t.due)}까지로 넣었습니다`; undo = () => { edit('actions', made, { task: text.replace(/\s*\n\s*/g, ' '), due: '' }); if (route().page === 'home') homePage(); }; } }
       else { const [title, ...rest] = text.split('\n'); await create('notes', { title: rest.length ? title : '', body: rest.length ? rest.join('\n') : text }); }
     } catch (e) {
       input.disabled = false; input.focus();     // 적은 글은 그대로 둔다
@@ -443,7 +445,7 @@ function homePage() {
       return;
     }
     input.value = '';
-    toast(said ? said : V.capture === 'tasks' ? '할 일에 넣었습니다' : '메모로 저장했습니다');
+    toast(said ? said : V.capture === 'tasks' ? '할 일에 넣었습니다' : '메모로 저장했습니다', undo && '적은 그대로 두기', undo);
     homePage();
     $('.capture textarea').focus();
   };
@@ -460,7 +462,7 @@ function homePage() {
         h('div', { class: 'capture' }, input,
           h('div', { class: 'capture-foot' }, target('notes', '메모로'), target('tasks', '할 일로'), h('span', { class: 'grow' }), h('button', { class: 'btn primary', type: 'button', onclick: save }, '저장'))),
         h('section', { class: 'block' }, h('h2', null, '할 일', h('small', null, '직접 적은 일과 회의록에서 정한 일'), S.remind_ok ? h('button', { class: `quiet remind ${S.settings.remind ? 'on' : ''}`, type: 'button', onclick: openRemind }, S.settings.remind ? `기한 알림 ${S.settings.remind}` : '기한 알림 켜기') : null),
-          viewPick(),
+          h('div', { class: 'task-tools' }, viewPick(), h('button', { class: 'quiet', type: 'button', id: 'weekly', onclick: openWeekly }, '주간 정리')),
           S.settings.task_view === 'cal' ? calendarBlock(tasks, today) : tasks.length ? tasks.map((t) => (t.meeting_id ? taskLine(t, today) : ownTask(t, today))) : h('p', { class: 'sub' }, '위 칸에서 ‘할 일로’를 고르고 적거나, 회의록에 할 일을 적으면 여기에 모입니다.'),
           doneTasks())),
       h('div', null,
@@ -581,6 +583,32 @@ async function reopenTask(t) {
     S.actions = S.actions.filter((a) => a !== link.next);
     edit('actions', t, { done: 0, repeat: link.repeat });
   } else edit('actions', t, { done: 0 });
+}
+function openWeekly() {                          // 한 주에 끝낸 일·회의와 다음 주 할 일을 보고에 붙여 넣을 글로
+  const today = ymd(new Date());
+  let shift = 0, undated = false, made = '';
+  const area = h('textarea', { class: 'input', rows: 16, 'aria-label': '주간 정리 글' });
+  const chips = h('div', { class: 'chips', role: 'group', 'aria-label': '어느 주' });
+  const draw = (focus) => {
+    const mine = area.value;
+    const edited = made && mine !== made;
+    made = Weekly.text(S, Weekly.week(today, shift).start, today, { undated });
+    area.value = made;
+    fill(chips, [[0, '이번 주'], [-1, '지난주']].map(([n, label]) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(shift === n), onclick: () => { shift = n; draw(n); } }, label)));
+    if (focus != null) chips.children[focus ? 1 : 0].focus();
+    if (edited) toast('글을 새로 만들었습니다', '고친 글로 되돌리기', () => { area.value = mine; });
+  };
+  const extra = h('label', { class: 'check-line' }, h('input', { type: 'checkbox', onchange: (e) => { undated = e.target.checked; draw(); } }), '기한 없는 일도 넣기');
+  const keep = async () => {
+    const [title, ...rest] = area.value.trim().split('\n');
+    try { const n = await create('notes', { title, body: rest.join('\n').trim() }); closeScrim(); go('notes', n.id); toast('메모로 저장했습니다'); } catch (e) { toast(`저장하지 못했습니다. ${e.message}`); }
+  };
+  openScrim(h('div', { class: 'dialog weekly', role: 'dialog', 'aria-modal': 'true', 'aria-label': '주간 정리' }, h('h2', null, '주간 정리'),
+    h('p', { class: 'sub', style: 'margin:0' }, '완료로 표시한 일과 회의, 다음 주까지 할 일을 모았습니다. 여기서 고쳐도 할 일은 바뀌지 않습니다.'),
+    h('div', { class: 'weekly-pick' }, chips, extra), area,
+    h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: keep }, '메모로 저장'), h('span', { class: 'grow' }),
+      h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기'), h('button', { class: 'btn primary', type: 'button', onclick: () => copy(area.value, '주간 정리를') }, '복사'))));
+  draw();
 }
 function openRemind() {
   const at = h('input', { type: 'time', class: 'input', value: S.settings.remind || '09:00', 'aria-label': '알릴 시각', style: 'width:auto' });
@@ -943,12 +971,12 @@ function meetingsPage(id) {
         }));
       };
       drawTodo();
-      const adder = h('input', { class: 'input', placeholder: '할 일을 적고 Enter (담당·기한은 추가한 뒤 적습니다)', 'aria-label': '새 할 일', onkeydown: async (e) => {
+      const adder = h('input', { class: 'input', placeholder: '할 일을 적고 Enter. ‘12/24까지’처럼 적으면 기한이 됩니다', 'aria-label': '새 할 일', onkeydown: async (e) => {
         if (e.key !== 'Enter' || e.isComposing || !adder.value.trim()) return;
         const task = adder.value.trim();
         if (adder.disabled) return;
         adder.disabled = true;                   // 저장된 뒤에 비운다. 실패하면 적은 글이 남는다
-        try { await create('actions', { meeting_id: m.id, task }); adder.value = ''; } finally { adder.disabled = false; adder.focus(); }
+        try { await create('actions', { meeting_id: m.id, ...Repeat.until(task, ymd(new Date())) }); adder.value = ''; } finally { adder.disabled = false; adder.focus(); }
         drawTodo(); draw();
       } });
       const local = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(m.date) ? m.date.slice(0, 16).replace(' ', 'T') : '';
@@ -2181,6 +2209,7 @@ function openPalette() {
     { kind: '만들기', title: '새 회의록', run: async () => { const d = new Date(); go('meetings', (await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),
     ...Object.entries(OFFICE_TABS).map(([key, t]) => ({ kind: '도구', title: t.find, run: () => openOffice(key) })),
+    { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', run: () => openWeekly() },
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
     ...(MOBILE ? [] : [
       { kind: '자료', title: '자료 백업 (내려받기, 다른 곳에도 남기기)', run: openBackup },

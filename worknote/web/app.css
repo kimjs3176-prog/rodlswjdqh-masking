@@ -784,7 +784,10 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .home .todo-row.own .task { margin-left: -6px; }
 
 /* ---------- 홈의 달력 */
-.view-pick { display: flex; gap: 6px; margin: 0 0 10px; }
+.view-pick { display: flex; gap: 6px; }
+.task-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; }
+.weekly-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+.weekly textarea { width: 100%; max-height: max(180px, calc(100vh - 380px)); resize: vertical; line-height: 1.65; }
 .cal-head { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
 .cal-head strong { min-width: 104px; text-align: center; font-variant-numeric: tabular-nums; }
 .cal-head .btn { padding: 2px 12px; font-size: 18px; line-height: 1.4; }
