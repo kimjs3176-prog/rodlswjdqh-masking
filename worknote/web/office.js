@@ -811,7 +811,7 @@ function holGap(hol, dates){ const ds=(dates||[]).filter(d=>parseIso(d)); if(!ds
 function dueTag(r, now, hol){ if(!r) return ''; const dd=between(now, r.prev||r.date, hol); if(!dd) return '';
   const left=Math.max(0, dd.work-(isOff(parseIso(now), hol)?0:1));   // 오늘은 빼고, 끝날까지 근무일
   return (r.prev?'앞당긴 기한 ':'')+(!dd.days?'오늘':dd.back?`${dd.days}일 지남`:`D-${dd.days} · 근무일 ${left}일 남음`); }
-const api={HOLIDAYS, MASKS, iso, dotDate, proofread, itemOrder, maskText, nameSpans, plainWord, stopWord, partFits, addDays, dueTag, between, holGap, hanToNum, hanAmount, moneyForms, readMoney};
+const api={HOLIDAYS, MASKS, cellName:nmCellName, iso, dotDate, proofread, itemOrder, maskText, nameSpans, plainWord, stopWord, partFits, addDays, dueTag, between, holGap, hanToNum, hanAmount, moneyForms, readMoney};
 if(typeof window!=='undefined') window.Office=api;
 if(typeof module!=='undefined') module.exports=api;
 })();
