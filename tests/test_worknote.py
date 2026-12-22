@@ -1,4 +1,4 @@
-"""업무수첩(worknote)의 저장·찾기 시험. 창은 띄우지 않는다."""
+"""서무비서(worknote)의 저장·찾기 시험. 창은 띄우지 않는다."""
 
 import os
 import re
@@ -128,13 +128,10 @@ def test_purge_empty_keeps_written_records(store):
     store.add("meetings", date="2026-01-05")
     with_todo = store.add("meetings", date="2026-01-05")
     store.add("actions", meeting_id=with_todo, task="할 일")
-    store.add("stickies")
-    shown = store.add("stickies", body="전화")
     store.purge_empty()
     assert [r["id"] for r in store.all("notes")] == [keep]
     assert store.all("contacts") == []
     assert [r["id"] for r in store.all("meetings")] == [with_todo]
-    assert [r["id"] for r in store.all("stickies")] == [shown]
 
 
 def test_settings_and_backup(store, tmp_path):
@@ -1235,7 +1232,7 @@ def _kill_worker(src, dst, *_):
 
 
 def test_file_that_kills_worker_fails_alone(web, tmp_path, masker_home, monkeypatch):
-    """프로세스를 죽이는 파일은 그 파일만 오류로 두고, 업무수첩과 나머지 파일은 멀쩡하다."""
+    """프로세스를 죽이는 파일은 그 파일만 오류로 두고, 서무비서와 나머지 파일은 멀쩡하다."""
     from pdf_masker import masker
 
     monkeypatch.setattr(masker, "mask_file", _kill_worker)
@@ -1427,7 +1424,7 @@ def test_api_preview_needs_token(web, tmp_path):
     assert get(f"{web.base}/preview?t={web.api.token}&path={quote(str(tmp_path / 'x.png'))}")[0] == 404
 
 
-# ---------------------------------------------------------------- 업무수첩 업데이트
+# ---------------------------------------------------------------- 서무비서 업데이트
 
 from worknote import updates as _updates
 
@@ -1726,6 +1723,38 @@ def test_merge_keeps_items_made_in_the_same_second_apart(store):
     assert [c["name"] for c in store.all("contacts")] == ["홍길동 과장"]
 
 
+def test_stickies_become_notes(tmp_path):
+    """1.12 이하의 쪽지: 자료 파일, 백업, 옛 버전에서 온 옮기기 파일이 모두 메모로 이어진다."""
+    old = tmp_path / "old.db"
+    s = Store(old)
+    s.add("notes", title="메모", body="")
+    s.add("stickies", body="3시 전화", color="pink"), s.add("stickies", body="  ")
+    s.db.execute("INSERT INTO gone (uid, tbl, deleted) VALUES ('0123456789abcdef', 'stickies', '2026-12-01 09:00:00')")
+    s.db.commit()
+    before = next(dict(r) for r in s.all("stickies") if r["body"].strip())
+    s.close()
+    s, b = Store(old), Store(tmp_path / "b.db")
+    try:
+        assert s.all("stickies") == [] and sorted(n["body"] for n in s.all("notes")) == ["", "3시 전화"]
+        got = next(n for n in s.all("notes") if n["body"])
+        assert got["title"] == "" and all(got[k] == before[k] for k in ("uid", "color", "created", "updated"))
+        assert [tuple(r) for r in s.db.execute("SELECT tbl FROM gone")] == [("notes",)]
+        assert list(s.backup_dir().glob("쪽지 합치기 전_*.db"))
+        # 옛 버전이 만든 옮기기 파일
+        row = {"id": 1, "body": "택배 찾기", "color": "green", "created": "2026-12-01 08:00:00", "updated": "2026-12-01 08:00:00", "uid": "00112233445566ff"}
+        assert b.merge_data(_move({"stickies": [row]}))["added"] == 1 and b.all("stickies") == []
+        note = b.all("notes")[0]
+        b.db.execute("UPDATE notes SET title = '심부름', pinned = 1 WHERE id = ?", [note["id"]])
+        b.db.commit()
+        again = b.merge_data(_move({"stickies": [{**row, "body": "택배 두 개", "updated": "2999-01-01 00:00:00"}]}))
+        note = b.get("notes", note["id"])
+        assert again == {"added": 0, "updated": 1, "deleted": 0} and (note["title"], note["pinned"], note["body"]) == ("심부름", 1, "택배 두 개")
+        gone = {**_move({}), "gone": [{"uid": row["uid"], "table": "stickies", "deleted": "2999-02-01 00:00:00"}]}
+        assert b.merge_data(gone)["deleted"] == 1 and b.all("notes") == []
+    finally:
+        s.close(), b.close()
+
+
 def test_merge_rejects_other_files_and_skips_orphans(store):
     for bad in ({}, {"app": "other", "tables": {}}, {"app": "worknote", "tables": []}, []):
         with pytest.raises(ValueError):
@@ -1777,15 +1806,22 @@ def test_office_tools():
     """사무 도구: 셈법 시험(node)과, 공개 저장소에 특정 기관 이름이 섞이지 않았는지."""
     root = Path(__file__).resolve().parent.parent
     index = (root / "worknote" / "web" / "index.html").read_text("utf-8")
-    assert index.index("office.js") < index.index("officepage.js") < index.index("people.js") < index.index('"app.js"')
-    for path in (root / "worknote" / "web" / "office.js", root / "worknote" / "web" / "officepage.js", root / "worknote" / "web" / "people.js", root / "tests" / "js" / "office.test.mjs", root / "tests" / "js" / "people.test.mjs"):
-        assert not re.search(r"koat|농업기술진흥|농진원|서무비서", path.read_text("utf-8"), re.I), path.name
+    assert index.index("office.js") < index.index("officepage.js") < index.index("people.js") < index.index("costs.js") < index.index("costpage.js") < index.index("receiptpage.js") < index.index('"app.js"')
+    tests = sorted((root / "tests" / "js").glob("*.test.mjs"))
+    pages = [root / "worknote" / "web" / f"{n}.js" for n in ("office", "officepage", "people", "costs", "costpage", "receipts", "receiptpage", "duplicatespage")]
+    assert len(tests) >= 4
+    for path in [*pages, *tests, root / "worknote" / "receipts.py", root / "worknote" / "sheets.py"]:
+        assert not re.search(r"koat|농업기술진흥|농진원", path.read_text("utf-8"), re.I), path.name
     import shutil
     import subprocess
     node = shutil.which("node")
     if not node:
         pytest.skip("node 가 없어 셈법 시험은 건너뜁니다")
-    done = subprocess.run([node, "--test", "tests/js/office.test.mjs", "tests/js/people.test.mjs"], cwd=root, capture_output=True, timeout=300)
+    # 화면의 스크립트는 한 이름 공간을 쓴다. 이어 붙여 읽어 보면 겹친 이름이 드러난다
+    joined = "\n;\n".join((root / "worknote" / "web" / n).read_text("utf-8") for n in re.findall(r'<script src="([^"]+)"', index))
+    done = subprocess.run([node, "--check", "-"], input=joined.encode(), capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")[-2000:]
+    done = subprocess.run([node, "--test", *map(str, tests)], cwd=root, capture_output=True, timeout=300)
     assert done.returncode == 0, done.stdout.decode("utf-8", "replace")[-4000:]
 
 
@@ -2109,7 +2145,7 @@ def test_vcard_quoted_printable(store):
 
 
 def test_running_instance_ignores_proxy(web, monkeypatch):
-    """회사 프록시가 잡힌 PC 에서도 이미 켜진 업무수첩을 찾는다."""
+    """회사 프록시가 잡힌 PC 에서도 이미 켜진 서무비서를 찾는다."""
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
     monkeypatch.delenv("no_proxy", raising=False), monkeypatch.delenv("NO_PROXY", raising=False)
     folder = launcher.data_dir()

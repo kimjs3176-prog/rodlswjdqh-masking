@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 업무수첩 — 회의록 손글씨 (펜·손가락으로 적는 쪽)와 회의록 정리. app.js 의 h()·api()·S·V·toast() 를 쓴다.
+// 서무비서 — 회의록 손글씨 (펜·손가락으로 적는 쪽)와 회의록 정리. app.js 의 h()·api()·S·V·toast() 를 쓴다.
 'use strict';
 
 const INK_W = 1000, INK_H = 1414;               // 쪽의 크기 (A4 비율). 획의 좌표는 이 크기 기준으로 저장한다
@@ -341,7 +341,7 @@ async function openOrganize(m) {
     const option = (title, text, label, run, primary) => h('div', { class: 'organize-option' },
       h('div', null, h('strong', null, title), h('p', { class: 'sub' }, text)),
       h('button', { class: `btn ${primary ? 'primary' : ''}`, type: 'button', onclick: run }, label));
-    const aiText = ai?.mobile ? 'AI 정리는 PC 의 업무수첩에서 씁니다. ‘PC 와 자료 주고받기’로 이 회의록을 PC 에 보낸 뒤 정리하세요.'
+    const aiText = ai?.mobile ? 'AI 정리는 PC 의 서무비서에서 씁니다. ‘PC 와 자료 주고받기’로 이 회의록을 PC 에 보낸 뒤 정리하세요.'
       : !ai?.sdk ? 'AI 정리 구성 요소가 없는 실행 환경입니다. WorkNote.exe 에서 쓸 수 있습니다.'
       : ai.has_key ? `${pages.length ? `손글씨 ${pages.length}쪽 그림과 ` : ''}적은 글(회의 이름·참석자·안건·내용·결정)을 Anthropic 의 Claude 로 보내 ${pages.length ? '글자로 옮기고 ' : ''}나눕니다. 이 회의 내용이 회사 밖으로 나가니, 기관의 보안 규정을 확인하고 쓰세요.`
         : 'Anthropic API 키를 넣으면 손글씨를 글자로 옮겨 정리할 수 있습니다. 넣기 전에는 아무것도 보내지 않습니다.';
@@ -444,7 +444,7 @@ function openAiSettings(back) {
     h('h2', null, 'AI 정리 설정'),
     h('p', { class: 'sub', style: 'margin:0' }, '‘AI로 정리’는 Anthropic 의 Claude 로 회의 메모를 보내 손글씨를 글자로 옮기고 안건·결정·할 일로 나눕니다. 키는 Anthropic 콘솔(console.anthropic.com)에서 만들며, 쓴 만큼 요금이 듭니다.'),
     h('label', { class: 'field' }, h('span', null, 'API 키'), key),
-    h('p', { class: 'fine', style: 'margin:0' }, '키는 이 PC 의 업무수첩 자료 폴더에 따로 저장하며, 자료 백업 파일에는 들어가지 않습니다. 정리를 누를 때만 보내고, 그 밖에는 아무것도 보내지 않습니다.'),
+    h('p', { class: 'fine', style: 'margin:0' }, '키는 이 PC 의 서무비서 자료 폴더에 따로 저장하며, 자료 백업 파일에는 들어가지 않습니다. 정리를 누를 때만 보내고, 그 밖에는 아무것도 보내지 않습니다.'),
     h('div', { class: 'dialog-foot' },
       h('button', { class: 'btn ghost danger', type: 'button', onclick: () => save('') }, '키 지우기'), h('span', { class: 'grow' }),
       h('button', { class: 'btn', type: 'button', onclick: () => (back ? back() : closeScrim()) }, back ? '돌아가기' : '닫기'),

@@ -1,6 +1,6 @@
-name: 업무수첩 exe 빌드
+name: 서무비서 exe 빌드
 
-# worknote/ 나 그 안에서 쓰는 마스킹 엔진(pdf_masker/)이 바뀔 때 업무수첩 exe 를 만든다.
+# worknote/ 나 그 안에서 쓰는 마스킹 엔진(pdf_masker/)이 바뀔 때 서무비서 exe 를 만든다.
 # main 에서는 worknote/__init__.py 의 __version__ 에 해당하는 릴리스(worknote-v버전)가 없으면 새로 만든다.
 on:
   push:
@@ -144,7 +144,7 @@ jobs:
           $hash = (Get-Content dist\WorkNote-SHA256SUMS.txt).Split(" ")[0]
           $tag = "worknote-v$version"
           $notes = @"
-          WorkNote.exe 를 내려받아 더블클릭하면 업무수첩이 실행됩니다. 파이썬 설치가 필요 없고 인터넷 없이 동작합니다.
+          WorkNote.exe 를 내려받아 더블클릭하면 서무비서(옛 이름 업무수첩)가 실행됩니다. 파이썬 설치가 필요 없고 인터넷 없이 동작합니다.
 
           이 프로그램은 GNU AGPL 3.0 이상 버전으로 배포됩니다. 전체 소스 코드는 아래 Source code 와 저장소의 $tag 태그에 있습니다.
           포함된 제3자 구성 요소의 버전·저작권·라이선스 전문은 WorkNote-LICENSES.txt 를 보십시오.
@@ -154,7 +154,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             Write-Host "$tag 릴리스를 새로 만듭니다."
             Copy-Item dist-notices\LICENSES.txt dist\WorkNote-LICENSES.txt
-            gh release create $tag dist/WorkNote.exe dist/WorkNote-SHA256SUMS.txt dist/WorkNote-LICENSES.txt --target $env:GITHUB_SHA --latest --title "업무수첩 v$version" --notes $notes
+            gh release create $tag dist/WorkNote.exe dist/WorkNote-SHA256SUMS.txt dist/WorkNote-LICENSES.txt --target $env:GITHUB_SHA --latest --title "서무비서 v$version" --notes $notes
             if ($LASTEXITCODE -ne 0) { throw "릴리스 처리 실패" }
           } else {
             Write-Host "$tag 릴리스가 이미 있습니다. 새 릴리스를 만들려면 worknote 의 __version__ 을 올리세요."

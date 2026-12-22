@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """한글(hwpx) 용량 줄이기."""
 
+import functools
 import io
 import zipfile
 
@@ -14,6 +15,7 @@ from worknote.shrink import HWPUNIT, Cancelled, as_dict, shrink_hwpx
 NS = 'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"'
 
 
+@functools.lru_cache
 def photo(w=3000, h=2000, fmt="PNG", alpha=False) -> bytes:
     """사진처럼 색이 고르게 바뀌고 잡티가 있는 그림 (PNG 로는 크고 JPEG 로는 작다)."""
     base = Image.linear_gradient("L").resize((w, h)).convert("RGB")
@@ -27,6 +29,7 @@ def photo(w=3000, h=2000, fmt="PNG", alpha=False) -> bytes:
     return buf.getvalue()
 
 
+@functools.lru_cache
 def screenshot(w=1600, h=1000) -> bytes:
     """글자·선이 있는 화면 캡처 (PNG 가 작다)."""
     img = Image.new("RGB", (w, h), "white")

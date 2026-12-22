@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""한글(hwpx) 문서 용량 줄이기.
+"""한글(hwpx) 문서 용량 줄이기와, 한글·PDF(shrink_pdf.py)가 함께 쓰는 진행·목표 용량·저장.
 
 hwpx 는 zip 묶음이다. 글(XML)은 이미 압축되어 있어 줄일 것이 적고, 용량은 대부분 붙여 넣은 그림
 (BinData/…)에서 나온다. 그래서 다음을 한다.
@@ -437,18 +437,30 @@ def _verify(blob: bytes, original: _Package) -> None:
 
 # ---------------------------------------------------------------- 바깥에서 부르는 곳
 
-def shrink_hwpx(src: str | Path, dst: str | Path | None = None, *, preset: str = "standard", target_mb: float | None = None,
+def shrink_hwpx(src: str | Path, dst: str | Path | None = None, **options) -> ShrinkResult:
+    """한글(hwpx) 문서만 받는다. 나머지는 shrink_file 과 같다."""
+    if Path(src).suffix.lower() != ".hwpx":
+        raise ValueError("한글(hwpx) 파일만 줄일 수 있습니다. hwp 파일은 한글에서 hwpx 로 저장한 뒤 해 보세요.")
+    return shrink_file(src, dst, **options)
+
+
+def shrink_file(src: str | Path, dst: str | Path | None = None, *, preset: str = "standard", target_mb: float | None = None,
                 skip_small: bool = True, drop_unused: bool = True,
                 progress: Callable[[int, str], None] | None = None, cancel=None) -> ShrinkResult:
-    """src 의 용량을 줄여 dst(기본: 같은 폴더의 '이름_용량줄임.hwpx')로 저장한다.
+    """src(hwpx·pdf)의 용량을 줄여 dst(기본: 같은 폴더의 '이름_용량줄임.확장자')로 저장한다.
 
     preset: "quality"(화질 우선) · "standard"(표준) · "small"(용량 우선).
     target_mb 를 주면 preset 대신 그 용량 아래가 될 때까지 단계를 낮춰 가며 다시 만든다.
     progress(백분율, 설명) 로 진행을 알리고, cancel(threading.Event 등)이 켜지면 Cancelled 를 낸다.
     """
     src = Path(src)
-    if src.suffix.lower() != ".hwpx":
-        raise ValueError("한글(hwpx) 파일만 줄일 수 있습니다. hwp 파일은 한글에서 hwpx 로 저장한 뒤 해 보세요.")
+    load, build, verify = _load, _build, _verify
+    if src.suffix.lower() == ".pdf":
+        from . import shrink_pdf
+
+        load, build, verify = shrink_pdf.load, shrink_pdf.build, shrink_pdf.verify
+    elif src.suffix.lower() != ".hwpx":
+        raise ValueError("한글(hwpx)과 PDF 파일만 줄일 수 있습니다. hwp 파일은 한글에서 hwpx 로 저장한 뒤 해 보세요.")
     if not src.is_file():
         raise ValueError("파일을 찾을 수 없습니다. 옮기거나 지운 것 같습니다.")
     dst = Path(dst) if dst else default_output(src)
@@ -464,9 +476,9 @@ def shrink_hwpx(src: str | Path, dst: str | Path | None = None, *, preset: str =
 
     report(0, "문서를 확인하는 중")
     try:
-        pkg = _load(src)
+        pkg = load(src)
     except PermissionError:
-        raise ValueError("이 파일이 다른 프로그램(한글 등)에서 열려 있습니다. 닫은 뒤 다시 해 보세요.") from None
+        raise ValueError("이 파일이 다른 프로그램에서 열려 있습니다. 닫은 뒤 다시 해 보세요.") from None
     before = src.stat().st_size
     target = int(target_mb * 1024 * 1024) if target_mb else None
     if target is not None and target <= 0:
@@ -489,7 +501,7 @@ def shrink_hwpx(src: str | Path, dst: str | Path | None = None, *, preset: str =
             pct = _base + (int(_span * int(m.group(1)) / max(1, int(m.group(2)))) if m else int(_span))
             report(min(pct, 95), msg if len(steps) == 1 else f"{_n + 1}단계: {msg}")
 
-        blob, result = _build(pkg, step, skip_small, drop_unused, tick)
+        blob, result = build(pkg, step, skip_small, drop_unused, tick)
         result.steps = n + 1
         if target is None or len(blob) <= target:
             break
@@ -515,7 +527,15 @@ def shrink_hwpx(src: str | Path, dst: str | Path | None = None, *, preset: str =
         result.notes.append("더 작아지지 않아 새 파일을 만들지 않았습니다")
         report(100, "끝")
         return result
-    _verify(blob, pkg)
+    verify(blob, pkg)
+    save(blob, dst)
+    result.output, result.after = dst, len(blob)
+    report(100, "끝")
+    return result
+
+
+def save(blob: bytes, dst: Path) -> None:
+    """다 적은 임시 파일만 제 이름으로 바꾼다."""
     tmp = None
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -531,9 +551,6 @@ def shrink_hwpx(src: str | Path, dst: str | Path | None = None, *, preset: str =
     finally:
         if tmp and os.path.exists(tmp):
             os.remove(tmp)
-    result.output, result.after = dst, len(blob)
-    report(100, "끝")
-    return result
 
 
 def as_dict(r: ShrinkResult) -> dict:

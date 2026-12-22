@@ -34,7 +34,7 @@ function sealedMove(buffer) {
 }
 async function unsealMove(box, password) {       // → 풀린 자료 (ArrayBuffer)
   const { alg, kdf, iter, salt, iv } = box.enc;
-  if (alg !== 'AES-256-GCM' || kdf !== 'PBKDF2-SHA256' || !Number.isInteger(iter) || iter < 100000 || iter > 5000000) throw new Error('더 새 버전에서 만든 파일입니다. 업무수첩을 새 버전으로 바꿔 주세요.');
+  if (alg !== 'AES-256-GCM' || kdf !== 'PBKDF2-SHA256' || !Number.isInteger(iter) || iter < 100000 || iter > 5000000) throw new Error('더 새 버전에서 만든 파일입니다. 서무비서를 새 버전으로 바꿔 주세요.');
   let salted, nonce, data;
   try { salted = fromBase64(salt); nonce = fromBase64(iv); data = fromBase64(box.data); } catch { throw new Error('파일이 망가져 읽을 수 없습니다. 다시 받아 주세요.'); }
   const key = await vaultKey(password, salted, iter, 'decrypt');

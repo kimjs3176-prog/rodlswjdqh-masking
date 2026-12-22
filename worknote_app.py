@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""업무수첩을 exe 로 묶을 때의 시작점. 더블클릭하면 창이 열린다."""
+"""서무비서를 exe 로 묶을 때의 시작점. 더블클릭하면 창이 열린다."""
 
 import os
 import subprocess
@@ -179,6 +179,28 @@ def selftest() -> int:
         if not callable(anthropic.Anthropic(api_key="selftest-not-a-key").beta.messages.create):     # 늦게 불러오는 모듈까지
             return 19
 
+        # PDF 용량 줄이기, 산출내역서·출장 증빙 엑셀, 영수증 글자 인식
+        import warnings
+
+        from worknote import receipts, sheets
+        from worknote.shrink_pdf import work as shrink_pdf
+
+        with pymupdf.open() as pdf:
+            pdf.new_page(width=300, height=200).insert_image((0, 0, 300, 200), stream=buf.getvalue())
+            pdf.save(str(docs / "큰그림.pdf"))
+        shrunk = shrink_pdf(str(docs / "큰그림.pdf"), str(docs / "작은그림.pdf"), {}, "")
+        if not shrunk.output or shrunk.after >= shrunk.before / 2:
+            return 22
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            sheet = sheets.receipt_sheet({"rows": [{"date": "2026-01-05", "content": "택시", "kind": "교통비", "amount": 12300}]}, [("영수증", receipts._jpeg(img))])
+        if openpyxl.load_workbook(io.BytesIO(sheet)).active["D7"].value != 12300:
+            return 23
+        with pymupdf.open() as pdf:
+            pdf.new_page(width=300, height=120).insert_text((20, 60), "TOTAL 12,300", fontsize=28)
+            if "12,300" not in receipts.read_picture(pdf[0].get_pixmap(dpi=150).tobytes("png")):
+                return 23
+
         # 서식 보관함: 서식 파일과 미리보기 그림이 exe 에 들어갔고, 사본이 만들어지는지
         from worknote import forms
 
@@ -207,7 +229,7 @@ def selftest() -> int:
         try:
             with urllib.request.urlopen(f"{base}/?t={api.token}", timeout=10) as r:
                 page = r.read().decode("utf-8")
-            for name in ("app.js", "office.js", "officepage.js", "app.css", "fonts/PretendardVariable.woff2"):
+            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "duplicatespage.js", "app.css", "fonts/PretendardVariable.woff2"):
                 with urllib.request.urlopen(f"{base}/{name}", timeout=10) as r:
                     if len(r.read()) < 1000:
                         return 6
@@ -216,7 +238,7 @@ def selftest() -> int:
         finally:
             server.shutdown()
             server.server_close()
-        ok = "업무수첩" in page and [n["title"] for n in boot["notes"]] == ["시험"] and len(boot["contacts"]) == 1
+        ok = "서무비서" in page and [n["title"] for n in boot["notes"]] == ["시험"] and len(boot["contacts"]) == 1
         store.close()
         if not ok:
             return 7

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""업무수첩 휴대폰·태블릿판(설치형 웹 앱, PWA)을 site/ 폴더에 만든다.
+"""서무비서 휴대폰·태블릿판(설치형 웹 앱, PWA)을 site/ 폴더에 만든다.
 
 PC 프로그램과 같은 화면(worknote/web)을 쓰되, 자료는 서버 대신 그 기기의
 브라우저 저장소에 둔다(worknote/web/local.js). 만든 폴더는 정적 파일뿐이라
@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from worknote import __version__  # noqa: E402
 
 ICONS = ["icon-32.png", "icon-192.png", "icon-512.png", "apple-touch-icon.png"]      # tools/make_icons.py 가 그린 것
-FILES = ["app.css", "app.js", "vault.js", "ink.js", "office.js", "officepage.js", "people.js", "local.js", *ICONS, "fonts/PretendardVariable.woff2", "fonts/OFL.txt"]
+FILES = ["app.css", "app.js", "vault.js", "ink.js", "office.js", "officepage.js", "people.js", "costs.js", "receipts.js", "costpage.js", "receiptpage.js", "duplicatespage.js", "local.js", *ICONS, "fonts/PretendardVariable.woff2", "fonts/OFL.txt"]
 BG = "#F2F3EE"
 
 CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; "
@@ -37,7 +37,7 @@ def page() -> str:
         f'<meta http-equiv="Content-Security-Policy" content="{CSP}">',
         f'<meta name="theme-color" content="{BG}">',
         '<meta name="apple-mobile-web-app-capable" content="yes">',
-        '<meta name="apple-mobile-web-app-title" content="업무수첩">',
+        '<meta name="apple-mobile-web-app-title" content="서무비서">',
         '<link rel="manifest" href="manifest.webmanifest">',
         '<link rel="apple-touch-icon" href="apple-touch-icon.png">',
     ]))
@@ -58,9 +58,9 @@ def page() -> str:
 
 def manifest() -> str:
     return json.dumps({
-        "name": "업무수첩",
-        "short_name": "업무수첩",
-        "description": "메모·연락처·회의록·쪽지를 이 기기에 적어 두는 업무수첩",
+        "name": "서무비서",
+        "short_name": "서무비서",
+        "description": "메모·연락처·회의록을 이 기기에 적어 두는 서무비서",
         "lang": "ko",
         "start_url": "./#/home",
         "scope": "./",
@@ -76,7 +76,7 @@ def manifest() -> str:
 
 
 def service_worker(files: list[str], stamp: str) -> str:
-    return f"""// 업무수첩 휴대폰판: 한 번 열면 인터넷 없이도 열리게 화면 파일을 기기에 둔다.
+    return f"""// 서무비서 휴대폰판: 한 번 열면 인터넷 없이도 열리게 화면 파일을 기기에 둔다.
 // 자료(메모·회의록 등)는 여기가 아니라 IndexedDB 에 있다. 새 판이 나오면 CACHE 이름이 바뀐다.
 'use strict';
 const CACHE = 'worknote-{__version__}-{stamp}';

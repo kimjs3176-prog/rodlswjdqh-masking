@@ -24,7 +24,7 @@ SCHEMA: dict[str, tuple[str, ...]] = {
     "contacts": ("name", "org", "dept", "position", "mobile", "phone", "email", "memo", "favorite"),
     "meetings": ("title", "date", "place", "attendees", "agenda", "content", "decisions"),
     "actions": ("meeting_id", "task", "owner", "due", "done"),
-    "stickies": ("body", "color"),
+    "stickies": ("body", "color"),       # 1.13 부터 메모로 합쳤다. 옛 자료를 옮겨 담을 때만 쓰고 늘 비어 있다
 }
 INT_COLUMNS = {"pinned", "favorite", "meeting_id", "done"}
 ORDER = {
@@ -165,6 +165,18 @@ class Store:
             self.db.execute("CREATE TABLE IF NOT EXISTS inks (meeting_id INTEGER PRIMARY KEY, data TEXT NOT NULL, updated TEXT NOT NULL DEFAULT '')")
             # 지운 항목의 번호와 때 (내용은 남기지 않는다). 다른 기기와 합칠 때 그쪽에서도 지우고, 지운 것이 되살아나지 않게 한다.
             self.db.execute("CREATE TABLE IF NOT EXISTS gone (uid TEXT PRIMARY KEY, tbl TEXT NOT NULL, deleted TEXT NOT NULL)")
+        self._absorb_stickies()
+
+    def _absorb_stickies(self) -> None:
+        """따로 있던 쪽지(1.12 이하)를 메모로 옮긴다. 글·색·만든 때·번호는 그대로다."""
+        if self.db.execute("SELECT 1 FROM stickies LIMIT 1").fetchone() is None:
+            return
+        self.keep_copy("쪽지 합치기 전")
+        with self.db:
+            self.db.execute("INSERT INTO notes (body, color, created, updated, uid) SELECT body, color, created, updated, uid FROM stickies "
+                            "WHERE trim(body) <> '' AND uid NOT IN (SELECT uid FROM notes) ORDER BY id")
+            self.db.execute("DELETE FROM stickies")
+            self.db.execute("UPDATE gone SET tbl = 'notes' WHERE tbl = 'stickies'")
 
     def close(self) -> None:
         self.db.close()
@@ -231,7 +243,6 @@ class Store:
                 ("contacts", "trim(name || org || dept || position || mobile || phone || email || memo) = ''"),
                 ("meetings", "trim(title || place || attendees || agenda || content || decisions) = '' "
                              "AND id NOT IN (SELECT meeting_id FROM actions) AND id NOT IN (SELECT meeting_id FROM inks)"),
-                ("stickies", "trim(body) = ''"),
                 ("actions", "meeting_id = 0 AND trim(task) = ''"),
             ):
                 for r in self.db.execute(f"SELECT id, uid, updated FROM {table} WHERE {blank}").fetchall():
@@ -310,7 +321,7 @@ class Store:
                 lines += ["", f"■ {label}", m[key].strip()]
         pages = self.ink_pages().get(meeting_id, 0)
         if pages:
-            lines += ["", f"■ 손글씨 메모 {pages}쪽 (업무수첩에 그림으로 있음)"]
+            lines += ["", f"■ 손글씨 메모 {pages}쪽 (서무비서에 그림으로 있음)"]
         todo = self.actions(meeting_id)
         if todo:
             lines += ["", "■ 할 일"]
@@ -495,7 +506,7 @@ class Store:
         if isinstance(data, dict) and data.get("app") == "worknote" and data.get("enc"):
             raise ValueError("암호가 걸린 옮기기 파일입니다. 암호를 넣어 주세요.")
         if not isinstance(data, dict) or data.get("app") != "worknote" or not isinstance(data.get("tables"), dict):
-            raise ValueError("업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.")
+            raise ValueError("서무비서에서 내보낸 옮기기 파일(.json)이 아닙니다.")
         self.keep_copy("합치기 전")
         added = updated = deleted = 0
         ids: dict[str, dict[int, int]] = {t: {} for t in SCHEMA}
@@ -503,7 +514,8 @@ class Store:
 
         def rows(table):
             got = data["tables"].get(table) or []
-            return [r for r in got if isinstance(r, dict)] if isinstance(got, list) else []
+            got = [r for r in got if isinstance(r, dict)] if isinstance(got, list) else []
+            return got + [{**r, "sticky": True} for r in rows("stickies")] if table == "notes" else got      # 옛 버전의 쪽지는 메모로 받는다
 
         def clean(table, r):
             out = {}
@@ -527,6 +539,7 @@ class Store:
                 uid, table, when = (_uid(g.get("uid")), g.get("table"), str(g.get("deleted") or "")) if isinstance(g, dict) else ("", "", "")
                 if not uid or not when:
                     continue
+                table = "notes" if table == "stickies" else table
                 if table == "inks":
                     here = self.db.execute("SELECT i.meeting_id, i.updated FROM inks i JOIN meetings m ON m.id = i.meeting_id WHERE m.uid = ?",
                                            [uid.removeprefix("ink:")]).fetchone()
@@ -551,7 +564,7 @@ class Store:
             gone = {r["uid"]: r["deleted"] for r in self.db.execute("SELECT uid, deleted FROM gone")}
 
             # 2) 저쪽에 있는 것
-            for table in ("notes", "contacts", "meetings", "stickies", "actions"):
+            for table in ("notes", "contacts", "meetings", "actions"):
                 mine: dict[str, list[dict]] = {}
                 by_uid: dict[str, dict] = {}
                 for r in self.all(table):
@@ -592,6 +605,8 @@ class Store:
                             self.db.execute(f"UPDATE {table} SET uid = ? WHERE id = ?", [uid, old["id"]])
                     if old is not None:
                         used.add(old["id"])
+                        if r.get("sticky"):             # 쪽지에는 없던 칸은 이쪽 것을 둔다
+                            values.update(title=old["title"], pinned=old["pinned"])
                         if stamp_u > old["updated"]:
                             sets = ", ".join(f"{c} = ?" for c in [*values, "updated"])
                             self.db.execute(f"UPDATE {table} SET {sets} WHERE id = ?", [*values.values(), stamp_u, old["id"]])
@@ -688,10 +703,10 @@ class Store:
     def restore(self, data: bytes) -> dict[str, int]:
         """백업 파일의 내용으로 지금 자료를 통째로 바꾼다. 바꾸기 전의 자료는 backups 에 남긴다.
 
-        업무수첩 백업이 아니거나 망가진 파일이면 ValueError (지금 자료는 그대로).
+        서무비서 백업이 아니거나 망가진 파일이면 ValueError (지금 자료는 그대로).
         """
         if not data.startswith(b"SQLite format 3\0"):
-            raise ValueError("업무수첩 백업 파일(.db)이 아닙니다.")
+            raise ValueError("서무비서 백업 파일(.db)이 아닙니다.")
         with tempfile.TemporaryDirectory() as tmp:
             incoming = Path(tmp) / "in.db"
             incoming.write_bytes(data)
@@ -705,7 +720,7 @@ class Store:
                 if not sound:
                     raise ValueError("백업 파일이 망가져 읽을 수 없습니다.")
                 if not {"notes", "contacts", "meetings"} <= tables:
-                    raise ValueError("업무수첩 백업 파일(.db)이 아닙니다.")
+                    raise ValueError("서무비서 백업 파일(.db)이 아닙니다.")
                 self.keep_copy("복원 전")
                 gone = [(r["uid"], r["tbl"]) for r in self.db.execute("SELECT uid, tbl FROM gone")]
                 source.backup(self.db)
