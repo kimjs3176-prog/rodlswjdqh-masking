@@ -71,3 +71,19 @@ test("많거나 이상한 글도 빨리 읽는다", () => {
   for (const unit of ["가", "1", "a", "서울 ", "a.", "010 ", " ", "\t", "1-"]) P.parse(unit.repeat(50000) + "x");
   assert.ok(Date.now() - t < 15000, `${Date.now() - t}ms`);
 });
+
+test("겹치는 연락처를 묶는다", () => {
+  const c = (id, o) => ({ id, name: "", org: "", dept: "", position: "", mobile: "", phone: "", email: "", memo: "", favorite: 0, ...o });
+  const list = [
+    c(1, { name: "홍길동", mobile: "010-1234-5678" }), c(2, { name: "홍 길동", org: "한국상사", mobile: "01012345678", email: "hong@example.com", memo: "전시회" }), c(3, { name: "홍길동", email: "HONG@example.com", phone: "02-111-2222", favorite: 1 }),
+    c(4, { name: "김영희", org: "가" }), c(5, { name: "김영희", mobile: "010-1111-2222" }),
+    c(6, { name: "박철수", mobile: "010-3333-4444", org: "가" }), c(7, { name: "박철수", mobile: "010-5555-6666", org: "나" }), c(8, { name: "박철수" }),
+    c(9, {}), c(10, {}), c(11, { name: "이하나", email: "info@example.com" }), c(12, { name: "최두리", email: "info@example.com" }),
+  ];
+  const g = P.twins(list);
+  assert.deepEqual(g.map((x) => [x.keep.id, x.rest.map((r) => r.id), x.sure]), [[3, [2, 1], true], [4, [5], false]]);
+  assert.deepEqual(g[0].values, { org: "한국상사", mobile: "01012345678", memo: "전시회" });
+  const many = Array.from({ length: 6000 }, (_, i) => c(i, { name: `사람${i % 3000}`, mobile: `010-${1000 + (i % 3000)}-0000` })), t = Date.now();
+  assert.equal(P.twins(many).length, 3000);
+  assert.ok(Date.now() - t < 2000, `${Date.now() - t}ms`);
+});

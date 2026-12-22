@@ -340,7 +340,25 @@ function fill(old, rec) {
   return out;
 }
 
-const api = { FIELDS, parse, samePerson, fill };
+// 겹치는 연락처 묶음 [{ keep: 남길 것, rest: 합칠 것들, values: 남길 것에 더할 값, sure }]. sure 는 휴대전화나 메일까지 같은 묶음
+function twins(list) {
+  const full = (c) => FIELDS.filter((k) => c[k]).length, groups = [], known = new Map();
+  const marks = (r) => [r.name?.trim() && `n${r.name.replace(/\s/g, '')}`, digits(r.mobile || '') && `m${digits(r.mobile)}`, r.email && `e${r.email.toLowerCase()}`].filter(Boolean);
+  const order = [...list].sort((a, b) => (b.favorite || 0) - (a.favorite || 0) || full(b) - full(a) || a.id - b.id);      // 많이 적힌 것에 합친다
+  for (const c of order) {
+    if (!marks(c).length) continue;
+    const near = [...new Set(marks(c).flatMap((m) => known.get(m) || []))].filter((g) => samePerson(g.all, c));
+    const exact = near.filter((g) => same(g.all, c));
+    const to = exact.length === 1 ? exact[0] : !exact.length && near.length === 1 ? near[0] : null;      // 여럿과 맞으면 누구인지 알 수 없다
+    if (to) { to.sure &&= exact.length === 1; to.rest.push(c); Object.assign(to.all, fill(to.all, c)); } else if (!near.length) groups.push({ keep: c, rest: [], all: { ...c }, sure: true });
+    const g = to || (near.length ? null : groups.at(-1));
+    if (g) for (const m of marks(g.all)) { const at = known.get(m); if (!at) known.set(m, [g]); else if (at.length < 50 && !at.includes(g)) at.push(g); }
+  }
+  return groups.filter((g) => g.rest.length).map(({ keep, rest, all, sure }) => ({ keep, rest, sure,
+    values: Object.fromEntries([...FIELDS.filter((k) => all[k] !== keep[k]).map((k) => [k, all[k]]), ...(rest.some((c) => c.favorite) && !keep.favorite ? [['favorite', 1]] : [])]) }));
+}
+
+const api = { FIELDS, parse, samePerson, fill, twins };
 if (typeof window !== 'undefined') window.People = api;
 if (typeof module !== 'undefined') module.exports = api;
 })();

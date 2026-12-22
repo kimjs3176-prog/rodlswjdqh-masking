@@ -790,7 +790,7 @@ function contactsPage(id) {
   split({
     title: '연락처', addLabel: '새 연락처', view, placeholder: '이름·소속·전화번호·첫소리(ㅎㄱㄷ)', empty: '아직 연락처가 없습니다',
     onAdd: async () => { view.q = ''; go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); },
-    chips: () => [h('button', { class: 'chip', type: 'button', title: '명함, 메일 서명, 메신저 글, 엑셀 표를 그대로 붙여 넣으면 나눠 담습니다', onclick: () => pasteContacts() }, '붙여넣기로 추가'),
+    chips: () => [mergeChip(), h('button', { class: 'chip', type: 'button', title: '명함, 메일 서명, 메신저 글, 엑셀 표를 그대로 붙여 넣으면 나눠 담습니다', onclick: () => pasteContacts() }, '붙여넣기로 추가'),
       MOBILE ? null : h('button', { class: 'chip', type: 'button', title: '엑셀 CSV, 휴대전화·아웃룩·구글에서 내보낸 vCard(.vcf)', onclick: () => picker.click() }, '가져오기'),
       h('button', { class: 'chip', type: 'button', title: '엑셀에서 바로 열립니다', onclick: () => download('contacts.csv') }, '엑셀로 내보내기'),
       h('button', { class: 'chip', type: 'button', title: '휴대전화·아웃룩·구글 주소록에 넣을 수 있는 vCard(.vcf)', onclick: () => download('contacts.vcf') }, '휴대폰 주소록으로 내보내기'), picker],
@@ -830,6 +830,60 @@ function contactsPage(id) {
           field('메모', growing(h('textarea', { rows: 3, value: c.memo, placeholder: '만난 자리, 담당 업무, 기억할 것', oninput: (e) => { edit('contacts', c, { memo: e.target.value }); } })), 'wide')));
     },
   });
+}
+
+function mergeChip() {                           // 여러 번 가져와 같은 사람이 겹쳤을 때만 나온다
+  const n = People.twins(S.contacts).reduce((sum, g) => sum + g.rest.length, 0);
+  return n ? h('button', { class: 'chip', id: 'merge', type: 'button', title: '같은 사람으로 보이는 연락처를 하나로 합칩니다', onclick: () => mergeContacts() }, `겹치는 연락처 ${n}개`) : null;
+}
+async function mergeContacts() {
+  if ($('.scrim')) return;
+  await flushAll();
+  const groups = People.twins(S.contacts).map((g) => ({ ...g, on: g.sure }));
+  if (!groups.length) { toast('겹치는 연락처가 없습니다'); return; }
+  groups.sort((a, b) => b.sure - a.sure);
+  const labels = Object.fromEntries([...PEOPLE_FIELDS, ['memo', '메모'], ['favorite', '즐겨찾기']]);
+  const line = (c) => [[c.org, c.dept, c.position].filter(Boolean).join(' '), c.mobile, c.phone, c.email].filter(Boolean).join(' · ') || firstLine(c.memo || '', '이름만 있음');
+  const button = h('button', { class: 'btn primary', type: 'button', onclick: save });
+  const count = () => { const n = groups.filter((g) => g.on).length; button.textContent = n ? `${n}명 합치기` : '합칠 사람 없음'; button.disabled = !n; };
+  async function save() {
+    button.disabled = true;
+    const done = [];
+    let failed = '';
+    try {
+      for (const g of groups.filter((x) => x.on)) {
+        const step = { g, before: Object.fromEntries(Object.keys(g.values).map((k) => [k, g.keep[k]])), gone: [] };
+        done.push(step);
+        if (Object.keys(g.values).length) { edit('contacts', g.keep, g.values); await flushAll(); }      // 옮겨 적은 것이 저장된 뒤에 지운다
+        for (const c of g.rest) { await api('delete', { table: 'contacts', id: c.id }); step.gone.push(c); S.contacts = S.contacts.filter((x) => x !== c); }
+      }
+    } catch (e) { failed = e.message || '저장하지 못했습니다.'; }
+    closeScrim();
+    const n = done.reduce((sum, d) => sum + d.gone.length, 0);
+    if (n) go('contacts', done[0].g.keep.id);
+    render();
+    if (failed) toast(`나머지는 합치지 못했습니다. ${failed}`, null, null, 7000);
+    if (n) toast(`${done.filter((d) => d.gone.length).length}명을 하나씩으로 합쳤습니다`, '되돌리기', async () => {
+      for (const d of done) { for (const c of d.gone) await bringBack(c.uid).catch(() => create('contacts', valuesOf(c))); if (Object.keys(d.before).length) edit('contacts', d.g.keep, d.before); }
+      await flushAll();
+      render();
+    }, 10000);
+  }
+  const row = (g) => {
+    const more = Object.keys(g.values).map((k) => labels[k]);
+    const el = h('li', { class: `people-row merge-row ${g.on ? '' : 'off'}` },
+      h('input', { type: 'checkbox', class: 'check', checked: g.on, 'aria-label': `${g.keep.name || '이름 없음'} 합치기`, onchange: (e) => { g.on = e.target.checked; el.classList.toggle('off', !g.on); count(); } }),
+      h('div', { class: 'people-body' }, h('strong', null, g.keep.name || '이름 없음'), g.sure ? null : h('span', { class: 'people-tag' }, '이름만 같음'),
+        h('div', { class: 'merge-line' }, line(g.keep)), g.rest.map((c) => h('div', { class: 'merge-line from' }, `+ ${line(c)}`)),
+        h('div', { class: 'sub' }, more.length ? `${more.join('·')}에 더합니다` : '새로 더할 내용은 없습니다')));
+    return el;
+  };
+  openScrim(h('div', { class: 'palette dialog people-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '겹치는 연락처 합치기' }, h('h2', null, '겹치는 연락처 합치기'),
+    h('p', { class: 'sub' }, '맨 윗줄에 나머지를 합칩니다. 빈 칸만 채우고, 다른 번호나 메일은 메모에 적습니다. 합친 연락처는 30일 동안 ‘지운 항목’에 있습니다.'),
+    h('ul', { class: 'people-list' }, groups.map(row)),
+    h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기'), button)));
+  count();
+  (button.disabled ? $('.people-dialog .check') : button).focus();
 }
 
 // 붙여 넣은 글에서 연락처를 뽑아 확인하고 넣는다 (읽는 규칙은 people.js)
@@ -2205,6 +2259,7 @@ function openPalette() {
     { kind: '만들기', title: '새 메모', run: async () => { go('notes', (await create('notes', { color: 'yellow' })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '새 연락처', run: async () => { go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '연락처 붙여넣기로 추가', run: () => { go('contacts'); requestAnimationFrame(() => pasteContacts()); } },
+    { kind: '도구', title: '겹치는 연락처 합치기 (중복 정리)', run: () => { go('contacts'); requestAnimationFrame(() => mergeContacts()); } },
     { kind: '이동', title: '포스트잇 판', run: () => { S.settings.note_view = 'board'; setting('note_view', 'board').catch(() => {}); go('notes'); } },
     { kind: '만들기', title: '새 회의록', run: async () => { const d = new Date(); go('meetings', (await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),

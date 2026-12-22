@@ -649,6 +649,11 @@ body.inking { overflow: hidden; }
 .people-row .people-field .input:focus { border-color: var(--pen); }
 .f-email { grid-column: span 2; }
 .f-memo { grid-column: 1 / -1; }
+.merge-row .check { margin-top: 3px; }
+.merge-row.off .people-body { opacity: .6; }
+.merge-row .people-tag { margin-left: 8px; font-size: 12px; }
+.merge-line { font-size: 14px; overflow-wrap: anywhere; }
+.merge-line.from { color: var(--sub); }
 .people-left { font-size: 13px; color: var(--sub); }
 .people-left pre { margin: 6px 0 0; max-height: 110px; overflow: auto; white-space: pre-wrap; font: inherit; }
 .dialog.people-dialog:has(.people-left) { grid-template-rows: auto auto minmax(0, 1fr) auto auto; }
