@@ -14,23 +14,22 @@ async function repath(from, to) {                // 고정·최근 목록에 적
 let cutFile = null;
 async function moveTo(fs, folder, done, number) {
   const moved = [], taken = [], failed = [];
-  for (const f of fs) {
-    if (f.folder === folder) continue;
+  await eachWithCount(fs.filter((f) => f.folder !== folder), '옮기는 중', async (f) => {
     try { const r = await api('move', { path: f.path, folder, number }); if (r.taken) taken.push(f); else { moved.push([f, r.path]); await repath(f.path, r.path); } } catch (e) { failed.push(`${f.name}: ${e.message}`); }
-  }
+  });
   if (moved.length) {
     await setting('move_folders', JSON.stringify([folder, ...jsonSetting('move_folders').filter((p) => p !== folder)].slice(0, 6))).catch(() => {});
     done(moved.map(([f]) => f));
     toast(`${manyNames(moved.map(([f]) => f))}${moved.length > 1 ? '를' : ' 을'} ‘${baseName(folder)}’ 폴더로 옮겼습니다`, '되돌리기', async () => {
       let stuck = '';
-      for (const [f, now] of moved) {
+      await eachWithCount(moved, '되돌리는 중', async ([f, now]) => {
         try {
           const back = await api('move', { path: now, folder: f.folder });
-          if (back.taken) { stuck = '원래 폴더에 같은 이름의 파일이 생겨 되돌리지 못한 것이 있습니다'; continue; }
+          if (back.taken) { stuck = '원래 폴더에 같은 이름의 파일이 생겨 되돌리지 못한 것이 있습니다'; return; }
           await repath(now, back.path);
           if (back.path !== f.path) toast(`‘${baseName(back.path)}’ 이름으로 되돌렸습니다`);
         } catch (e) { stuck = e.message; }
-      }
+      });
       if (stuck) toast(stuck, null, null, 7000);
       done(moved.map(([f]) => f));
     });
@@ -58,7 +57,7 @@ function trashFile(fs, done) {
   askSure(fs.length > 1 ? `파일 ${fs.length}개를 휴지통으로 옮길까요?` : '파일을 휴지통으로 옮길까요?', [...fs.slice(0, 5).map((f) => f.name), fs.length > 5 ? `외 ${fs.length - 5}개` : '', fs.length === 1 ? fs[0].folder : '',
     fs.some((f) => /onedrive/i.test(f.folder)) ? '원드라이브 폴더의 파일이라 다른 기기와 원드라이브에서도 지워집니다.' : '', '잘못 지웠으면 Windows 휴지통에서 되살릴 수 있습니다.'].filter(Boolean), '휴지통으로', async () => {
     const gone = [], failed = [];
-    for (const f of fs) { try { await api('trash', { path: f.path }); gone.push(f); await repath(f.path); } catch (e) { failed.push(`${f.name}: ${e.message}`); } }
+    await eachWithCount(fs, '휴지통으로 옮기는 중', async (f) => { try { await api('trash', { path: f.path }); gone.push(f); await repath(f.path); } catch (e) { failed.push(`${f.name}: ${e.message}`); } });
     if (gone.length) { toast(`${manyNames(gone)}${gone.length > 1 ? '를' : ' 을'} 휴지통으로 옮겼습니다`); done(gone); }
     if (failed.length) toast(failed.length === 1 ? failed[0] : `${failed.length}개는 지우지 못했습니다. ${failed[0]}`, null, null, 7000);
   });

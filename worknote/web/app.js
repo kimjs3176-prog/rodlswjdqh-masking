@@ -240,6 +240,16 @@ function toast(message, action, fn, ms) {
   $('#toasts').append(el);
   setTimeout(() => el.remove(), ms || (action ? 7000 : 2600));
 }
+// 여러 개를 처리하는 동안 어디까지 했는지 보여 준다. 금방 끝나면 나오지 않는다
+async function eachWithCount(list, doing, fn) {
+  const el = h('div', { class: 'toast', role: 'status' }), since = Date.now();
+  try {
+    for (const [i, x] of list.entries()) {
+      if (Date.now() - since > 400) { el.textContent = `${doing} ${i + 1} / ${list.length}`; if (!el.isConnected) $('#toasts').append(el); }
+      await fn(x);
+    }
+  } finally { el.remove(); }
+}
 // 어디서든 처리하지 못한 실패는 조용히 넘기지 않고 알린다
 window.addEventListener('unhandledrejection', (e) => {
   e.preventDefault();
@@ -495,9 +505,13 @@ function noteBoard() {
   };
   const pad = () => h('div', { class: 'sticky-pad' }, h('button', { class: 'sticky new', type: 'button', onclick: () => add('yellow') }, h('b', null, '새 메모'), h('span', null, '눌러서 한 장 떼기')),
     h('div', { class: 'pad-colors', role: 'group', 'aria-label': '다른 색으로 새 메모' }, COLORS.slice(1).map((c) => h('button', { type: 'button', title: `${COLOR_NAMES[c]} 포스트잇`, 'aria-label': `${COLOR_NAMES[c]} 새 메모`, style: `background:var(--sticky-${c})`, onclick: () => add(c) }))));
+  // 길이가 다른 종이가 빈자리 없이 붙게 키만큼 칸을 준다
+  const fit = new ResizeObserver((list) => { for (const { target } of list) target.style.gridRowEnd = `span ${Math.ceil((target.offsetHeight + 28) / 4)}`; });
   function draw() {
+    fit.disconnect();
     const all = sorted.notes().filter((n) => (!view.tag || tagsOf(n).includes(view.tag)) && matches(textOf(n, ['title', 'body']), view.q));
     board.replaceChildren(...[pad(), ...all.slice(0, limit).map(card)]);
+    for (const el of board.children) fit.observe(el);
     more.hidden = all.length <= limit;
     more.textContent = `더 보기 (${all.length - limit}개 남음)`;
     none.hidden = !!all.length || !(view.q || view.tag);
@@ -985,7 +999,7 @@ function filesPage() {
   const types = h('div', { class: 'chips' });
   const button = h('button', { class: 'btn primary', type: 'button' });
   const input = h('input', { class: 'input', type: 'search', placeholder: '파일 이름 (예: 출장 보고서, ㅊㅈㅂㄱㅅ, *.hwp, 보고서 -임시)', value: view.text, 'aria-label': '찾을 말',
-    oninput: (e) => { view.text = e.target.value; view.deep = []; view.limit = 200; clearTimeout(findTimer); findTimer = setTimeout(instant, 130); } });
+    oninput: (e) => { view.text = e.target.value; view.deep = []; view.picked?.clear(); view.limit = 200; clearTimeout(findTimer); findTimer = setTimeout(instant, 130); } });
   const idle = () => !view.text.trim() && view.type === '모든 파일' && !view.period;
   const pins = () => jsonSetting('file_pins');
 
@@ -1051,6 +1065,7 @@ function filesPage() {
       onkeydown: (e) => {
         if (e.target !== e.currentTarget) return;
         const key = e.key.toLowerCase();
+        if (e.key === 'Escape' && !view.preview && picked.size) { picked.clear(); mark(); return; }
         if (e.key === 'F2') { e.preventDefault(); pick(f); renameFile(box, f, renamed); return; }
         if (e.key === 'Delete') { e.preventDefault(); trashFile(together(f), left); return; }
         if (e.ctrlKey && key === 'a') { e.preventDefault(); (view.shown || []).forEach((x) => picked.add(x.path)); mark(); return; }

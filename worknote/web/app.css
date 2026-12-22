@@ -183,7 +183,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .board-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 18px; }
 .board-bar .filter { max-width: 320px; margin: 0; }
 /* 포스트잇: 위쪽 풀 붙은 자리는 조금 어둡고, 아래 끝은 들려서 그림자가 진다 */
-.board { display: grid; grid-template-columns: repeat(auto-fill, minmax(224px, 1fr)); gap: 30px 26px; padding: 8px 4px 30px; align-items: start; }
+.board { display: grid; grid-template-columns: repeat(auto-fill, minmax(224px, 1fr)); gap: 0 26px; grid-auto-rows: 4px; grid-auto-flow: dense; padding: 8px 4px 2px; align-items: start; }
 .sticky { position: relative; z-index: 0; display: flex; flex-direction: column; min-height: 224px; padding: 30px 16px 8px; color: var(--sticky-ink); transform: rotate(var(--tilt, 0deg)); transition: transform .16s ease-out; }
 .sticky::after { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: 1px 1px 70px 2px / 1px 1px 9px 2px;
   background: linear-gradient(rgba(60, 40, 0, .1), rgba(60, 40, 0, .035) 26px, transparent 27px), linear-gradient(168deg, transparent 55%, rgba(255, 255, 255, .3)), var(--paper); box-shadow: 0 1px 2px rgba(40, 35, 10, .16); }
@@ -240,7 +240,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .cards.notes.hand .t { font-size: 23px; font-weight: 400; line-height: 1.15; } .cards.notes.hand .d { font-size: 19px; line-height: 1.2; }
 :root[data-theme="dark"] :is(.sheet.note, .floating, .cards.notes .card), :root[data-theme="dark"] .sticky::after { filter: brightness(.93); }
 :root[data-theme="dark"] .sticky::before { box-shadow: 0 13px 14px rgba(0, 0, 0, .7); }
-@media (max-width: 560px) { .board { gap: 24px; } .sticky { min-height: 150px; } .sticky textarea { min-height: 64px; } .sticky-pad .sticky.new { min-height: 128px; padding-bottom: 46px; } }
+@media (max-width: 560px) { .sticky { min-height: 150px; } .sticky textarea { min-height: 64px; } .sticky-pad .sticky.new { min-height: 128px; padding-bottom: 46px; } }
 @media (hover: none) { .sticky-tools { opacity: 1; position: static; flex: 1; margin: 0 -6px; } .sticky-when { display: none; } .sticky-pin { opacity: .45; } }
 
 /* ---------- 파일 찾기 */
