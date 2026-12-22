@@ -6,6 +6,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import secrets
 import shutil
 import struct
@@ -52,6 +53,36 @@ def move_file(path: str, folder: str, number: bool = False) -> str:
     return dest
 
 
+_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_KEPT = re.compile(r"(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$")        # 윈도우가 장치 이름으로 쓰는 말
+
+
+def rename_file(path: str, name: str) -> str:
+    """같은 폴더 안에서 이름만 바꾼다. 있는 파일은 덮어쓰지 않는다."""
+    path, name = os.path.abspath(path), name.strip()
+    if not name or name in (".", "..") or name.endswith("."):
+        raise OSError("쓸 수 없는 이름입니다")
+    if _BAD.search(name):
+        raise OSError('이름에 \\ / : * ? " < > | 는 쓸 수 없습니다')
+    if _KEPT.match(name):
+        raise OSError("윈도우가 따로 쓰는 이름이라 붙일 수 없습니다")
+    dest = os.path.join(os.path.dirname(path), name)
+    if dest == path:
+        return path
+    same = os.path.lexists(dest) and os.path.samefile(path, dest)            # 큰 글자·작은 글자만 바꾼 것
+    if os.path.lexists(dest) and not same:
+        raise NameTaken("같은 이름의 파일이 있습니다")
+    try:
+        os.rename(path, dest)
+    except FileExistsError:
+        raise NameTaken("같은 이름의 파일이 있습니다") from None
+    except PermissionError:
+        raise OSError("이름을 바꾸지 못했습니다. 파일이 다른 프로그램에서 열려 있거나 권한이 없습니다") from None
+    except OSError as e:
+        raise OSError("이름이 너무 길거나 쓸 수 없는 글자가 있습니다" if e.errno in (errno.ENAMETOOLONG, errno.EINVAL) else str(e.strerror or e)) from None
+    return dest
+
+
 def _across(path: str, dest: str) -> None:
     """복사가 온전히 끝난 뒤에만 원래 파일을 지운다. 지우지 못하면 사본을 거두어 둘로 늘지 않게 한다."""
     part = os.path.join(os.path.dirname(dest), f".{secrets.token_hex(6)}.part")
@@ -75,8 +106,8 @@ def drop_files(paths: list[str]) -> bytes:
     return struct.pack("<IiiII", 20, 0, 0, 0, 1) + ("\0".join(paths) + "\0\0").encode("utf-16-le")
 
 
-def cut(path: str) -> None:
-    """탐색기의 '잘라내기'와 같게 클립보드에 올린다. 붙여 넣기 전까지 파일은 그대로 있다."""
+def cut(paths: list[str], copy: bool = False) -> None:
+    """탐색기의 '잘라내기'(copy 면 '복사')와 같게 클립보드에 올린다. 붙여 넣기 전까지 파일은 그대로 있다."""
     if sys.platform != "win32":
         raise OSError("잘라내기는 Windows 에서만 됩니다")
     import ctypes
@@ -112,8 +143,8 @@ def cut(path: str) -> None:
             raise OSError("다른 프로그램이 클립보드를 쓰고 있습니다. 잠시 뒤 다시 눌러 주세요")
         try:
             user.EmptyClipboard()
-            put(user.RegisterClipboardFormatW("Preferred DropEffect"), struct.pack("<I", 2))        # 2 = 옮기기 (복사가 아니라)
-            put(15, drop_files([os.path.abspath(path)]))                 # CF_HDROP
+            put(user.RegisterClipboardFormatW("Preferred DropEffect"), struct.pack("<I", 5 if copy else 2))        # 2 = 옮기기, 5 = 복사·연결
+            put(15, drop_files([os.path.abspath(p) for p in paths]))                 # CF_HDROP
         except OSError:
             user.EmptyClipboard()               # 반쯤 올라간 것이 '복사'로 붙지 않게
             raise

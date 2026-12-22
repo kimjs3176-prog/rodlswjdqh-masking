@@ -235,7 +235,7 @@ def selftest() -> int:
         try:
             with urllib.request.urlopen(f"{base}/?t={api.token}", timeout=10) as r:
                 page = r.read().decode("utf-8")
-            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "duplicatespage.js", "app.css", "fonts/PretendardVariable.woff2"):
+            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "explorer.js", "duplicatespage.js", "app.css", "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2"):
                 with urllib.request.urlopen(f"{base}/{name}", timeout=10) as r:
                     if len(r.read()) < 1000:
                         return 6

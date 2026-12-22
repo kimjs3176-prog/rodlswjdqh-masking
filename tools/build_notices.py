@@ -94,7 +94,7 @@ def notice() -> str:
 소스 코드: {REPO_URL}
 이 버전의 소스: {REPO_URL}/releases/tag/worknote-v{__version__}
 
-이 프로그램에는 PyMuPDF(AGPL-3.0), openpyxl(MIT), Pillow(MIT-CMU), Pretendard 글꼴(OFL-1.1),
+이 프로그램에는 PyMuPDF(AGPL-3.0), openpyxl(MIT), Pillow(MIT-CMU), Pretendard·나눔손글씨 펜 글꼴(OFL-1.1),
 Tesseract 언어 데이터(Apache-2.0), Anthropic Python SDK(Apache-2.0) 등 제3자 구성 요소가 포함되어 있습니다."""
 
 
@@ -118,7 +118,9 @@ def main(out: Path) -> None:
         texts.append((name, lic))
 
     lines.append("- Pretendard 1.3.9 (화면 글꼴)  소스: https://github.com/orioncactus/pretendard")
+    lines.append("- 나눔손글씨 펜 (포스트잇 글씨)  소스: https://hangeul.naver.com/font")
     texts.append(("Pretendard 1.3.9", "../worknote/web/fonts/OFL.txt"))
+    texts.append(("나눔손글씨 펜", "../worknote/web/fonts/OFL-NanumPen.txt"))
     for name, url in _form_sources():
         lines.append(f"- {name} (한글 서식의 틀)  소스: {url}")
         texts.append((f"{name} (한글 서식의 틀)", f"forms/{name}.txt"))

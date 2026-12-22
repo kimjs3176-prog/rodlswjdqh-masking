@@ -61,6 +61,7 @@ PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브�
 | 구성 요소 | 용도 | 저작권자 | 라이선스 | 전문 | 소스 |
 |---|---|---|---|---|---|
 | Pretendard 1.3.9 | 화면 글꼴 (`worknote/web/fonts`) | Kil Hyung-jin | SIL Open Font License 1.1 | [worknote/web/fonts/OFL.txt](worknote/web/fonts/OFL.txt) | https://github.com/orioncactus/pretendard |
+| 나눔손글씨 펜 (Nanum Pen Script) | 포스트잇 글씨 (`worknote/web/fonts`, woff2 로 바꿔 담음) | NHN Corporation, Sandoll Communications | SIL Open Font License 1.1 | [worknote/web/fonts/OFL-NanumPen.txt](worknote/web/fonts/OFL-NanumPen.txt) | https://hangeul.naver.com/font |
 
 ### 서무비서의 한글 서식 (`worknote/form_files/`)
 

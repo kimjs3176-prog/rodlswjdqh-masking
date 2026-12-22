@@ -84,11 +84,11 @@ def test_index_follows_the_move_and_back(two, tmp_path, monkeypatch):
             with pytest.raises(ApiError):
                 api.do_move({"path": bad, "folder": str(b)})
         cut = []
-        api.cutter = cut.append
+        api.cutter = lambda paths, copied: cut.append((paths, copied))
         api.do_cut({"path": new})
-        assert cut == [new] and api.do_gone({"path": new}) == {"gone": False}
+        assert cut == [([new], False)] and api.do_gone({"paths": [new]}) == {"gone": []}
         os.remove(new)                                          # 탐색기에 붙여 넣은 것과 같다
-        assert api.do_gone({"path": new}) == {"gone": True} and new not in find()
+        assert api.do_gone({"paths": [new]}) == {"gone": [new]} and new not in find()
     finally:
         store.close()
 
@@ -134,14 +134,14 @@ def test_finds_the_open_explorer_window(two):
 @pytest.mark.skipif(sys.platform == "win32", reason="윈도우에서는 된다")
 def test_cut_needs_windows(two):
     with pytest.raises(OSError):
-        moving.cut(str(two[0] / "보고서.txt"))
+        moving.cut([str(two[0] / "보고서.txt")])
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="윈도우 클립보드와 탐색기")
 def test_cut_then_paste_in_explorer_moves(two):
     """탐색기가 쓰는 그 '붙여넣기'로 폴더에 붙이면 파일이 옮겨진다."""
     a, b = two
-    moving.cut(str(a / "보고서.txt"))
+    moving.cut([str(a / "보고서.txt")])
     script = ("Add-Type -AssemblyName System.Windows.Forms; $d=[Windows.Forms.Clipboard]::GetDataObject();"
               "$m=$d.GetData('Preferred DropEffect'); if($m.ReadByte() -ne 2){exit 3}; if($d.GetFileDropList().Count -ne 1){exit 4};"
               "(New-Object -ComObject Shell.Application).NameSpace($env:TO).Self.InvokeVerb('Paste');"
@@ -149,3 +149,41 @@ def test_cut_then_paste_in_explorer_moves(two):
     done = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", script], env={**os.environ, "TO": str(b), "WANT": str(b / "보고서.txt")}, capture_output=True, timeout=90)
     assert done.returncode == 0, (done.returncode, done.stdout[-800:], done.stderr[-800:])
     assert (b / "보고서.txt").read_text("utf-8") == "새것" and not (a / "보고서.txt").exists()
+
+
+def test_rename_keeps_other_files_and_checks_the_name(two, tmp_path, monkeypatch):
+    a, _ = two
+    path = str(a / "보고서.txt")
+    (a / "있음.txt").write_text("있던 것", "utf-8")
+    with pytest.raises(moving.NameTaken):
+        moving.rename_file(path, "있음.txt")
+    for bad in ("", " ", "..", "가/나.txt", "가\\나.txt", 'a"b.txt', "con.txt", "NUL", "끝점.", "a:b", "가\n.txt"):
+        with pytest.raises(OSError):
+            moving.rename_file(path, bad)
+    assert (a / "있음.txt").read_text("utf-8") == "있던 것" and os.path.exists(path)
+    new = moving.rename_file(path, " 새 보고서.TXT ")
+    assert new == str(a / "새 보고서.TXT") and moving.rename_file(new, "새 보고서.txt") == str(a / "새 보고서.txt")       # 큰 글자·작은 글자만 바꾸기
+    assert sorted(os.listdir(a)) == ["새 보고서.txt", "있음.txt"]
+
+    monkeypatch.setenv("WORKNOTE_HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    store = Store(tmp_path / "home" / "w.db")
+    api = Api(store, "t")
+    try:
+        api.index.ensure([str(tmp_path)])
+        api.index.wait()
+        now = api.do_rename({"path": str(a / "새 보고서.txt"), "name": "계약서.txt"})["path"]
+        found = lambda q: [h["name"] for h in api.index.find(q)["hits"]]
+        assert found("계약서") == ["계약서.txt"] and found("보고서") == []
+        assert api.do_rename({"path": now, "name": "있음.txt"}) == {"taken": True}
+        with pytest.raises(ApiError):
+            api.do_rename({"path": str(store.path), "name": "x.db"})
+        api.do_rename({"path": now, "name": "새 보고서.txt"})
+        assert found("보고서") == ["새 보고서.txt"] and found("계약서") == []
+        dragged = []
+        api.dragger = lambda paths: dragged.append(paths) or "drop"
+        assert api.do_drag({"paths": [str(a / "있음.txt")]}) == {"state": "drop"} and dragged == [[str(a / "있음.txt")]]
+        with pytest.raises(ApiError):
+            api.do_drag({"paths": [str(store.path)]})
+    finally:
+        store.close()

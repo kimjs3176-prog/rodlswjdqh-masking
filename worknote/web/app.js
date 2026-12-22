@@ -30,8 +30,9 @@ const ICONS = {
 };
 const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'], ['files', '파일 찾기'], ['forms', '서식'], ['tools', '문서 도구']]
   .filter(([key]) => !MOBILE || !['company', 'files', 'forms', 'tools'].includes(key));      // 기업조회·파일 찾기·서식·문서 도구는 PC 에서만
-const COLORS = ['yellow', 'pink', 'green', 'blue', 'lilac'];
-const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', lilac: '보라' };
+const COLORS = ['yellow', 'pink', 'green', 'blue', 'orange', 'lilac'];
+const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', orange: '살구', lilac: '보라' };
+const paperOf = (n) => (COLORS.includes(n.color) ? n.color : 'yellow');      // 색을 고르지 않은 메모는 노란 포스트잇
 const TEMPLATES = [
   { name: '빈 회의록', hint: '처음부터 적기', values: {} },
   { name: '주간 회의', hint: '지난주 · 이번 주 · 이슈', values: { title: '주간 회의', agenda: '1. 지난주 한 일\n2. 이번 주 할 일\n3. 이슈·건의' } },
@@ -214,7 +215,7 @@ async function remove(table, rec, label) {       // 바로 지우고, 되돌릴 
     const back = await create(table, valuesOf(rec));
     for (const a of actions) await create('actions', { ...valuesOf(a), meeting_id: back.id });
     if (ink) { const r = await api('ink_set', { id: back.id, data: ink }); (S.ink_pages ||= {})[back.id] = r.pages; }
-    if (['notes', 'contacts', 'meetings'].includes(table) && !(table === 'notes' && S.settings.note_view === 'board' && !route().id)) go(table, back.id); else render();
+    if (['notes', 'contacts', 'meetings'].includes(table) && !(table === 'notes' && noteView() === 'board' && !route().id)) go(table, back.id); else render();
   });
 }
 function saveBlob(blob, filename) {
@@ -383,7 +384,7 @@ function homePage() {
           doneTasks())),
       h('div', null,
         h('section', { class: 'block', style: 'margin-top:0' }, h('h2', null, pinned.length ? '고정한 메모' : '최근 메모'),
-          notes.length ? h('div', { class: 'cards' }, notes.map((n) => h('a', { class: 'card', href: `#/notes/${n.id}` }, h('div', { class: 't' }, noteTitle(n)), h('div', { class: 'd' }, n.title.trim() ? n.body : n.body.split('\n').slice(1).join('\n')))))
+          notes.length ? h('div', { class: `cards notes ${handFont() ? 'hand' : ''}` }, notes.map((n) => h('a', { class: 'card', style: `--paper:var(--sticky-${paperOf(n)})`, href: `#/notes/${n.id}` }, h('div', { class: 't' }, noteTitle(n)), h('div', { class: 'd' }, n.title.trim() ? n.body : n.body.split('\n').slice(1).join('\n')))))
             : h('p', { class: 'sub' }, '아직 메모가 없습니다. 위 칸에 적어 보세요.')),
         favoritesBlock(), recentMeetingsBlock())),
     MOBILE ? h('p', { class: 'device-note' }, `v${S.version} · 자료는 이 기기에만 저장됩니다. ${S.settings.last_sent ? `PC로 보낸 날: ${dayLabel(S.settings.last_sent)}. ` : ''}`,
@@ -451,8 +452,14 @@ function recentMeetingsBlock() {
 // ====================================================================== 메모
 
 const CAN_FLOAT = 'documentPictureInPicture' in window;
-const noteViews = () => h('div', { class: 'chips', role: 'group', 'aria-label': '보는 방법' }, [['', '목록'], ['board', '쪽지판']].map(([key, label]) => h('button', { class: 'chip', type: 'button',
-  'aria-pressed': String((S.settings.note_view || '') === key), onclick: () => { S.settings.note_view = key; setting('note_view', key).catch(() => {}); go('notes'); } }, label)));
+const noteView = () => S.settings.note_view ?? 'board';      // 고른 적이 없으면 포스트잇 판
+const handFont = () => S.settings.note_font !== 'plain';
+const fontSwitch = () => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(handFont()), title: '끄면 다른 화면과 같은 바른 글씨로 보입니다',
+  onclick: () => { S.settings.note_font = handFont() ? 'plain' : 'hand'; setting('note_font', S.settings.note_font).catch(() => {}); render(); } }, '손글씨체');
+const colorDots = (n, done) => h('span', { class: 'dots', role: 'group', 'aria-label': '종이 색' }, COLORS.map((c) => h('button', { class: 'dot', type: 'button', title: COLOR_NAMES[c], 'aria-label': COLOR_NAMES[c], 'aria-pressed': String(paperOf(n) === c), style: `background:var(--sticky-${c})`,
+  onclick: (e) => { edit('notes', n, { color: c }); for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); done(c); } })));
+const noteViews = () => h('div', { class: 'chips', role: 'group', 'aria-label': '보는 방법' }, [['board', '포스트잇'], ['', '목록']].map(([key, label]) => h('button', { class: 'chip', type: 'button',
+  'aria-pressed': String(noteView() === key), onclick: () => { S.settings.note_view = key; setting('note_view', key).catch(() => {}); go('notes'); } }, label)));
 const noteTags = (view) => {
   const count = new Map();
   S.notes.forEach((n) => tagsOf(n).forEach((t) => count.set(t, (count.get(t) || 0) + 1)));
@@ -460,28 +467,37 @@ const noteTags = (view) => {
   return [...count].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([t]) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.tag === t), onclick: () => { view.tag = view.tag === t ? '' : t; render(); } }, `#${t}`));
 };
 
-// 쪽지판: 같은 메모를 붙여 놓은 쪽지처럼 한눈에 보고 그 자리에서 고친다
+// 포스트잇 판: 메모를 붙여 놓고 그 자리에서 고친다. 새 메모는 왼쪽 위 뭉치에서 한 장 떼어 쓴다
 const BOARD_STEP = 60;
 function noteBoard() {
   const view = V.notes;
   let limit = BOARD_STEP;
-  const board = h('div', { class: 'board' });
-  const add = async () => { view.q = ''; view.tag = ''; await create('notes', { color: COLORS[S.notes.length % COLORS.length] }); noteBoard(); $('.sticky textarea')?.focus(); };
+  const board = h('div', { class: `board ${handFont() ? 'hand' : ''}` });
+  const add = async (color) => {
+    view.q = ''; view.tag = '';
+    const n = await create('notes', { color });
+    noteBoard();
+    const el = $(`.sticky[data-id="${n.id}"]`);
+    el?.classList.add('fresh');
+    el?.querySelector('textarea').focus();
+  };
   const card = (n) => {
     const area = h('textarea', { value: n.body, placeholder: '적어 두세요', 'aria-label': `${noteTitle(n)} 내용`, oninput: (e) => edit('notes', n, { body: e.target.value }) });
-    const el = h('div', { class: 'sticky', style: `background:var(--sticky-${n.color || 'plain'})` },
+    const el = h('div', { class: `sticky ${n.pinned ? 'pinned' : ''}`, 'data-id': n.id, style: `--paper:var(--sticky-${paperOf(n)});--tilt:${((n.id * 7) % 5 - 2) * 0.45}deg` },
+      h('button', { class: 'sticky-pin', type: 'button', 'aria-pressed': String(!!n.pinned), 'aria-label': '맨 앞에 고정', title: n.pinned ? '고정 풀기' : '맨 앞에 고정', onclick: () => { edit('notes', n, { pinned: n.pinned ? 0 : 1 }); draw(); } }),
       n.title.trim() ? h('input', { class: 'sticky-title', value: n.title, 'aria-label': '제목', oninput: (e) => edit('notes', n, { title: e.target.value }) }) : null, area,
-      h('div', { class: 'sticky-foot' },
-        h('span', { class: 'dots', role: 'group', 'aria-label': '쪽지 색' }, COLORS.map((c) => h('button', { class: 'dot', type: 'button', title: COLOR_NAMES[c], style: `background:var(--sticky-${c})`, onclick: () => { edit('notes', n, { color: c }); el.style.background = `var(--sticky-${c})`; } }))),
-        h('span', { class: 'grow' }),
-        h('button', { class: 'link', type: 'button', 'aria-pressed': String(!!n.pinned), title: '고정하면 맨 앞에 옵니다', onclick: () => { edit('notes', n, { pinned: n.pinned ? 0 : 1 }); draw(); } }, n.pinned ? '고정됨' : '고정'),
-        CAN_FLOAT ? h('button', { class: 'link', type: 'button', title: '다른 창 위에 늘 떠 있는 작은 창으로 띄웁니다', onclick: () => floatNote(n, () => { area.value = n.body; }) }, '항상 위에') : null,
-        h('button', { class: 'link', type: 'button', onclick: () => remove('notes', n, '메모를') }, '삭제')));
+      h('div', { class: 'sticky-foot' }, h('span', { class: 'sticky-when' }, when(n.updated)),
+        h('div', { class: 'sticky-tools' }, colorDots(n, (c) => el.style.setProperty('--paper', `var(--sticky-${c})`)), h('span', { class: 'grow' }),
+          h('button', { class: 'link', type: 'button', title: '제목을 붙이고 넓게 고칩니다', onclick: () => go('notes', n.id) }, '크게'),
+          CAN_FLOAT ? h('button', { class: 'link', type: 'button', title: '다른 창 위에 늘 떠 있는 작은 창으로 띄웁니다', onclick: () => floatNote(n, () => { area.value = n.body; }) }, '띄우기') : null,
+          h('button', { class: 'link', type: 'button', onclick: () => remove('notes', n, '메모를') }, '삭제'))));
     return el;
   };
+  const pad = () => h('div', { class: 'sticky-pad' }, h('button', { class: 'sticky new', type: 'button', onclick: () => add('yellow') }, h('b', null, '새 메모'), h('span', null, '눌러서 한 장 떼기')),
+    h('div', { class: 'pad-colors', role: 'group', 'aria-label': '다른 색으로 새 메모' }, COLORS.slice(1).map((c) => h('button', { type: 'button', title: `${COLOR_NAMES[c]} 포스트잇`, 'aria-label': `${COLOR_NAMES[c]} 새 메모`, style: `background:var(--sticky-${c})`, onclick: () => add(c) }))));
   function draw() {
     const all = sorted.notes().filter((n) => (!view.tag || tagsOf(n).includes(view.tag)) && matches(textOf(n, ['title', 'body']), view.q));
-    board.replaceChildren(...[h('button', { class: 'sticky new', type: 'button', onclick: add }, '+ 새 쪽지'), ...all.slice(0, limit).map(card)]);
+    board.replaceChildren(...[pad(), ...all.slice(0, limit).map(card)]);
     more.hidden = all.length <= limit;
     more.textContent = `더 보기 (${all.length - limit}개 남음)`;
     none.hidden = !!all.length || !(view.q || view.tag);
@@ -489,7 +505,7 @@ function noteBoard() {
   const more = h('button', { class: 'btn', type: 'button', style: 'margin:18px auto 0', onclick: () => { limit += BOARD_STEP; draw(); } });
   const none = h('p', { class: 'empty' }, '찾는 것이 없습니다.');
   main.replaceChildren(h('div', { class: 'page', style: 'max-width:none' },
-    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '메모'))), noteViews()),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '메모'))), h('div', { class: 'chips' }, fontSwitch(), noteViews())),
     h('div', { class: 'board-bar' }, h('input', { class: 'input filter', type: 'search', placeholder: '메모에서 찾기', 'aria-label': '메모에서 찾기', value: view.q, oninput: (e) => { view.q = e.target.value; limit = BOARD_STEP; draw(); } }),
       h('div', { class: 'chips' }, noteTags(view))),
     board, none, more));
@@ -502,29 +518,30 @@ async function floatNote(n, done) {              // 항상 위에 떠 있는 작
     win.document.documentElement.dataset.theme = document.documentElement.dataset.theme || '';
     win.document.title = noteTitle(n);
     const area = h('textarea', { value: n.body, placeholder: '적어 두세요', oninput: (e) => { edit('notes', n, { body: e.target.value }); done(); } });
-    win.document.body.append(h('div', { class: 'sticky', style: `background:var(--sticky-${n.color || 'yellow'});height:100vh;border-radius:0;transform:none` }, n.title.trim() ? h('strong', null, n.title) : null, area));
+    win.document.body.append(h('div', { class: `floating ${handFont() ? 'hand' : ''}`, style: `--paper:var(--sticky-${paperOf(n)})` }, n.title.trim() ? h('strong', null, n.title) : null, area));
+    win.document.body.style.margin = '0';
     area.focus();
   } catch { toast('이 창에서는 띄울 수 없습니다'); }
 }
 
 function notesPage(id) {
-  if (S.settings.note_view === 'board' && !id) return noteBoard();
+  if (noteView() === 'board' && !id) return noteBoard();
   const view = V.notes;
   const visible = () => sorted.notes().filter((n) => (!view.tag || tagsOf(n).includes(view.tag)) && matches(textOf(n, ['title', 'body']), view.q));
   const current = S.notes.find((n) => n.id === id) || visible()[0];
   split({
     title: '메모', addLabel: '새 메모', view, placeholder: '메모에서 찾기', empty: '아직 메모가 없습니다',
-    onAdd: async () => { view.q = ''; view.tag = ''; go('notes', (await create('notes')).id); requestAnimationFrame(() => $('.title-input')?.focus()); },
-    head: noteViews(), chips: () => noteTags(view),
-    items: () => visible().map((n) => h('a', { class: 'item', href: `#/notes/${n.id}`, 'aria-current': n === current ? 'true' : null },
-      n.color ? h('span', { class: 'bar', style: `background:var(--sticky-${n.color})` }) : null,
+    onAdd: async () => { view.q = ''; view.tag = ''; go('notes', (await create('notes', { color: 'yellow' })).id); requestAnimationFrame(() => $('.title-input')?.focus()); },
+    head: h('div', { class: 'chips' }, noteViews(), fontSwitch()), chips: () => noteTags(view),
+    items: () => visible().map((n) => h('a', { class: 'item noted', href: `#/notes/${n.id}`, 'aria-current': n === current ? 'true' : null },
+      h('span', { class: 'mini', 'aria-hidden': 'true', style: `--paper:var(--sticky-${paperOf(n)})` }),
       h('div', { class: 't' }, h('span', null, highlight(noteTitle(n), view.q)), n.pinned ? h('span', { class: 'pin' }, '고정') : null),
       h('div', { class: 'd' }, n.title.trim() ? firstLine(n.body) : firstLine(n.body.split('\n').slice(1).join('\n'))),
       h('div', { class: 'm' }, when(n.updated)))),
     current,
-    detail: (n, draw) => h('div', { class: 'sheet' },
+    detail: (n, draw) => h('div', { class: `sheet note ${handFont() ? 'hand' : ''}`, style: `--paper:var(--sticky-${paperOf(n)})` },
       sheetBar(
-        h('span', { class: 'dots', role: 'group', 'aria-label': '색 라벨' }, ['', ...COLORS].map((c) => h('button', { class: 'dot', type: 'button', title: c ? COLOR_NAMES[c] : '색 없음', 'aria-pressed': String((n.color || '') === c), style: `background:${c ? `var(--sticky-${c})` : 'var(--surface)'}`, onclick: () => { edit('notes', n, { color: c }); render(); } }))),
+        colorDots(n, (c) => { $('.sheet.note').style.setProperty('--paper', `var(--sticky-${c})`); draw(); }),
         h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(!!n.pinned), onclick: () => { edit('notes', n, { pinned: n.pinned ? 0 : 1 }); render(); } }, n.pinned ? '고정됨' : '맨 위에 고정'),
         CAN_FLOAT ? h('button', { class: 'btn ghost', type: 'button', title: '다른 창 위에 늘 떠 있는 작은 쪽지로 띄웁니다', onclick: () => floatNote(n, () => { if (route().page === 'notes') render(); }) }, '항상 위에') : null,
         h('button', { class: 'btn ghost danger', type: 'button', onclick: () => remove('notes', n, '메모를') }, '삭제')),
@@ -973,23 +990,74 @@ function filesPage() {
   const pins = () => jsonSetting('file_pins');
 
   const open = (f) => api('open', { path: f.path }).then(() => setting('file_opened', JSON.stringify([f.path, ...jsonSetting('file_opened').filter((p) => p !== f.path)].slice(0, 8)))).catch((e) => toast(e.message));
-  const left = (f) => {                          // 지웠거나 옮긴 파일: 미리보기를 닫고 목록을 새로 그린다
-    if (view.preview === f.path) closePreview();
-    view.deep = view.deep.filter((x) => x.path !== f.path);
+  const picked = view.picked ||= new Set();
+  const left = (fs) => {                         // 지웠거나 옮긴 파일들: 미리보기를 닫고 목록을 새로 그린다
+    const gone = new Set(fs.map((f) => f.path));
+    if (gone.has(view.preview)) closePreview();
+    gone.forEach((p) => picked.delete(p));
+    view.deep = view.deep.filter((x) => !gone.has(x.path));
     if (list.isConnected) { draw(); instant(); }
+  };
+  const renamed = async (f, path) => {
+    const now = asFile(path), open = view.preview === f.path;
+    for (const x of [...view.hits, ...view.deep]) if (x.path === f.path) Object.assign(x, { path, name: now.name });
+    if (picked.delete(f.path)) picked.add(path);
+    if (!list.isConnected) return;
+    if (open) view.preview = path;
+    draw();
+    if (open) showPreview({ ...f, ...now });
+    list.querySelector(`.file[data-path="${CSS.escape(path)}"]`)?.focus();
+    instant();
+  };
+  // 고르기: 누르면 하나, Ctrl 은 더하고 빼기, Shift 는 이어서
+  const chosen = () => { const seen = new Set(); return (view.shown || []).filter((x) => picked.has(x.path) && !seen.has(x.path) && seen.add(x.path)); };
+  function pick(f, e = {}) {
+    const files = view.shown || [], from = files.findIndex((x) => x.path === view.anchor), to = files.findIndex((x) => x.path === f.path);
+    if (e.shiftKey && from >= 0) { if (!e.ctrlKey) picked.clear(); files.slice(Math.min(from, to), Math.max(from, to) + 1).forEach((x) => picked.add(x.path)); }
+    else {
+      if (e.ctrlKey || e.metaKey) { if (!picked.delete(f.path)) picked.add(f.path); } else { picked.clear(); picked.add(f.path); }
+      view.anchor = f.path;
+    }
+    mark();
+  }
+  const together = (f) => { if (!picked.has(f.path)) pick(f); return chosen(); };       // 고른 것 가운데 하나를 잡으면 고른 것 모두
+  let slow = null;                               // 고른 파일의 이름을 한 번 더 누르면 (두 번 누르기가 아니면) 이름 바꾸기
+  const menuFor = (box, f, x, y) => {
+    const fs = together(f), one = fs.length === 1;
+    fileMenu(x, y, [
+      one ? { label: '열기', key: 'Enter', run: () => open(f) } : null, one ? { label: '폴더에서 보기', run: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) } : null, one ? null : undefined,
+      one ? { label: '이름 바꾸기', key: 'F2', run: () => renameFile(box, f, renamed) } : undefined,
+      { label: '다른 폴더로 옮기기', run: () => moveFile(fs, left) }, { label: '잘라내기', key: 'Ctrl+X', run: () => toClipboard(fs, left) }, { label: '복사', key: 'Ctrl+C', run: () => toClipboard(fs, left, true) },
+      { label: '경로 복사', run: () => copy(fs.map((x) => x.path).join('\n'), '경로를') }, null,
+      one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, one && fits('shrink', f.name) ? { label: '용량 줄이기', run: () => sendToTool('shrink', f.path) } : undefined,
+      { label: '휴지통으로', key: 'Delete', danger: true, run: () => trashFile(fs, left) },
+    ].filter((it, i, all) => it !== undefined && (it || all.slice(0, i).some(Boolean))), box);
   };
   const row = (f) => {
     const ext = (f.name.includes('.') ? f.name.split('.').pop() : '').toLowerCase();
     const pinned = pins().includes(f.path);
     const star = h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(pinned), title: pinned ? '고정 풀기' : '자주 쓰는 파일로 고정', 'aria-label': pinned ? `${f.name} 고정 풀기` : `${f.name} 고정`,
       onclick: async () => { await setting('file_pins', JSON.stringify(pinned ? pins().filter((p) => p !== f.path) : [f.path, ...pins()].slice(0, 30))); draw(); } }, pinned ? '★' : '☆');
-    const box = h('div', { class: 'file', tabindex: '0', 'data-path': f.path, 'aria-current': view.preview === f.path ? 'true' : null, ondblclick: () => open(f),
-      onclick: (e) => { if (!e.target.closest('button, a, input')) showPreview(f); },
+    const box = h('div', { class: 'file', tabindex: '0', 'data-path': f.path, 'aria-current': view.preview === f.path ? 'true' : null, ondblclick: (e) => { clearTimeout(slow); if (!e.target.closest('button, input')) open(f); },
+      onclick: (e) => {
+        if (e.target.closest('button, a, input')) return;
+        clearTimeout(slow);
+        const again = picked.size === 1 && picked.has(f.path) && e.detail === 1 && !e.ctrlKey && !e.shiftKey;
+        pick(f, e);
+        if (again && e.target.closest('.n')) { slow = setTimeout(() => { if (box.isConnected && picked.has(f.path) && !dragged) renameFile(box, f, renamed); }, 450); return; }
+        if (!e.ctrlKey && !e.metaKey && !e.shiftKey) showPreview(f);
+      },
+      oncontextmenu: (e) => { if (e.target.closest('input')) return; e.preventDefault(); clearTimeout(slow); const at = box.getBoundingClientRect(); menuFor(box, f, e.clientX || at.left + 60, e.clientY || at.top + 30); },
       onkeydown: (e) => {
         if (e.target !== e.currentTarget) return;
+        const key = e.key.toLowerCase();
+        if (e.key === 'F2') { e.preventDefault(); pick(f); renameFile(box, f, renamed); return; }
+        if (e.key === 'Delete') { e.preventDefault(); trashFile(together(f), left); return; }
+        if (e.ctrlKey && key === 'a') { e.preventDefault(); (view.shown || []).forEach((x) => picked.add(x.path)); mark(); return; }
+        if (e.ctrlKey && (key === 'x' || key === 'c')) { e.preventDefault(); toClipboard(together(f), left, key === 'c'); return; }
         if (e.key === ' ') { e.preventDefault(); view.preview === f.path ? closePreview() : showPreview(f); }
         else if (e.key === 'Enter') { e.preventDefault(); open(f); }
-        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); step(f, e.key === 'ArrowDown' ? 1 : -1); }
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); step(f, e.key === 'ArrowDown' ? 1 : -1, e); }
       } },
       h('span', { class: `ext ${EXT_KIND[ext] || ''}`, 'aria-hidden': 'true' }, ext.slice(0, 5).toUpperCase() || '파일'),
       h('div', { style: 'min-width:0' },
@@ -1000,17 +1068,18 @@ function filesPage() {
         h('button', { class: 'btn', type: 'button', onclick: () => open(f) }, '열기'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
-        h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', 'aria-label': `${f.name} 옮기기`, onclick: () => moveFile(f, () => left(f)) }, '옮기기'),
+        h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', 'aria-label': `${f.name} 옮기기`, onclick: () => moveFile([f], left) }, '옮기기'),
         fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
         fits('shrink', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null,
-        h('button', { class: 'btn ghost danger', type: 'button', title: 'Windows 휴지통으로 옮깁니다', 'aria-label': `${f.name} 삭제`, onclick: () => trashFile(f, () => left(f)) }, '삭제')));
-    dragFile(box, f, () => left(f));
+        h('button', { class: 'btn ghost danger', type: 'button', title: 'Windows 휴지통으로 옮깁니다', 'aria-label': `${f.name} 삭제`, onclick: () => trashFile([f], left) }, '삭제')));
+    dragFile(box, () => { clearTimeout(slow); return together(f); }, left);
     return box;
   };
   const shelf = (title, paths) => (paths.length ? [h('h2', { style: 'margin:22px 0 8px' }, title), ...paths.map((p) => row(asFile(p)))] : []);
   const choice = (key, value, label, after) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key] === value), onclick: () => { view[key] = value; view.limit = 200; after ? after() : filesPage(); } }, label);
 
   function draw() {
+    if (list.querySelector('.rename')) return;       // 이름을 바꾸는 동안에는 줄을 새로 그리지 않는다
     button.textContent = view.running ? '중지' : view.content ? '내용까지 찾기' : '찾기';
     types.replaceChildren(...Object.keys(S.file_types).map((t) => {
       const n = idle() ? 0 : (view.counts[t === '모든 파일' ? '' : t] || 0);
@@ -1025,6 +1094,7 @@ function filesPage() {
         h('div', { class: 'empty' }, h('strong', null, '이름이 기억나는 만큼만 적어 보세요'),
           '치는 대로 바로 찾습니다. 첫소리(ㅊㅈㅂㄱㅅ)만 적어도 되고, 빼고 싶은 말은 앞에 - 를 붙입니다. ‘내용에서도 찾기’를 켜고 Enter 를 누르면 글·워드·엑셀·파워포인트·한글(hwp·hwpx)' + (S.pdf_ok ? '·PDF' : '') + ' 속 글자까지 찾습니다. 스캔한 PDF 와 암호가 걸린 문서는 읽지 못합니다.',
           recent.length ? h('div', { class: 'chips', style: 'justify-content:center;margin-top:16px' }, recent.map((r) => h('button', { class: 'chip', type: 'button', onclick: () => { view.text = r; input.value = r; instant(); } }, r))) : null));
+      mark();
       return;
     }
     const all = [...view.hits, ...view.deep];
@@ -1037,9 +1107,12 @@ function filesPage() {
     if (view.building) parts.push(`폴더를 훑는 중 (${view.indexed.toLocaleString()}개째)`);
     status.replaceChildren(...[parts.join(' · '), view.note ? ` · ${view.note}` : '',
       !view.building && view.indexed ? h('button', { class: 'quiet', type: 'button', style: 'margin-left:6px', title: '새로 생긴 파일이 안 보일 때', onclick: () => instant(true) }, '목록 새로 고침') : null].filter(Boolean));
+    const held = document.activeElement?.closest?.('.file')?.dataset.path;     // 다시 그려도 화살표·F2 가 이어지게
     list.replaceChildren(...[...all.map(row),
       view.total > view.hits.length ? h('button', { class: 'btn', type: 'button', style: 'margin:14px auto', onclick: () => { view.limit += 400; instant(); } }, `더 보기 (${(view.total - view.hits.length).toLocaleString()}개 남음)`) : null,
       !all.length && !view.running && !view.building ? h('div', { class: 'empty' }, h('strong', null, '찾은 파일이 없습니다'), view.content ? '낱말을 줄이거나 찾을 곳을 넓혀 보세요.' : '낱말을 줄이거나, ‘내용에서도 찾기’를 켜고 Enter 를 눌러 보세요.') : null].filter(Boolean));
+    if (held && !list.contains(document.activeElement)) list.querySelector(`.file[data-path="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
+    mark();
   }
 
   async function instant(refresh) {              // 색인에서 이름으로 바로 찾기
@@ -1090,7 +1163,16 @@ function filesPage() {
   const pane = h('aside', { class: 'preview', 'aria-label': '미리보기', hidden: true, tabindex: '-1',
     onkeydown: (e) => { if (e.key === 'Escape') { e.stopPropagation(); closePreview(); } } });
   let previewSeq = 0;
-  const mark = () => { for (const el of list.querySelectorAll('.file[data-path]')) el.setAttribute('aria-current', String(el.dataset.path === view.preview)); };
+  const mark = () => { for (const el of list.querySelectorAll('.file[data-path]')) el.setAttribute('aria-current', String(el.dataset.path === view.preview)), el.classList.toggle('picked', picked.has(el.dataset.path)); drawPicks(); };
+  const picks = h('div', { class: 'pick-bar', hidden: true });
+  function drawPicks() {
+    const fs = chosen();
+    picks.hidden = fs.length < 2;
+    if (fs.length < 2) return;
+    picks.replaceChildren(h('strong', null, `${fs.length.toLocaleString()}개 고름`), h('span', { class: 'sub grow' }, fs.every((f) => f.size != null) ? size(fs.reduce((s, f) => s + f.size, 0)) : ''),
+      h('button', { class: 'btn', type: 'button', onclick: () => moveFile(chosen(), left) }, '옮기기'), h('button', { class: 'btn', type: 'button', onclick: () => toClipboard(chosen(), left) }, '잘라내기'),
+      h('button', { class: 'btn danger', type: 'button', onclick: () => trashFile(chosen(), left) }, '휴지통으로'), h('button', { class: 'btn ghost', type: 'button', onclick: () => { picked.clear(); mark(); } }, '고르기 풀기'));
+  }
   function showPreview(f) {
     view.preview = f.path;
     mark();
@@ -1106,7 +1188,7 @@ function filesPage() {
     list.querySelector(`.file[data-path="${CSS.escape(was)}"]`)?.focus();
     return true;
   };
-  function step(f, by) {                         // ↑↓ 로 앞뒤 파일 (미리보기가 열려 있으면 그 파일을 보여 준다)
+  function step(f, by, e = {}) {                         // ↑↓ 로 앞뒤 파일 (미리보기가 열려 있으면 그 파일을 보여 준다)
     const files = view.shown || [];
     const at = files.findIndex((x) => x.path === f.path);
     const next = files[at + by];
@@ -1114,7 +1196,8 @@ function filesPage() {
     const el = list.querySelector(`.file[data-path="${CSS.escape(next.path)}"]`);
     el?.focus();
     el?.scrollIntoView({ block: 'nearest' });
-    if (view.preview) showPreview(next);
+    pick(next, { shiftKey: e.shiftKey });
+    if (view.preview && !e.shiftKey) showPreview(next);
   }
   async function drawPreview(f) {
     const seq = ++previewSeq;
@@ -1166,7 +1249,7 @@ function filesPage() {
     const meta = [size(r.size), r.pages ? `${r.pages}쪽` : '', r.mtime ? `${when(stampOf(r.mtime))} 고침` : ''].filter(Boolean).join(' · ');
     const tools = h('div', { class: 'preview-tools' }, h('span', { class: 'fine' }, meta), h('span', { class: 'grow' }),
       h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
-      h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', onclick: () => moveFile(f, () => left(f)) }, '옮기기'),
+      h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', onclick: () => moveFile([f], left) }, '옮기기'),
       fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
       fits('shrink', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null);
     body.replaceChildren(tools, ...parts.filter(Boolean));
@@ -1186,7 +1269,7 @@ function filesPage() {
       h('div', { class: 'line' }, h('span', null, '고친 때'), h('div', { class: 'chips' }, PERIODS.map(([v, l]) => choice('period', v, l)), h('span', { style: 'width:10px' }),
         h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.content), onclick: () => { view.content = !view.content; if (!view.content) view.deep = []; filesPage(); } }, '내용에서도 찾기')))),
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px' }, status, sorts),
-    list, pane));
+    list, picks, pane));
   document.body.classList.remove('previewing');
   draw();
   const again = view.preview && (view.shown || []).find((x) => x.path === view.preview);
@@ -1898,10 +1981,10 @@ function openPalette() {
   flushAll();
   const commands = [
     ...PAGES.map(([key, label]) => ({ kind: '이동', title: label, run: () => go(key) })),
-    { kind: '만들기', title: '새 메모', run: async () => { go('notes', (await create('notes')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
+    { kind: '만들기', title: '새 메모', run: async () => { go('notes', (await create('notes', { color: 'yellow' })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '새 연락처', run: async () => { go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '연락처 붙여넣기로 추가', run: () => { go('contacts'); requestAnimationFrame(() => pasteContacts()); } },
-    { kind: '이동', title: '메모 쪽지판', run: () => { S.settings.note_view = 'board'; setting('note_view', 'board').catch(() => {}); go('notes'); } },
+    { kind: '이동', title: '포스트잇 판', run: () => { S.settings.note_view = 'board'; setting('note_view', 'board').catch(() => {}); go('notes'); } },
     { kind: '만들기', title: '새 회의록', run: async () => { const d = new Date(); go('meetings', (await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),
     ...Object.entries(OFFICE_TABS).map(([key, t]) => ({ kind: '도구', title: t.find, run: () => openOffice(key) })),
