@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, doctools, duplicates, filesearch, forms, organize, preview, receipts, sheets, updates
+from . import __version__, company, doctools, duplicates, filesearch, forms, moving, organize, preview, receipts, sheets, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
@@ -70,6 +70,7 @@ class Api:
         self.jobs = doctools.Jobs()
         self.dupes = duplicates.Finder()
         self.receipts = receipts.Reader()
+        self.cutter = moving.cut
         self.last_seen = time.monotonic()
         self.bye_at: float | None = None       # 마지막 창이 닫히며 알려 온 시각
         self.windows: dict[str, float] = {}    # 열린 창마다 마지막 소식 (두 번 실행하면 창이 둘이 된다)
@@ -369,6 +370,53 @@ class Api:
             raise ApiError(f"{e.strerror or e}.") from None
         self.index.forget([path])
         return {}
+
+    # ------------------------------------------------------------ 옮기기
+
+    def _movable(self, body) -> str:
+        path = self._existing(body)
+        if not os.path.isfile(path):
+            raise ApiError("파일만 옮길 수 있습니다.")
+        if self._own(path):
+            raise ApiError("서무비서가 자료를 두는 폴더의 파일이라 옮기지 않았습니다.")
+        return path
+
+    def do_move(self, body):
+        """파일을 다른 폴더로. 같은 이름이 있으면 옮기지 않고 taken 을 돌려준다 (number 면 번호를 붙인다)."""
+        path = self._movable(body)
+        try:
+            new = moving.move_file(path, str(body.get("folder") or ""), bool(body.get("number")))
+        except moving.NameTaken:
+            return {"taken": True}
+        except OSError as e:
+            raise ApiError(f"{e.strerror or e}.") from None
+        self.index.moved(path, new)
+        return {"path": new}
+
+    def do_cut(self, body):
+        """탐색기에 붙여 넣어 옮기도록 클립보드에 올린다."""
+        try:
+            self.cutter(self._movable(body))
+        except OSError as e:
+            raise ApiError(f"{e.strerror or e}.") from None
+        return {}
+
+    def do_open_folders(self, _):
+        """탐색기에 열어 둔 폴더 (끌어 놓을 곳)."""
+        return {"folders": list(dict.fromkeys(f["path"] for f in moving.open_folders()["folders"]))[:8]}
+
+    def do_drop_target(self, _):
+        """파일을 놓은 자리의 탐색기 창이 보여 주는 폴더."""
+        window = moving.window_at_cursor()              # 마우스가 움직이기 전에 먼저
+        return {"folders": moving.folders_under(window, moving.open_folders()) if window[1] in moving.EXPLORER else []}
+
+    def do_gone(self, body):
+        """잘라낸 파일을 탐색기에 붙여 넣었는지: 그 자리에 없으면 목록에서 뺀다."""
+        path = str(body.get("path") or "")
+        gone = bool(path) and not os.path.exists(path)
+        if gone:
+            self.index.forget([path])
+        return {"gone": gone}
 
     def _own_folders(self) -> tuple[str, ...]:
         return tuple(str(Path(p)) for p in {self.store.path and Path(self.store.path).parent, self.store.backup_dir()} if p)
@@ -754,7 +802,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, data, mime)
         if url.path == "/receipt":                      # 붙인 영수증 그림
             data = self.api.receipts.picture((query.get("id") or [""])[0]) if self._allowed(token) else None
-            return self._send(200, data, "image/jpeg") if data else self._send(404, b"", MIME[".txt"])
+            return self._send(200, data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg") if data else self._send(404, b"", MIME[".txt"])
         if url.path == "/form":                         # 서식 미리보기 그림
             if not self._allowed(token):
                 return self._send(403, b"", MIME[".txt"])

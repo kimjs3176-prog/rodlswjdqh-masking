@@ -15,11 +15,13 @@ import threading
 from concurrent.futures import TimeoutError as Late
 from html.parser import HTMLParser
 
+from . import tolls
+
 MAX_FILES = 20                                  # 붙일 수 있는 장수 (PDF 는 쪽마다 한 장)
 MAX_PDF_PAGES = 10
 MAX_ROWS = 2000
 LONG_SIDE = 2400
-OCR_LIMIT = 120                                 # 한 장에 이만큼(초) 걸리면 그만둔다
+OCR_LIMIT = 240                                 # 한 장에 이만큼(초) 걸리면 그만둔다
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff")
 
 
@@ -46,6 +48,10 @@ def _photo(data: bytes) -> bytes:
             if img.mode in ("RGBA", "LA", "P"):
                 img = img.convert("RGBA")
                 img = Image.alpha_composite(Image.new("RGBA", img.size, "white"), img)
+            if opened.format != "JPEG" and max(img.size) <= 1600:           # 화면을 찍은 그림은 작은 글자가 뭉개지지 않게 그대로
+                buf = io.BytesIO()
+                img.convert("RGB").save(buf, "PNG", optimize=True)
+                return buf.getvalue()
             img.thumbnail((LONG_SIDE, LONG_SIDE), Image.LANCZOS)
             return _jpeg(img)
     except ReceiptError:
@@ -131,13 +137,39 @@ def _score(text: str) -> int:
 
 
 def read_picture(data: bytes) -> str:
-    """그림 속 글자. (따로 띄운 프로세스에서 돈다)"""
+    """그림 속 글자. 한 그림에 영수증이 여럿이면 쪽 나눔 글자(\f)로 가른다. (따로 띄운 프로세스에서 돈다)"""
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(data)).convert("L")
+    parts = tolls.cells(img)
+    if len(parts) > 1:
+        texts = [t for t in map(_read_one, parts) if re.search(r"\d\s*원|\d[,.]\d{3}", t)]
+        if len(texts) > 1:
+            return "\f".join(texts)
+    return _read_one(img)
+
+
+def _ocr(picture) -> str:
     import pymupdf
-    from PIL import Image, ImageChops, ImageFilter, ImageOps
 
     from pdf_masker import ocr
 
-    img = Image.open(io.BytesIO(data)).convert("L")
+    buf = io.BytesIO()
+    picture.save(buf, "PNG")
+    with pymupdf.open() as doc:
+        k = 72 / ocr.DPI
+        page = doc.new_page(width=picture.width * k, height=picture.height * k)
+        page.insert_image(page.rect, stream=buf.getvalue())
+        return lines_of(ocr.ocr_textpage(page).extractWORDS())
+
+
+def _read_one(img) -> str:
+    from PIL import Image, ImageChops, ImageFilter, ImageOps
+
+    if tolls.crisp(img):
+        text = tolls.read(img, _ocr)
+        if _score(text) >= 6:
+            return text
     if max(img.size) < 1600:
         k = min(3, 1600 / max(img.size))
         img = img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS)
@@ -146,18 +178,9 @@ def read_picture(data: bytes) -> str:
     back = small.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(6)).resize(img.size, Image.BILINEAR)
     flat = ImageOps.autocontrast(ImageChops.invert(ImageChops.subtract(back, img)), cutoff=1)
 
-    def read(picture) -> str:
-        buf = io.BytesIO()
-        picture.save(buf, "PNG")
-        with pymupdf.open() as doc:
-            k = 72 / ocr.DPI
-            page = doc.new_page(width=picture.width * k, height=picture.height * k)
-            page.insert_image(page.rect, stream=buf.getvalue())
-            return lines_of(ocr.ocr_textpage(page).extractWORDS())
-
-    text = read(flat)
+    text = _ocr(flat)
     if _score(text) < 6:                        # 눕거나 뒤집힌 사진
-        text = max([text, *(read(flat.rotate(a, expand=True, fillcolor=255)) for a in (90, 270, 180))], key=_score)
+        text = max([text, *(_ocr(flat.rotate(a, expand=True, fillcolor=255)) for a in (90, 270, 180))], key=_score)
     return text
 
 

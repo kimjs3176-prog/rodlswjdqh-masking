@@ -12,10 +12,109 @@ function askSure(title, lines, action, done) {
     h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'), go)));
   go.focus();
 }
+// 고정한 파일·최근에 연 파일에 적힌 경로를 고친다 (to 가 없으면 뺀다)
+async function repath(from, to) {
+  for (const key of ['file_pins', 'file_opened']) {
+    const list = jsonSetting(key);
+    if (list.includes(from)) await setting(key, JSON.stringify(to ? [...new Set(list.map((p) => (p === from ? to : p)))] : list.filter((p) => p !== from))).catch(() => {});
+  }
+}
+// 파일 옮기기: 최근에 옮긴 폴더, 다른 폴더 고르기, 또는 잘라내어 탐색기에 붙여 넣기
+let cutFile = null;
+async function moveTo(f, folder, done, number) {
+  let r;
+  try { r = await api('move', { path: f.path, folder, number }); } catch (e) { toast(e.message, null, null, 7000); return; }
+  if (r.taken) { askSure('같은 이름의 파일이 있습니다', [f.name, folder, '있던 파일은 그대로 두고, 이름 뒤에 번호를 붙여 옮길까요?'], '번호 붙여 옮기기', () => moveTo(f, folder, done, true)); return; }
+  await repath(f.path, r.path);
+  await setting('move_folders', JSON.stringify([folder, ...jsonSetting('move_folders').filter((p) => p !== folder)].slice(0, 6))).catch(() => {});
+  done();
+  toast(`‘${f.name}’ 을 ‘${folder.split(/[\\/]/).filter(Boolean).pop() || folder}’ 폴더로 옮겼습니다`, '되돌리기', async () => {
+    try {
+      const back = await api('move', { path: r.path, folder: f.folder });
+      if (back.taken) { toast('원래 폴더에 같은 이름의 파일이 생겨 되돌리지 못했습니다'); return; }
+      await repath(r.path, back.path);
+      if (back.path !== f.path) toast(`‘${back.path.split(/[\\/]/).pop()}’ 이름으로 되돌렸습니다`);
+      done();
+    } catch (e) { toast(e.message, null, null, 7000); }
+  });
+}
+function moveFile(f, done, only) {
+  const recent = only || jsonSetting('move_folders').filter((p) => p !== f.folder);
+  const cut = async () => {
+    closeScrim();
+    try { await api('cut', { path: f.path }); } catch (e) { toast(e.message, null, null, 7000); return; }
+    cutFile = { path: f.path, done };
+    toast('잘라냈습니다. 탐색기에서 옮길 폴더를 열고 Ctrl+V 를 누르세요', null, null, 7000);
+  };
+  openScrim(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '파일 옮기기' }, h('h2', null, '어디로 옮길까요?'),
+    h('div', { style: 'overflow-wrap:anywhere' }, h('strong', null, f.name), h('div', { class: 'path' }, `지금 있는 곳: ${f.folder}`)),
+    /onedrive/i.test(f.folder) ? h('p', { class: 'sub', style: 'margin:0' }, '원드라이브 밖으로 옮기면 다른 기기의 원드라이브에서는 사라집니다.') : null,
+    recent.length ? h('div', { class: 'dirs', role: 'group', 'aria-label': only ? '놓은 창에 열린 폴더' : '최근에 옮긴 폴더' }, recent.map((p) => h('button', { type: 'button', title: p, onclick: () => { closeScrim(); moveTo(f, p, done); } }, p))) : null,
+    h('div', { class: 'dialog-foot' }, h('button', { class: 'btn ghost', type: 'button', onclick: closeScrim }, '취소'),
+      h('button', { class: 'btn', type: 'button', title: '탐색기의 잘라내기와 같습니다. 열어 둔 폴더에서 Ctrl+V 를 누르면 옮겨집니다', onclick: cut }, '잘라내기 (탐색기에 붙여넣기)'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => { closeScrim(); pickFolder((p) => moveTo(f, p, done), '옮길 폴더 고르기', '이 폴더로 옮기기'); } }, '폴더 고르기'))));
+  $('.dialog .btn.primary').focus();
+}
+// 끌어서 옮기기: 끄는 동안 아래에 폴더 칸이 나온다. 창 밖의 탐색기에 놓으면 그 창의 폴더로 옮길지 묻는다
+let openDirs = [], dragged = null;
+const lookOpenDirs = () => api('open_folders').then((r) => { openDirs = r.folders; return openDirs; }).catch(() => openDirs);
+function dragFile(row, f, done) {
+  row.draggable = true;
+  row.addEventListener('dragstart', (e) => {
+    dragged = { f, landed: false };
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/x-worknote-file', f.path);
+    const label = h('div', { class: 'drag-label' }, f.name);
+    document.body.append(label); e.dataTransfer.setDragImage(label, 12, 12); setTimeout(() => label.remove());
+    setTimeout(() => dropTray(f, done));       // 끌기가 시작된 뒤에 그려야 끌기가 끊기지 않는다
+  });
+  row.addEventListener('dragend', async (e) => {
+    const was = dragged; dragged = null;
+    $('.drop-tray')?.remove();
+    const out = e.clientX < 0 || e.clientY < 0 || e.clientX > innerWidth || e.clientY > innerHeight;
+    if (!was || was.landed) return;
+    const { folders } = await api('drop_target').catch(() => ({ folders: [] })), there = folders.filter((p) => p !== f.folder);
+    if (folders.length && !there.length) { toast('이미 그 폴더에 있는 파일입니다'); return; }
+    if (!there.length) { if (out) toast('옮길 폴더를 알 수 없습니다. 탐색기의 폴더 창 위에 놓거나, 끌 때 아래에 나오는 폴더 칸에 놓으세요', null, null, 7000); return; }
+    if (there.length === 1) askSure('이 폴더로 옮길까요?', [f.name, there[0]], '옮기기', () => moveTo(f, there[0], done));
+    else moveFile(f, done, there);
+  });
+}
+function dropTray(f, done) {
+  if (!dragged) return;
+  const tray = h('div', { class: 'drop-tray' });
+  const spot = (label, title, fn) => {
+    const box = h('div', { class: 'drop-spot', title,
+      ondragover: (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; box.classList.add('over'); }, ondragleave: () => box.classList.remove('over'),
+      ondrop: (e) => { e.preventDefault(); if (dragged) dragged.landed = true; tray.remove(); fn(); } }, label);
+    return box;
+  };
+  const nameOf = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+  const draw = () => {
+    const recent = jsonSetting('move_folders').filter((p) => !openDirs.includes(p));
+    tray.replaceChildren(h('strong', null, '여기에 놓으면 옮깁니다'), h('span', { class: 'sub' }, '열려 있는 탐색기 창 위에 바로 놓아도 됩니다 (금지 표시가 보여도 놓으면 옮길지 묻습니다)'),
+      h('div', { class: 'drop-spots' }, [...openDirs.map((p) => [p, '열려 있는 폴더']), ...recent.map((p) => [p, '최근에 옮긴 폴더'])].filter(([p]) => p !== f.folder).slice(0, 8)
+        .map(([p, why]) => spot([h('span', { class: 'sub' }, why), h('b', null, nameOf(p)), h('span', { class: 'path' }, p)], p, () => moveTo(f, p, done))),
+      spot([h('span', { class: 'sub' }, '목록에 없으면'), h('b', null, '폴더 고르기')], '', () => pickFolder((p) => moveTo(f, p, done), '옮길 폴더 고르기', '이 폴더로 옮기기'))));
+  };
+  draw();
+  document.body.append(tray);
+  const had = openDirs.join('\n');
+  lookOpenDirs().then(() => { if (tray.isConnected && openDirs.join('\n') !== had) draw(); });
+}
+window.addEventListener('focus', async () => {   // 탐색기에 붙여 넣고 돌아오면 옮겨진 파일을 목록에서 뺀다
+  const was = cutFile;
+  if (!was) return;
+  const { gone } = await api('gone', { path: was.path }).catch(() => ({}));
+  if (!gone || cutFile !== was) return;
+  cutFile = null;
+  await repath(was.path);
+  was.done();
+});
 function trashFile(f, done) {
   askSure('파일을 휴지통으로 옮길까요?', [f.name, f.folder, ...(/onedrive/i.test(f.folder) ? ['원드라이브 폴더의 파일이라 다른 기기와 원드라이브에서도 지워집니다.'] : []), '잘못 지웠으면 Windows 휴지통에서 되살릴 수 있습니다.'], '휴지통으로', async () => {
     try { await api('trash', { path: f.path }); } catch (e) { toast(e.message, null, null, 7000); return; }
-    for (const key of ['file_pins', 'file_opened']) { const list = jsonSetting(key); if (list.includes(f.path)) await setting(key, JSON.stringify(list.filter((p) => p !== f.path))).catch(() => {}); }
+    await repath(f.path);
     toast(`‘${f.name}’ 을 휴지통으로 옮겼습니다`);
     done();
   });

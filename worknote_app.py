@@ -182,7 +182,7 @@ def selftest() -> int:
         # PDF 용량 줄이기, 산출내역서·출장 증빙 엑셀, 영수증 글자 인식
         import warnings
 
-        from worknote import receipts, sheets
+        from worknote import moving, receipts, sheets
         from worknote.shrink_pdf import work as shrink_pdf
 
         with pymupdf.open() as pdf:
@@ -194,12 +194,18 @@ def selftest() -> int:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             sheet = sheets.receipt_sheet({"rows": [{"date": "2026-01-05", "content": "택시", "kind": "교통비", "amount": 12300}]}, [("영수증", receipts._jpeg(img))])
-        if openpyxl.load_workbook(io.BytesIO(sheet)).active["D7"].value != 12300:
+        if openpyxl.load_workbook(io.BytesIO(sheet)).active["D8"].value != 12300:
+            return 23
+        cost = sheets.cost_sheet({"name": "점검", "groups": [{"key": "labor", "name": "인건비", "half": True, "rows": [{"name": "연구원", "unit": 1000, "qty": 1, "dur": 1, "pct": 50}]}], "adds": [], "last": True, "vat": True})
+        if openpyxl.load_workbook(io.BytesIO(cost)).active["G5"].value != "=ROUNDDOWN(ROUND(C5*D5*E5*F5/50%,4),0)":
             return 23
         with pymupdf.open() as pdf:
             pdf.new_page(width=300, height=120).insert_text((20, 60), "TOTAL 12,300", fontsize=28)
             if "12,300" not in receipts.read_picture(pdf[0].get_pixmap(dpi=150).tobytes("png")):
                 return 23
+
+        if not isinstance(moving.open_folders()["folders"], list):          # 열려 있는 탐색기 창 찾기
+            return 23
 
         # 서식 보관함: 서식 파일과 미리보기 그림이 exe 에 들어갔고, 사본이 만들어지는지
         from worknote import forms
