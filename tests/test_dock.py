@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 
 import pytest
 
@@ -143,7 +144,7 @@ def test_docks_a_real_window(api, tmp_path):
         o = outer(hwnd)
         user.SetWindowPos(hwnd, None, o[0], o[1], o[2] - o[0] + 60, o[3] - o[1], 0x14)
         assert wait(lambda: abs(work()[0] - width - 60) <= 4), (work(), width, saved())
-        assert saved()["width"] > 520
+        assert wait(lambda: saved()["width"] > 520, 5), saved()      # 설정은 창을 옮긴 바로 뒤에 저장된다
 
         # 내려 두면 자리를 돌려주고, 다시 띄우면 붙는다
         user.ShowWindow(hwnd, 6)
@@ -165,6 +166,13 @@ def test_docks_a_real_window(api, tmp_path):
         ask(opacity=100)
         assert wait(lambda: pixel() == solid, 5), (solid, pixel())
         assert not user.GetWindowLongW(hwnd, -20) & 0x80000
+
+        # 좁게: 창이 그만큼 좁아지지 않더라도 비운 자리와 창은 딱 맞는다
+        ask(width=360)
+        time.sleep(0.5)
+        r = seen(hwnd)
+        warnings.warn(f"좁게(360): 실제 {r[2] - r[0]}, 화면 {wide}x{high}", stacklevel=1)
+        assert r[2] - r[0] < width and abs(work()[0] - r[2]) <= 2 and abs(r[0]) <= 2, (r, work())
 
         # 겹쳐 두기: 자리를 비우지 않는다. 떼면 보통 창이 된다
         ask(reserve=False)
