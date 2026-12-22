@@ -130,6 +130,15 @@ def selftest() -> int:
         if not callable(anthropic.Anthropic(api_key="selftest-not-a-key").beta.messages.create):     # 늦게 불러오는 모듈까지
             return 19
 
+        # 서식 보관함: 서식 파일과 미리보기 그림이 exe 에 들어갔고, 사본이 만들어지는지
+        from worknote import forms
+
+        for f in forms.catalog():
+            if not f["previews"] or not all(forms.preview(f["file"], i).startswith(b"\x89PNG") for i in range(len(f["previews"]))):
+                return 20
+            if not zipfile.is_zipfile(forms.make_copy(f["file"], tmp / "서식")):
+                return 20
+
         # 화면 파일(웹·글꼴)이 exe 에 들어갔고, 서버를 거쳐 읽고 쓸 수 있는지
         import json
         import threading
