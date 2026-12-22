@@ -978,7 +978,7 @@ function filesPage() {
         h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
         fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
-        ext === 'hwpx' ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null));
+        fits('shrink', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null));
   };
   const shelf = (title, paths) => (paths.length ? [h('h2', { style: 'margin:22px 0 8px' }, title), ...paths.map((p) => row(asFile(p)))] : []);
   const choice = (key, value, label, after) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key] === value), onclick: () => { view[key] = value; view.limit = 200; after ? after() : filesPage(); } }, label);
@@ -1140,7 +1140,7 @@ function filesPage() {
     const tools = h('div', { class: 'preview-tools' }, h('span', { class: 'fine' }, meta), h('span', { class: 'grow' }),
       h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
       fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
-      ext === 'hwpx' ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null);
+      fits('shrink', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null);
     body.replaceChildren(tools, ...parts.filter(Boolean));
     body.scrollTop = 0;
     body.querySelector('mark')?.scrollIntoView({ block: 'center' });   // 찾은 말이 있는 곳으로
@@ -1292,7 +1292,7 @@ function formsPage() {
   if (again) { show(again); grid.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' }); }
 }
 
-// ====================================================================== 문서 도구 (개인정보 가리기 · 한글 용량 줄이기)
+// ====================================================================== 문서 도구 (개인정보 가리기 · 용량 줄이기)
 
 const SHRINK_MODES = [
   ['quality', '화질 우선', '인쇄해도 또렷하게 (300 dpi)'],
@@ -1305,8 +1305,8 @@ const MASK_EXTS = ['.pdf', '.hwpx', '.xlsx', '.xlsm', '.docx', '.docm', '.pptx',
 const DOC_TOOLS = {
   mask: { title: '개인정보 가리기', exts: MASK_EXTS, word: 'PDF·한글·엑셀·워드·파워포인트',
     intro: '주민등록번호·전화번호·계좌번호 같은 개인정보를 찾아 지웁니다. 가린 글자는 복사·검색으로도 되살릴 수 없습니다.' },
-  shrink: { title: '한글 용량 줄이기', exts: ['.hwpx'], word: '한글(hwpx)',
-    intro: '한글(hwpx) 문서 속 큰 그림을 문서에 보이는 크기에 맞춰 줄여, 메일로 보내기 쉬운 용량으로 만듭니다.' },
+  shrink: { title: '용량 줄이기', exts: ['.hwpx', '.pdf'], word: '한글(hwpx)·PDF',
+    intro: '한글(hwpx)·PDF 문서 속 큰 그림을 문서에 보이는 크기에 맞춰 줄여, 메일로 보내기 쉬운 용량으로 만듭니다.' },
 };
 const pct = (before, after) => (before ? Math.round((1 - after / before) * 100) : 0);
 const sameFile = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -1696,7 +1696,7 @@ function pickOnPages(f, redraw) {
   show(0);
 }
 
-// ---------------------------------------------------------------------- 한글 용량 줄이기
+// ---------------------------------------------------------------------- 용량 줄이기 (한글·PDF)
 
 function shrinkPanel(panel) {
   const view = V.tools.shrink;
@@ -1732,7 +1732,7 @@ function shrinkPanel(panel) {
       : f.status === '완료' ? (r.output ? (r.target && !r.target_reached ? '완료 (목표 용량에는 못 미침)' : '완료') : '그대로 (줄일 것이 없음)')
         : f.status === '오류' ? f.error : f.status;
     return docRow(f, {
-      badge: 'HWPX', status,
+      badge: extOf(f.name).toUpperCase(), status,
       meta: r && r.output ? [size(r.before), ' → ', h('strong', null, size(r.after)), h('span', { class: 'saved-pct' }, ` −${pct(r.before, r.after)}%`)] : [size(f.size)],
       actions: [r && r.output ? openBtn(r.output, '결과 열기') : null, folderBtn(r?.output || f.path),
         r && r.details.length ? toggleBtn(view, f, '그림별 결과', draw) : null, removeBtn(view, f, draw)],
@@ -1757,7 +1757,7 @@ function shrinkPanel(panel) {
       bad ? `오류 ${bad}개` : ''].filter(Boolean).join(' · ');
   };
   docFrame('shrink', panel, { options, buttons, row, summary,
-    empty: [h('strong', null, '줄일 한글(hwpx) 파일을 넣어 주세요'), '사진이 많이 들어간 문서일수록 많이 줄어듭니다. 원본은 그대로 두고 ‘이름_용량줄임.hwpx’ 로 따로 저장합니다.'] });
+    empty: [h('strong', null, '줄일 한글(hwpx)이나 PDF 파일을 넣어 주세요'), '사진이 많이 들어간 문서일수록 많이 줄어듭니다. 원본은 그대로 두고 ‘이름_용량줄임’ 으로 따로 저장합니다.'] });
 }
 
 function pickDocs(done, wholeFolder, tool) {    // 폴더를 돌아다니며 파일을 골라 넣는다

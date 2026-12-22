@@ -11,6 +11,7 @@ import base64
 import math
 import os
 import secrets
+import tempfile
 import threading
 from concurrent.futures import FIRST_COMPLETED, wait
 from concurrent.futures.process import BrokenProcessPool
@@ -54,12 +55,53 @@ def file_info(path: str, st: os.stat_result | None = None) -> dict:
     return {"path": path, "name": os.path.basename(path), "folder": os.path.dirname(path), "size": st.st_size, "mtime": st.st_mtime}
 
 
-def _shrink(path: str, options: dict, progress: Callable[[int, str], None], cancel: threading.Event) -> dict:
+def _shrink(path: str, options: dict, progress: Callable[[int, str], None], cancel: threading.Event, job: dict) -> dict:
     target = options.get("target_mb")
-    result = shrink.shrink_hwpx(path, preset=str(options.get("preset") or "standard"),
-                                target_mb=float(target) if target else None,
-                                skip_small=bool(options.get("skip_small", True)), progress=progress, cancel=cancel)
-    return shrink.as_dict(result)
+    chosen = {"preset": str(options.get("preset") or "standard"), "target_mb": float(target) if target else None,
+              "skip_small": bool(options.get("skip_small", True))}
+    if path.lower().endswith(".pdf"):
+        return shrink.as_dict(_shrink_pdf(path, progress, cancel, job, **chosen))
+    return shrink.as_dict(shrink.shrink_file(path, progress=progress, cancel=cancel, **chosen))
+
+
+def _shrink_pdf(path: str, progress: Callable[[int, str], None], cancel: threading.Event, job: dict, **chosen) -> shrink.ShrinkResult:
+    """망가진 PDF 가 프로그램까지 끝내지 않도록 따로 띄운 프로세스에서 줄이고, 다 되면 결과 파일을 제자리에 둔다."""
+    from pdf_masker import workers
+
+    from . import shrink_pdf
+    from .filesearch import _pdf_lock
+
+    if not os.path.isfile(path):
+        raise ValueError("파일을 찾을 수 없습니다. 옮기거나 지운 것 같습니다.")
+    progress(0, "문서를 확인하는 중")
+    pool = job["pool"] = _start_pool(1)         # 프로그램을 끝낼 때 close 가 멈춘다
+    if pool is None:
+        with _pdf_lock:                         # 이 프로그램 안에서 할 때는 PDF 를 한 번에 하나만 다룬다
+            return shrink.shrink_file(path, progress=progress, cancel=cancel, **chosen)
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            made, log = Path(tmp) / "out.pdf", Path(tmp) / "progress"
+            task = pool.submit(shrink_pdf.work, path, str(made), chosen, str(log))
+            while not wait([task], timeout=0.3).done:
+                if cancel.is_set():
+                    raise shrink.Cancelled("멈췄습니다. 원본은 그대로입니다.")
+                try:
+                    pct, _, message = log.read_text(encoding="utf-8").partition("\n")
+                    progress(int(pct), message)
+                except (OSError, ValueError):
+                    pass                        # 아직 적지 않았거나 적는 중
+            result = task.result()
+            if cancel.is_set():
+                raise shrink.Cancelled("멈췄습니다. 원본은 그대로입니다.")
+            if result.output:
+                result.output = shrink.default_output(Path(path))
+                shrink.save(made.read_bytes(), result.output)
+            return result
+    except BrokenProcessPool:
+        raise ValueError("이 PDF 를 처리하다 멈췄습니다. 손상된 파일일 수 있습니다. 원본은 그대로입니다.") from None
+    finally:
+        job["pool"] = None
+        workers.terminate(pool)
 
 
 # ---------------------------------------------------------------- 개인정보 가리기 (엔진은 pdf_masker/)
@@ -253,7 +295,7 @@ def ledger_xlsx() -> tuple[int, bytes]:
         return rows, target.read_bytes()
 
 
-TOOLS: dict[str, tuple[str, ...]] = {"shrink": (".hwpx",), "scan": MASK_EXTS, "mask": MASK_EXTS}
+TOOLS: dict[str, tuple[str, ...]] = {"shrink": (".hwpx", ".pdf"), "scan": MASK_EXTS, "mask": MASK_EXTS}
 
 
 class Jobs:
@@ -314,7 +356,7 @@ class Jobs:
                 _item["pct"], _item["message"] = pct, message
 
             try:
-                item["result"] = _shrink(item["path"], options, progress, job["cancel"])
+                item["result"] = _shrink(item["path"], options, progress, job["cancel"], job)
                 item["status"], item["pct"] = "완료", 100
             except shrink.Cancelled:
                 item["status"], item["message"] = "취소됨", "멈췄습니다. 원본은 그대로입니다."
