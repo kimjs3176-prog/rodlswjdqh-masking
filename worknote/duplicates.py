@@ -138,6 +138,28 @@ def _bin_count(drive: str) -> int:
     return info.i64NumItems if ctypes.windll.shell32.SHQueryRecycleBinW(drive + "\\", ctypes.byref(info)) == 0 else -1
 
 
+def _bin_off(drive: str) -> bool:
+    """휴지통을 쓰지 않게 해 둔 PC 인지 (휴지통 속성의 '바로 제거', 회사 정책). 이때 지우면 되돌릴 수 없다."""
+    import ctypes
+    import winreg
+
+    def read(root, key: str, name: str) -> int:
+        try:
+            with winreg.OpenKey(root, key) as k:
+                return int(winreg.QueryValueEx(k, name)[0])
+        except (OSError, ValueError, TypeError):
+            return 0
+
+    policy = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+    if any(read(root, policy, "NoRecycleFiles") for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)):
+        return True
+    name = ctypes.create_unicode_buffer(64)
+    if not ctypes.windll.kernel32.GetVolumeNameForVolumeMountPointW(drive + "\\", name, 64):
+        return False
+    volume = name.value[name.value.find("{"):name.value.find("}") + 1]
+    return bool(read(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume" + "\\" + volume, "NukeOnDelete"))
+
+
 _checked: set[str] = set()                      # 휴지통으로 들어가는 것을 확인한 드라이브
 
 
@@ -154,6 +176,9 @@ def recycle(path: str) -> None:
         raise OSError("휴지통이 없는 드라이브(네트워크·USB)라 그대로 두었습니다")
     if len(path) >= 260:
         raise OSError("경로가 너무 길어 휴지통으로 옮길 수 없습니다")
+
+    if _bin_off(drive):
+        raise OSError("이 PC 는 휴지통을 쓰지 않도록 설정되어 있어 그대로 두었습니다")
 
     class Operation(ctypes.Structure):
         _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p), ("pTo", ctypes.c_void_p),

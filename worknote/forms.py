@@ -102,6 +102,20 @@ def _copy_new(src: Path, dest: Path) -> bool:
             staged.unlink(missing_ok=True)
 
 
+def save_new(data: bytes, folder: str | Path, name: str) -> Path:
+    """새로 만든 파일을 저장한다. 같은 이름이 있으면 번호를 붙인다."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    stem, dot, ext = safe_name(name).rpartition(".")
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "new"
+        src.write_bytes(data)
+        n = 1
+        while not _copy_new(src, dest := folder / f"{stem}{'' if n == 1 else f' ({n})'}{dot}{ext}"):
+            n += 1
+    return dest
+
+
 def make_copy(file: str, folder: str | Path) -> Path:
     """서식 하나의 사본을 만든다. 같은 이름이 있으면 '이름 (2).hwpx' 처럼 번호를 붙인다."""
     f = find(file)

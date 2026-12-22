@@ -329,6 +329,7 @@ class Index:
         self.building = False
         self.built_at = 0.0
         self.progress = Progress()
+        self.gone: set[str] = set()         # 색인을 만든 뒤 지운 파일
         self._lock = threading.Lock()
         self._initials_lock = threading.Lock()
 
@@ -362,6 +363,12 @@ class Index:
                 return                          # 그사이 다른 폴더로 새로 시작했다
             self.entries, self.dirs = entries, dirs
             self.building, self.built_at = False, time.time()
+            self.gone = {p for p in self.gone if not os.path.exists(p)}
+
+    def forget(self, paths) -> None:
+        """지운 파일은 폴더를 다시 훑기 전에도 나오지 않게 한다."""
+        with self._lock:
+            self.gone = self.gone | set(paths)
 
     def wait(self, timeout: float = 30) -> None:
         end = time.time() + timeout
@@ -371,7 +378,7 @@ class Index:
     def find(self, text: str = "", exts: tuple[str, ...] = (), since: float | None = None, sort: str = "new",
              limit: int = 200) -> dict:
         matcher = Matcher(text)
-        entries, dirs = self.entries, self.dirs
+        entries, dirs, gone = self.entries, self.dirs, self.gone
         if "\0" in text:                           # 찾을 말 없이 색인 상태만 묻는다
             return {"hits": [], "total": 0, "counts": {}, "indexed": len(entries), "building": self.building,
                     "built_at": self.built_at}
@@ -394,6 +401,8 @@ class Index:
             if since is not None and entry[4] < since:
                 continue
             if not matcher.name(entry[0], firsts[i] if firsts else None):
+                continue
+            if gone and os.path.join(dirs[entry[2]], entry[1]) in gone:
                 continue
             kind = groups.get(entry[5])
             if kind:

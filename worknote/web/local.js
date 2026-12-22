@@ -64,6 +64,15 @@
     D.inkStamps = Object.fromEntries(inks.map((r) => [r.meeting_id, r.updated || find('meetings', r.meeting_id)?.updated || '']));
     const bare = Object.keys(SCHEMA).flatMap((name) => D[name].filter((r) => !r.uid).map((r) => [name, r]));      // 번호가 없던 때의 항목
     if (bare.length) await tx(Object.keys(SCHEMA), (s) => { for (const [name, r] of bare) { r.uid = newUid(true); s(name).put(r); } });
+    if (D.stickies.length) {                     // 따로 있던 쪽지(1.12 이하)는 메모로 옮긴다
+      const moved = D.stickies.filter((r) => (r.body || '').trim() && !D.notes.some((n) => n.uid === r.uid)).map(({ id, ...r }) => ({ title: '', pinned: 0, ...r }));
+      await tx(['notes', 'stickies'], (s) => {
+        for (const r of moved) { const q = s('notes').add(r); q.onsuccess = () => { r.id = q.result; }; }
+        s('stickies').clear();
+      });
+      D.notes.push(...moved);
+      D.stickies = [];
+    }
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});     // 저장 공간이 모자라도 브라우저가 지우지 않게 부탁한다
   }
 
@@ -225,7 +234,10 @@
     let added = 0, updated = 0, deleted = 0;
     const ids = Object.fromEntries(Object.keys(SCHEMA).map((t) => [t, new Map()]));
     const stampOf = new Map();                   // 받은 회의록마다 고친 때
-    const rows = (t) => (Array.isArray(data.tables[t]) ? data.tables[t].filter((r) => r && typeof r === 'object') : []);
+    const rows = (t) => {
+      const got = Array.isArray(data.tables[t]) ? data.tables[t].filter((r) => r && typeof r === 'object') : [];
+      return t === 'notes' ? [...got, ...rows('stickies').map((r) => ({ ...r, sticky: true }))] : got;      // 옛 버전의 쪽지는 메모로 받는다
+    };
     const legacy = (uid) => !uid || uid.startsWith('old-');
     const later = (a, b) => (a > b ? a : b);
     const latest = new Map();                    // 회의록은 딸린 할 일을 고친 것도 고친 것으로 친다
@@ -235,6 +247,7 @@
     for (const g of Array.isArray(data.gone) ? data.gone : []) {
       const uid = uidOf(g?.uid), when = String(g?.deleted || '');
       if (!uid || !when) continue;
+      if (g.table === 'stickies') g.table = 'notes';
       if (g.table === 'inks') {
         const m = D.meetings.find((r) => r.uid === uid.replace(/^ink:/, ''));
         if (m && D.inks[m.id]) {
@@ -256,7 +269,7 @@
     }
 
     // 2) 저쪽에 있는 것
-    for (const t of ['notes', 'contacts', 'meetings', 'stickies', 'actions']) {
+    for (const t of ['notes', 'contacts', 'meetings', 'actions']) {
       const mine = new Map(), byUid = new Map();
       for (const r of D[t]) { mine.set(r.created, [...(mine.get(r.created) || []), r]); byUid.set(r.uid, r); }
       const incoming = rows(t);
@@ -287,6 +300,7 @@
           if (old && uid && uid < old.uid) { old.uid = uid; await put(t, old); }      // 양쪽이 같은 번호를 쓰게 맞춘다
         }
         if (old) {
+          if (r.sticky) Object.assign(values, { title: old.title, pinned: old.pinned });      // 쪽지에는 없던 칸은 이쪽 것을 둔다
           if (upd > old.updated) {
             if (SCHEMA[t].some((c) => values[c] !== old[c])) updated++;
             Object.assign(old, values, { updated: upd });

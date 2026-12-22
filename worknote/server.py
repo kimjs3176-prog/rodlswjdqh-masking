@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import base64
 import hmac
 import json
 import os
@@ -23,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, doctools, filesearch, forms, organize, preview, updates
+from . import __version__, company, doctools, duplicates, filesearch, forms, organize, preview, receipts, sheets, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
@@ -67,6 +68,8 @@ class Api:
         self.job: dict | None = None
         self.index = filesearch.Index()
         self.jobs = doctools.Jobs()
+        self.dupes = duplicates.Finder()
+        self.receipts = receipts.Reader()
         self.last_seen = time.monotonic()
         self.bye_at: float | None = None       # 마지막 창이 닫히며 알려 온 시각
         self.windows: dict[str, float] = {}    # 열린 창마다 마지막 소식 (두 번 실행하면 창이 둘이 된다)
@@ -351,6 +354,96 @@ class Api:
             self.job["progress"].stop.set()
         return {}
 
+    # ------------------------------------------------------------ 지우기 (휴지통으로)
+
+    def do_trash(self, body):
+        """파일 하나를 휴지통으로 옮긴다."""
+        path = self._existing(body)
+        if not os.path.isfile(path):
+            raise ApiError("파일만 지울 수 있습니다.")
+        if self._own(path):
+            raise ApiError("서무비서가 자료를 두는 폴더의 파일이라 지우지 않았습니다.")
+        try:
+            self.dupes.trash(path)
+        except OSError as e:
+            raise ApiError(f"{e.strerror or e}.") from None
+        self.index.forget([path])
+        return {}
+
+    def _own_folders(self) -> tuple[str, ...]:
+        return tuple(str(Path(p)) for p in {self.store.path and Path(self.store.path).parent, self.store.backup_dir()} if p)
+
+    def _own(self, path: str) -> bool:
+        here = os.path.normcase(os.path.abspath(path))
+        return any(here.startswith(os.path.normcase(os.path.abspath(f)) + os.sep) for f in self._own_folders())
+
+    def do_dupes_start(self, body):
+        try:
+            return self.dupes.scan(self._folders(body), tuple(str(e) for e in body.get("exts") or ()), int(body.get("min_size") or 1), self._own_folders())
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+
+    def do_dupes_clean(self, body):
+        try:
+            return self.dupes.clean(list(body.get("paths") or []))
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+
+    def do_dupes_poll(self, body):
+        r = self.dupes.poll(str(body.get("job") or ""))
+        if r.get("kind") == "clean" and r["done"] and r["result"]:
+            self.index.forget(r["result"]["moved"])
+        return r
+
+    def do_dupes_stop(self, _):
+        self.dupes.stop()
+        return {}
+
+    # ------------------------------------------------------------ 산출내역서 · 출장 증빙
+
+    def _save_sheet(self, make, body, name: str) -> dict:
+        """엑셀 파일을 만들어 서식 사본을 두는 폴더에 새 이름으로 저장하고 연다."""
+        folder = self._form_folder()
+        try:
+            path = str(forms.save_new(make(body), folder, name))
+        except (ValueError, KeyError, TypeError):
+            raise ApiError("엑셀로 만들 수 없는 내용이 있습니다. 숫자와 날짜를 확인해 주세요.") from None
+        except OSError as e:
+            raise ApiError(f"저장하지 못했습니다. 서식 화면에서 저장 폴더를 확인해 주세요. ({folder}) {e.strerror or ''}".strip()) from None
+        opened = True
+        try:
+            self.opener(path)
+        except OSError:
+            opened = False
+        return {"path": path, "opened": opened}
+
+    def do_cost_xlsx(self, body):
+        return self._save_sheet(sheets.cost_sheet, body, f"산출내역서_{str(body.get('title') or '')[:40] or date.today().isoformat()}.xlsx")
+
+    def do_receipt_xlsx(self, body):
+        pictures = self.receipts.pictures([str(i) for i in body.get("files") or []])
+        return self._save_sheet(lambda b: sheets.receipt_sheet(b, pictures), body, f"출장증빙_{str(body.get('label') or '')[:40] or date.today().isoformat()}.xlsx")
+
+    def do_receipt_add(self, body):
+        try:
+            return self.receipts.add(str(body.get("name") or ""), base64.b64decode(str(body.get("data") or ""), validate=True))
+        except ValueError as e:
+            raise ApiError(str(e) if isinstance(e, receipts.ReceiptError) else "파일을 읽지 못했습니다.") from None
+
+    def do_receipt_poll(self, _):
+        return {"files": self.receipts.state()}
+
+    def do_receipt_drop(self, body):
+        self.receipts.drop(str(body.get("id") or ""))
+        return {}
+
+    def do_receipt_table(self, body):
+        """이용내역 파일(엑셀·CSV)을 탭으로 나눈 글로."""
+        try:
+            return {"text": receipts.table_text(str(body.get("name") or ""), base64.b64decode(str(body.get("data") or ""), validate=True))}
+        except ValueError as e:
+            raise ApiError(str(e) if isinstance(e, receipts.ReceiptError) else "파일을 읽지 못했습니다.") from None
+
     def _existing(self, body) -> str:
         path = str(body.get("path", ""))
         if not path or not os.path.exists(path):
@@ -494,6 +587,8 @@ class Api:
             raise ApiError("먼저 새 버전을 확인해 주세요.")
         if self.update.get("state") == "downloading":
             return self.update
+        if self.dupes.busy() or self.receipts.busy():
+            raise ApiError("중복 파일이나 영수증을 처리하고 있습니다. 끝난 뒤 업데이트해 주세요.")
         if self.jobs.busy():
             raise ApiError("문서 도구가 처리 중입니다. 끝난 뒤 업데이트해 주세요.")
         release = self.release
@@ -657,6 +752,9 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError):           # PreviewError 도 ValueError
                 return self._send(404, b"", MIME[".txt"])
             return self._send(200, data, mime)
+        if url.path == "/receipt":                      # 붙인 영수증 그림
+            data = self.api.receipts.picture((query.get("id") or [""])[0]) if self._allowed(token) else None
+            return self._send(200, data, "image/jpeg") if data else self._send(404, b"", MIME[".txt"])
         if url.path == "/form":                         # 서식 미리보기 그림
             if not self._allowed(token):
                 return self._send(403, b"", MIME[".txt"])

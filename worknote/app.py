@@ -197,6 +197,8 @@ def run() -> int:
     finally:
         server.shutdown()
         api.jobs.close()
+        api.dupes.stop()
+        api.receipts.close()
         with api.lock:
             store.purge_empty()
             store.close()

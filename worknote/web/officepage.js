@@ -9,6 +9,8 @@ const OFFICE_TABS = {
   hide: { title: '글 가리기', find: '글 속 개인정보 가리기', intro: '메일이나 게시판에 올리기 전에 글 속 개인정보를 가립니다.', panel: hidePanel },
   dates: { title: '날짜·기한', find: '날짜·기한 계산', intro: '주말과 공휴일을 빼고 기한과 근무일을 셉니다.', panel: datesPanel },
   money: { title: '금액', find: '금액 한글 표기', intro: '숫자와 한글 금액을 서로 바꾸고, 둘을 함께 적은 금액이 맞는지 봅니다.', panel: moneyPanel },
+  cost: { title: '산출내역서', find: '용역 산출내역서 만들기', intro: '용역 원가를 셈하고 산출내역서를 만듭니다.', panel: (p) => costPanel(p) },
+  ...(typeof window.LOCAL_API === 'function' ? {} : { receipt: { title: '출장 증빙', find: '출장 증빙 정리', intro: '영수증을 붙이면 날짜와 금액을 읽어 출장별로 정리합니다.', panel: (p) => receiptPanel(p) } }),
 };
 const PROOF_SAMPLE = '2026-11-4(화) 오후 2시에 회의를 개최하오니 필히 참석 바랍니다.\n참가비: 30000원\n붙임 : 회의자료 1부';
 const PROOF_NOTES = ['금액 불일치', '없는 날짜'];       // 고친 글에 넣지 않고 알리기만 하는 것
