@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, doctools, duplicates, filesearch, forms, moving, organize, preview, receipts, sheets, updates
+from . import __version__, company, doctools, dragout, duplicates, filesearch, forms, moving, organize, preview, receipts, sheets, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
@@ -70,7 +70,7 @@ class Api:
         self.jobs = doctools.Jobs()
         self.dupes = duplicates.Finder()
         self.receipts = receipts.Reader()
-        self.cutter = moving.cut
+        self.cutter, self.dragger = moving.cut, dragout.drag_files
         self.last_seen = time.monotonic()
         self.bye_at: float | None = None       # 마지막 창이 닫히며 알려 온 시각
         self.windows: dict[str, float] = {}    # 열린 창마다 마지막 소식 (두 번 실행하면 창이 둘이 된다)
@@ -94,6 +94,7 @@ class Api:
         data["version"] = __version__
         data["today"] = date.today().isoformat()
         data["file_types"] = {k: list(v) for k, v in filesearch.TYPES.items()}
+        data["native_drag"] = sys.platform == "win32"
         data["pdf_ok"] = filesearch.PDF_OK
         data["data_path"] = str(self.store.path or "")
         data["backup_dir"] = str(self.store.backup_dir() or "")
@@ -396,10 +397,27 @@ class Api:
     def do_cut(self, body):
         """탐색기에 붙여 넣어 옮기도록 클립보드에 올린다."""
         try:
-            self.cutter(self._movable(body))
+            paths = [self._movable({"path": p}) for p in body.get("paths") or [body.get("path")]]
+            self.cutter(paths, bool(body.get("copy")))
         except OSError as e:
             raise ApiError(f"{e.strerror or e}.") from None
         return {}
+
+    def do_rename(self, body):
+        path = self._movable(body)
+        try:
+            new = moving.rename_file(path, str(body.get("name") or ""))
+        except moving.NameTaken:
+            return {"taken": True}
+        except OSError as e:
+            raise ApiError(f"{e.strerror or e}.") from None
+        if new != path:
+            self.index.moved(path, new)
+        return {"path": new}
+
+    def do_drag(self, body):
+        """화면에서 끌기 시작한 파일을 윈도우의 끌기로 잇는다. 놓을 때까지 답하지 않는다."""
+        return {"state": self.dragger([self._movable({"path": p}) for p in body.get("paths") or []])}
 
     def do_open_folders(self, _):
         """탐색기에 열어 둔 폴더 (끌어 놓을 곳)."""
@@ -412,10 +430,9 @@ class Api:
 
     def do_gone(self, body):
         """잘라낸 파일을 탐색기에 붙여 넣었는지: 그 자리에 없으면 목록에서 뺀다."""
-        path = str(body.get("path") or "")
-        gone = bool(path) and not os.path.exists(path)
+        gone = [str(p) for p in body.get("paths") or [] if p and not os.path.exists(str(p))]
         if gone:
-            self.index.forget([path])
+            self.index.forget(gone)
         return {"gone": gone}
 
     def _own_folders(self) -> tuple[str, ...]:
