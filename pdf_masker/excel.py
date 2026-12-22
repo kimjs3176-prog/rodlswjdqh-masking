@@ -7,13 +7,14 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 import zipfile
 from dataclasses import replace
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect
-from .patterns import mask_text
+from .patterns import _BIRTH_LABEL_ONLY, HY, mask_text
 
 SUFFIXES = (".xlsx", ".xlsm")
 
@@ -28,6 +29,16 @@ def _load(path: Path):
             "엑셀 파일을 열 수 없습니다. 암호가 걸려 있거나 손상된 파일입니다. "
             "암호를 해제한 뒤 다시 시도하세요."
         ) from None
+
+
+def _load_values(path: Path):
+    """수식이 있으면 저장된 계산 결과를 읽을 수 있게 한 번 더 연다."""
+    import openpyxl
+
+    with zipfile.ZipFile(path) as z:
+        if not any(re.search(rb"<(?:\w+:)?f[\s>]", z.read(n)) for n in z.namelist() if re.match(r"xl/worksheets/[^/]+\.xml$", n)):
+            return None
+    return openpyxl.load_workbook(path, data_only=True)
 
 
 def _find(text: str, opts: MaskOptions, prev: str | None = None):
@@ -46,9 +57,17 @@ def _formatted(digits: str, number_format: str | None) -> str | None:
     return "".join(next(it) if ch == "0" else ch for ch in fmt)
 
 
-def _number_text(value, number_format: str | None = None) -> list[str]:
+_AMOUNT_FORMAT = re.compile(r"#|0\.0|[₩$€£¥%]|\[\$|원")
+_PHONE_HEAD = re.compile(r"전화|연락처|휴대|핸드폰|직통|팩스|\b(?:tel|phone|fax|mobile|h\.?p)\b", re.I)
+_RRN_HEAD = re.compile(r"주민|외국인\s?등록|등록번호")
+_LONG_HEAD = re.compile(r"계좌|카드|면허")
+_AMOUNT_HEAD = re.compile(r"금액|합계|예산|단가|매출|비용|잔액|총|소계|수입|지출|집행")
+
+
+def _number_text(value, number_format: str | None = None, label: str = "") -> list[str]:
     """숫자로 저장된 셀을 글자로. 맨 앞 0 이 사라지므로 0 을 붙인 것도 본다.
 
+    label: 왼쪽 칸이나 열 머리글. 금액을 전화번호로 보지 않도록, 금액 서식이면 전화 이름표가 있을 때만 0 을 붙인다.
     전화번호(9~10자리)와 2000년대생 주민등록번호(050101-3234567 → 501013234567, 12자리).
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -60,7 +79,8 @@ def _number_text(value, number_format: str | None = None) -> list[str]:
         return []
     out = [t for t in [_formatted(digits, number_format)] if t and t != digits]
     out.append(digits)
-    if len(digits) in (9, 10) or (len(digits) == 12 and digits[5] in "3478"):
+    amount = _AMOUNT_FORMAT.search(number_format or "") or _AMOUNT_HEAD.search(label) or digits.endswith("000")
+    if (len(digits) in (9, 10) and (_PHONE_HEAD.search(label) or not amount)) or (len(digits) == 12 and digits[5] in "3478"):
         out.append("0" + digits)
     return out
 
@@ -78,8 +98,11 @@ def _left_text(cell) -> str | None:
 class _Walker:
     """통합 문서를 돌며 개인정보를 찾고, apply 가 참이면 가린다."""
 
-    def __init__(self, wb, opts: MaskOptions, result: MaskResult, apply: bool):
+    def __init__(self, wb, opts: MaskOptions, result: MaskResult, apply: bool, values=None):
         self.wb, self.opts, self.result, self.apply = wb, opts, result, apply
+        self.heads: dict[int, str] = {}       # 열 번호 → 위쪽에 있는 '생년월일'·'연락처' 같은 머리글
+        self.values = values                  # 수식의 저장된 결과를 읽기 위한 같은 문서
+        self.formulas = 0
 
     def text(self, value: str, sheet_no: int, where: str, prev: str | None = None) -> str:
         """글자에서 개인정보를 찾아 기록하고, 가린 글자를 돌려준다."""
@@ -114,9 +137,13 @@ class _Walker:
                     f"시트 이름 '{_preview(name)}' 에 개인정보로 보이는 글자가 있습니다. 이름은 직접 바꿔 주세요."
                 )
 
+            self.heads = {}
+            self.shown = self.values[name] if self.values is not None and name in self.values.sheetnames else None
             for row in ws.iter_rows():
+                self.pieces(row, no, name)
                 for cell in row:
                     self.cell(cell, no, f"{name}!{cell.coordinate}")
+            self.filters(ws, no)
 
             self.tables(ws, no)
 
@@ -129,6 +156,18 @@ class _Walker:
                         if self.apply:
                             section.text = new
 
+        if self.formulas:
+            self.result.notes.append(f"수식 {self.formulas}개는 계산 결과에 개인정보가 있어 "
+                                     + ("가린 글자로 바꿨습니다." if self.apply else "마스킹하면 가린 글자로 바꿉니다."))
+        if not self.opts.clear_metadata:
+            props = self.wb.properties
+            for key in ("title", "subject", "description", "keywords", "category", "creator", "lastModifiedBy"):
+                value = getattr(props, key, None)
+                if isinstance(value, str) and value:
+                    new = self.text(value, 0, "문서 정보")
+                    if self.apply and new != value:
+                        setattr(props, key, new)
+
         # 사용자 지정 문서 속성 (파일 → 정보 → 속성 → 사용자 지정)
         for prop in list(getattr(getattr(self.wb, "custom_doc_props", None), "props", []) or []):
             value = getattr(prop, "value", None)
@@ -136,6 +175,111 @@ class _Walker:
                 new = self.text(value, 0, f"문서 속성 '{_preview(prop.name or '')}'")
                 if self.apply and new != value:
                     prop.value = new
+
+    def label(self, cell) -> str:
+        """이 칸이 무엇인지 알려 주는 글: 왼쪽 칸과 열 머리글."""
+        return f"{_left_text(cell) or ''}\n{self.heads.get(cell.column, '')}"
+
+    def birth(self, cell) -> bool:
+        return any(_BIRTH_LABEL_ONLY.match(t) for t in self.label(cell).split("\n") if t)
+
+    def pieces(self, row, no: int, sheet: str) -> None:
+        """여러 칸에 나눠 적은 번호: 900101 | 1234567, 010 | 1234 | 5678, 한 칸에 한 자씩 적은 것."""
+        run: list = []
+        last = None
+        for cell in [*row, None]:
+            value = cell.value if cell is not None else None
+            if cell is not None and value is None:
+                continue
+            digits = None
+            if isinstance(value, bool):
+                pass
+            elif isinstance(value, int) and value >= 0 and not re.search(r"[#.]", cell.number_format or ""):
+                digits = str(value)
+            elif isinstance(value, str) and re.fullmatch(r"\d{1,8}", value.strip()):
+                digits = value.strip()
+            near = last is None or (cell is not None and cell.column - last <= 3)
+            if digits is not None and near:
+                run.append((cell, digits))
+                last = cell.column
+                continue
+            if cell is not None and near and run and isinstance(value, str) and re.fullmatch(rf"\s*{HY}\s*", value):
+                last = cell.column
+                continue
+            self.join(run, no, sheet)
+            run, last = ([(cell, digits)], cell.column) if digits is not None else ([], None)
+
+    def join(self, run: list, no: int, sheet: str) -> None:
+        if len(run) < 2:
+            return
+        label = self.label(run[0][0])
+        i = 0
+        while i < len(run) - 1:
+            size = self.joined(run[i:], label, no, sheet)
+            i += size or 1
+
+    def joined(self, run: list, label: str, no: int, sheet: str) -> int:
+        texts = [d for _, d in run]
+        whole = [isinstance(c.value, str) for c, _ in run]
+        tries: list[tuple[int, list[str], str]] = []         # (칸 수, 칸마다의 글, 사이에 넣을 글자)
+        single = next((n for n, t in enumerate(texts) if len(t) != 1), len(texts))
+        if single >= 10:
+            tries += [(n, texts[:n], "") for n in (13, 11, 10) if single >= n]
+        if len(texts[1]) == 7 and 4 <= len(texts[0]) <= 6 and (_RRN_HEAD.search(label) or (whole[0] and whole[1])):
+            tries.append((2, [texts[0].zfill(6), texts[1]], "-"))
+        if len(run) >= 3 and len(texts[2]) <= 4:
+            first = texts[0] if texts[0].startswith("0") else "0" + texts[0]
+            if re.fullmatch(r"01[016789]", first) and len(texts[1]) in (3, 4) or _PHONE_HEAD.search(label):
+                tries.append((3, [first, texts[1], texts[2].zfill(4)], "-"))
+        if _LONG_HEAD.search(label):
+            tries += [(n, [t.zfill(4) if "카드" in label else t for t in texts[:n]], "-") for n in (4, 3) if len(run) >= n]
+        for size, parts, sep in tries:
+            text = sep.join(parts)
+            found = [m for m in _find(text, self.opts) if m.start == 0 and m.end == len(text)]
+            if not found:
+                continue
+            m = found[0]
+            self.result.findings.append(Finding(no, m.kind, _preview(text), f"{sheet}!{run[0][0].coordinate}"))
+            if self.apply:
+                hidden, at = mask_text(text, [m], self.opts.partial), 0
+                for (cell, _), part in zip(run, parts):
+                    new = hidden[at:at + len(part)]
+                    at += len(part) + len(sep)
+                    if "*" in new:
+                        cell.value, cell.number_format = new, "@"
+            return size
+        return 0
+
+    def filters(self, ws, no: int) -> None:
+        """자동 필터에 적힌 값. 칸을 가려도 고른 값이 파일에 남는다."""
+        for holder in [ws.auto_filter, *(t.autoFilter for t in ws.tables.values())]:
+            for column in list(getattr(holder, "filterColumn", None) or []):
+                kept = [str(v) for v in getattr(column.filters, "filter", None) or []]
+                kept += [str(c.val) for c in getattr(column.customFilters, "customFilter", None) or []]
+                hits = [m for v in kept for m in _find(v, self.opts)]
+                if hits:
+                    for m in hits:
+                        self.result.findings.append(Finding(no, m.kind, _preview(m.text), f"{ws.title} 필터"))
+                    if self.apply:
+                        holder.filterColumn.remove(column)
+
+    def formula(self, cell, no: int, where: str) -> bool:
+        """수식의 결과에 개인정보가 있으면 수식 대신 가린 글자를 남긴다. 다시 계산하면 도로 나타나기 때문이다."""
+        shown = self.shown[cell.coordinate].value if self.shown is not None else None
+        text = getattr(cell.value, "text", None) or (cell.value if isinstance(cell.value, str) else "")
+        prev = _left_text(cell)
+        for value in (shown, re.sub(r'"\s*&\s*"', "", text)):
+            if isinstance(value, (dt.datetime, dt.date)) and self.birth(cell):
+                value, prev = value.strftime("%Y-%m-%d"), "생년월일"
+            if not isinstance(value, str) or not _find(value, self.opts, prev):
+                continue
+            if value is shown or value != text:
+                new = self.text(value, no, where, prev)
+                self.formulas += 1
+                if self.apply:
+                    cell.value = new.lstrip("=")
+                return True
+        return False
 
     def tables(self, ws, no: int) -> None:
         """표(Ctrl+T)의 열 이름. 머리글 칸과 같아야 파일이 깨지지 않으므로 가린 머리글 칸 값으로 맞춘다."""
@@ -177,12 +321,25 @@ class _Walker:
 
     def cell(self, cell, no: int, where: str) -> None:
         value = cell.value
-        if isinstance(value, str):
-            new = self.text(value, no, where, _left_text(cell))
+        if value is None or (cell.data_type == "f" and self.formula(cell, no, where)):
+            pass
+        elif isinstance(value, str):
+            prev = _left_text(cell)
+            if cell.data_type != "f" and self.birth(cell):
+                prev = "생년월일"
+            new = self.text(value, no, where, prev)
             if self.apply and new != value:
                 cell.value = new
+            if cell.data_type != "f":
+                if _BIRTH_LABEL_ONLY.match(value) or _PHONE_HEAD.search(value) or _AMOUNT_HEAD.search(value) or _RRN_HEAD.search(value) or _LONG_HEAD.search(value):
+                    if len(value) <= 20:
+                        self.heads[cell.column] = value.replace("\n", " ")
+                elif not re.search(r"[\d*]", value):
+                    self.heads.pop(cell.column, None)      # 다른 머리글이 나오면 앞의 것은 끝난 것이다
+        elif self.birth(cell) and self.birthday(cell, no, where):
+            pass
         else:
-            for digits in _number_text(value, cell.number_format):
+            for digits in _number_text(value, cell.number_format, self.label(cell)):
                 matches = _find(digits, self.opts)
                 if matches:
                     new = self.text(digits, no, where)
@@ -191,6 +348,27 @@ class _Walker:
                         cell.number_format = "@"
                     break
 
+        self.around(cell, no, where)
+
+    def birthday(self, cell, no: int, where: str) -> bool:
+        """'생년월일' 칸의 날짜(엑셀이 날짜로 바꿔 저장한 것)와 19900101·900101 같은 숫자."""
+        value = cell.value
+        if isinstance(value, (dt.datetime, dt.date)):
+            text = value.strftime("%Y-%m-%d")
+        elif isinstance(value, (int, float)) and not isinstance(value, bool) and float(value).is_integer() and 0 < value < 10 ** 8:
+            text = str(int(value))
+            text = text if len(text) == 8 else text.zfill(6)
+        else:
+            return False
+        new = self.text(text, no, where, "생년월일")
+        if new == text:
+            return False
+        if self.apply:
+            cell.value, cell.number_format = new, "@"
+        return True
+
+    def around(self, cell, no: int, where: str) -> None:
+        """칸에 딸린 메모와 링크."""
         if cell.comment is not None and cell.comment.text:
             new = self.text(cell.comment.text, no, f"{where} 메모")
             if self.apply:
@@ -204,7 +382,7 @@ class _Walker:
 
         link = cell.hyperlink
         if link is not None:
-            for attr in ("target", "tooltip", "location"):
+            for attr in ("target", "tooltip", "location", "display"):
                 target = getattr(link, attr, None)
                 if target and _find(target, self.opts):
                     self.text(target, no, f"{where} 링크")
@@ -321,7 +499,10 @@ def scan_xlsx(path: str | Path, opts: MaskOptions | None = None) -> MaskResult:
     result = MaskResult(source=path, output=None, unit="개 시트")
     wb = _load(path)
     result.pages = len(wb.worksheets)
-    _Walker(wb, opts, result, apply=False).run()
+    values = _load_values(path)
+    _Walker(wb, opts, result, apply=False, values=values).run()
+    if values is not None:
+        values.close()
     wb.close()
     _extra_parts(path, None, opts, result)
     _images(path, None, opts, result)
@@ -338,7 +519,10 @@ def mask_xlsx(src: str | Path, dst: str | Path, opts: MaskOptions | None = None)
     result = MaskResult(source=src, output=dst, unit="개 시트")
     wb = _load(src)
     result.pages = len(wb.worksheets)
-    _Walker(wb, opts, result, apply=True).run()
+    values = _load_values(src)
+    _Walker(wb, opts, result, apply=True, values=values).run()
+    if values is not None:
+        values.close()
 
     if opts.clear_metadata:
         from openpyxl.packaging.core import DocumentProperties

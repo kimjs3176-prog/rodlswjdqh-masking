@@ -11,7 +11,8 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
-HY = r"[-‐‑–—−－]"  # 하이픈으로 쓰이는 여러 문자 (전각 하이픈 포함)
+HY = r"[-‐‑‒–—―−－﹣ㅡ─]"  # 하이픈으로 쓰이는 여러 문자 (전각 하이픈, 한글 'ㅡ', 선 그리기 문자 포함)
+_SEP = rf"\s?{HY}\s?"     # 줄이 바뀌거나 한 칸 띄운 하이픈
 
 # 종류 코드 -> 화면 표시 이름 (탐지 우선순위 순서)
 KINDS: dict[str, str] = {
@@ -42,7 +43,7 @@ MANUAL_LABEL = "직접 지정한 영역"
 def kind_label(kind: str) -> str:
     return KINDS.get(kind) or {CUSTOM_KIND: CUSTOM_LABEL, MANUAL_KIND: MANUAL_LABEL}.get(kind, kind)
 
-_PHY = r"[-‐‑–—−－ㅡ]"   # 전화번호 구분 기호 (한글 'ㅡ'·전각 하이픈 포함)
+_PHY = HY
 # 국가번호(+82, (+82), +82(0)) 또는 0
 _CC = rf"(?:(?:\+\s?|\(\+?)82\)?\s?{_PHY}?\s?(?:\(0\)\s?)?|\(?0)"
 # 지역번호: 02, 031~064, 070, 050·0505 (안심번호)
@@ -69,16 +70,16 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
         r"(?P<m>[A-Za-z0-9._%+\-]+)\s?@\s?[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}"
     ),
     "card": re.compile(
-        rf"(?<!\d)\d{{4}}(?:{HY}|\s)(?P<m>\d{{4}}(?:{HY}|\s)\d{{4}})(?:{HY}|\s)\d{{4}}(?!\d)"
+        rf"(?<!\d)\d{{4}}(?:{_SEP}|\s)(?P<m>\d{{4}}(?:{_SEP}|\s)\d{{4}})(?:{_SEP}|\s)\d{{4}}(?!\d)"
     ),
     "driver": re.compile(
-        rf"(?<!\d)\d{{2}}{HY}\d{{2}}{HY}(?P<m>\d{{6}}){HY}\d{{2}}(?!\d)"
+        rf"(?<!\d)\d{{2}}{_SEP}\d{{2}}{_SEP}(?P<m>\d{{6}}){_SEP}\d{{2}}(?!\d)"
     ),
     "passport": re.compile(
         r"(?<![A-Za-z0-9])(?P<m>[MSRODG](?:\d{8}|\d{3}[A-Z]\d{4}))(?![A-Za-z0-9])"
     ),
     "account": re.compile(
-        rf"(?<![\d\-])(?P<m>\d{{2,6}}{HY}\d{{2,6}}{HY}\d{{2,8}}(?:{HY}\d{{1,3}})?)(?![\d\-])"
+        rf"(?<![\d\-])(?P<m>\d{{2,6}}{_SEP}\d{{2,6}}{_SEP}\d{{2,8}}(?:{_SEP}\d{{1,3}})?)(?![\d\-])"
     ),
 }
 
@@ -92,6 +93,7 @@ _NOT_NAMES = set("""
 연락처 전화 전화번호 휴대폰 휴대전화 주소 이메일 소속 직위 직급 부서 서명 확인 정보 성명 기재 날짜 일자 번호
 생년월일 명의 본인 귀하 외 등 및 또는 성별 나이 국적 기관 기관명 회사 회사명 업체 업체명 상호 직책 자필 인 서명란
 날인 내용 사항 구분 비고 합계 계 기타 해당 없음 미기재 입력 작성 제출 신청 주민등록번호 연구 과제 대표 이름 확인란
+지정 회의 변경 교체 교육 선정 승인 결재 검토 협의 보고 미정 추후 명단 명부 목록
 """.split())
 # 이름표와 이름 사이에 오는 직위·직급 ('담당자: 주무관 홍길동', '대표 이사 김철수')
 _TITLES = sorted(set("""
@@ -220,7 +222,7 @@ _NOT_PII = [
     # "출원번호 ..." 처럼 이름표가 붙은 번호는 형식과 관계없이 제외
     re.compile(
         r"(?:출원\s?번호|공개\s?번호|공고\s?번호|특허\s?번호|특허\s?등록\s?번호|등록\s?특허"
-        r"|과제\s?(?:고유\s?)?번호|문서\s?번호|접수\s?번호|주문\s?번호|계약\s?번호|관리\s?번호|실용신안\s?등록|디자인\s?등록|상표\s?등록|국제\s?출원|우선권\s?주장|법인\s?(?:등록)?\s?번호"
+        r"|과제\s?(?:고유\s?)?번호|문서\s?번호|접수\s?번호|주문\s?번호|사업\s?번호|공사\s?번호|입찰\s?번호|품의\s?번호|바코드|상품\s?코드|제품\s?코드|계약\s?번호|관리\s?번호|실용신안\s?등록|디자인\s?등록|상표\s?등록|국제\s?출원|우선권\s?주장|법인\s?(?:등록)?\s?번호"
         r"|(?:Application|Patent|Publication|Registration)\s?(?:No|Number))"
         rf"[\s.:：()\[\]제第호번]{{0,6}}(?:PCT/)?[A-Z]{{0,3}}\d+(?:\s?(?:{HY}|/)\s?\d+)*",
         re.IGNORECASE,
@@ -254,7 +256,7 @@ def _valid_rrn(m: re.Match[str]) -> bool:
 
 
 def _valid_account(m: re.Match[str]) -> bool:
-    parts = re.split(HY, m.group(0))
+    parts = re.split(_SEP, m.group(0))
     if [len(p) for p in parts] == [3, 2, 5]:  # 사업자등록번호 형식은 제외
         return False
     return 10 <= sum(map(len, parts)) <= 16
@@ -263,7 +265,8 @@ def _valid_account(m: re.Match[str]) -> bool:
 _VALIDATORS = {"rrn": _valid_rrn, "account": _valid_account}
 
 
-_FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
+_FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９＠", "0123456789@")
+_CUT_KINDS = ("rrn", "mobile", "phone", "email", "card", "driver", "account")
 
 
 def _normalize(text: str) -> str:
@@ -274,6 +277,44 @@ def _name_mask_range(start: int, end: int) -> tuple[int, int]:
     """일부만 가릴 때 이름은 성을 남기고 가운데를 가린다 (홍*동, 남궁**)."""
     n = end - start
     return (start + 1, end - 1) if n == 3 else (start + 1, end if n == 2 else end - 1)
+
+
+_UNSEEN = re.compile("[\u00ad\u200b-\u200d\u2060\ufeff]")      # 화면에 보이지 않는 글자 (붙여 넣은 글에 섞여 온다)
+
+
+def _across_lines(text: str, kinds: list[str]) -> list[Match]:
+    """숫자 묶음이나 메일 주소 한가운데서 줄이 바뀐 것: '900101-123⏎4567', 'hong.⏎gildong@…'.
+
+    줄마다 따로인 숫자를 잇지 않도록, 하이픈이나 @ 가 든 것만 본다.
+    """
+    chars, at = [], []
+    for i, ch in enumerate(text):
+        if _UNSEEN.match(ch):
+            continue
+        if ch == "\n" and 0 < i < len(text) - 1:
+            a, b = text[i - 1], text[i + 1]
+            if (a.isdigit() and b.isdigit()) or (b.isascii() and b.isalnum() and a in "._-+@") or (a.isascii() and a.isalnum() and b in ".@"):
+                continue
+        chars.append(ch)
+        at.append(i)
+    if len(chars) == len(text):
+        return []
+    joined, out = "".join(chars), []
+    for kind in kinds:
+        for m in _PATTERNS[kind].finditer(joined):
+            s, e = at[m.start()], at[m.end() - 1] + 1
+            if e - s == m.end() - m.start() or not re.search(rf"{HY}|@", m.group(0)):
+                continue
+            if kind in _VALIDATORS and not _VALIDATORS[kind](m):
+                continue
+            if text[s:e].count("\n") > 1 or (kind == "account" and re.search(r"\d\n\d", text[s:e])):
+                continue              # 줄마다 따로인 짧은 번호들 (계좌번호는 자릿수가 제각각이라 하이픈에서 끊긴 것만 잇는다)
+            if re.match(rf"(?:19|20)\d\d{HY}[01]\d{HY}[0-3]\d\n", text[s:e]):
+                continue              # 날짜로 끝난 줄 다음에 숫자가 온 것
+            g = "m" if m.group("m") is not None or "m2" not in m.re.groupindex else "m2"
+            if not any(s < o.end and o.start < e for o in out):
+                out.append(Match(kind, s, e, at[m.start(g)], at[m.end(g) - 1] + 1, text[s:e]))
+    return out
 
 
 def find_pii(
@@ -388,6 +429,16 @@ def find_pii(
                 if not any(m.start("m") < e and s < m.end() for s, e in excluded):
                     add(kind, m.start("m"), m.end(), m.start("m"), m.end("m"))
 
+    if "\n" in text or _UNSEEN.search(text):
+        for m in _across_lines(text, [k for k in _CUT_KINDS if k in enabled]):
+            old = [f for f in found if f.start < m.end and m.start < f.end]
+            if any(f.start <= m.start or f.kind == CUSTOM_KIND for f in old):
+                continue              # 앞줄에서 이미 온전히 찾았다
+            if any(m.start < e and s < m.end for s, e in excluded):
+                continue
+            found = [f for f in found if f not in old]
+            found.append(Match(m.kind, m.start, m.end, m.mask_start, m.mask_end, original[m.start:m.end]))
+
     # 예외 목록: 기관 대표번호처럼 가리지 않을 값
     skip = [_normalize(e) for e in exceptions if e and e.strip()]
     if skip:
@@ -396,7 +447,7 @@ def find_pii(
     return found
 
 
-_KEEP = set("-‐‑–—−－@./() \t\r\n")
+_KEEP = set("-‐‑‒–—―−－﹣ㅡ─@＠./() \t\r\n")
 
 
 def mask_text(text: str, matches: Iterable[Match], partial: bool = False, char: str = "*") -> str:

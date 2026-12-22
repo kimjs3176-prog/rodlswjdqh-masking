@@ -288,7 +288,9 @@ def _shrink_image(data: bytes, fmt: str, use: _Use | None, step: Step, skip_smal
     limit_w = limit_h = step.max_px
     if use and not use.unknown and use.width_in > 0:
         limit_w, limit_h = min(step.max_px, round(use.width_in * step.dpi)), min(step.max_px, round(use.height_in * step.dpi))
-    scale = min(1.0, limit_w / w, limit_h / h)
+    # 가로세로를 다르게 늘린 그림은 더 크게 보이는 쪽에 맞춘다 (한쪽이 흐려지지 않게). 최대 크기는 언제나 지킨다
+    across, down = limit_w / w, limit_h / h
+    scale = min(1.0, max(across, down) if max(across, down) > min(across, down) * 1.25 else min(across, down), step.max_px / max(w, h))
     resized = False
     if scale < 0.9:                             # 조금 줄이는 것은 화질만 잃으므로 하지 않는다
         if img.mode in ("1", "P", "PA"):

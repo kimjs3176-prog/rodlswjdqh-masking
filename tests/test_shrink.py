@@ -324,3 +324,11 @@ def test_as_dict_for_screen(tmp_path):
     d = as_dict(shrink_hwpx(src))
     assert d["output"].endswith("a_용량줄임.hwpx") and d["saved"] > 0
     assert d["details"][0]["size_before"] == (3000, 2000) and d["details"][0]["size_after"] == (600, 400)
+
+
+def test_stretched_picture_stays_sharp(tmp_path):
+    """가로만 줄여 붙인 그림은 세로가 흐려지지 않게 더 크게 보이는 쪽에 맞춘다."""
+    src = make(tmp_path / "a.hwpx", {"a": ("a.jpg", photo(3000, 1000, fmt="JPEG"))}, pic("a", 2, 2))
+    r = shrink_hwpx(src)
+    w, h = size_of(r.output, "BinData/a.jpg")
+    assert h == 400 and w == 1200
