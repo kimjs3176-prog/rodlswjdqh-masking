@@ -935,6 +935,9 @@ function openScrim(box) {
   } }, box);
   scrim.opener = opener;
   $('#layer').append(scrim);
+  queueMicrotask(() => {                         // 부른 쪽이 고르지 않았으면 첫 자리에 초점을 둔다. 자판만으로도 이어 쓸 수 있게
+    if (scrim.isConnected && !scrim.contains(document.activeElement)) scrim.querySelector('input:not([type=file]), textarea, select, button:not([disabled])')?.focus();
+  });
   return scrim;
 }
 function closeScrim() {

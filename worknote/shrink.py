@@ -26,6 +26,7 @@ import os
 import re
 import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Callable
@@ -189,6 +190,13 @@ _SIGNED = re.compile(r"(^|/)(_xmlsignatures/|meta-inf/signatures?\b|meta-inf/[^/
 
 def _load(src: Path) -> _Package:
     try:
+        return _read(src)
+    except (zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError):
+        raise ValueError("한글(hwpx) 문서가 아니거나 손상된 파일입니다.") from None
+
+
+def _read(src: Path) -> _Package:
+    try:
         zin = zipfile.ZipFile(src)
     except zipfile.BadZipFile:
         raise ValueError("한글(hwpx) 문서가 아니거나 손상된 파일입니다.") from None
@@ -212,7 +220,7 @@ def _load(src: Path) -> _Package:
             raise ValueError("전자서명이 있는 문서입니다. 고치면 서명이 깨지므로 줄이지 않았습니다.")
         try:
             data = {i.filename: zin.read(i) for i in infos}
-        except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as e:
+        except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError) as e:
             raise ValueError(f"손상되었거나 보호된 문서입니다. ({e})") from None
 
     hpf_name = lower.get("contents/content.hpf")
@@ -422,7 +430,10 @@ def _verify(blob: bytes, original: _Package) -> None:
             raise broken(f"빠진 항목: {sorted(kept - names)[0]}")
         if original.hpf_name:
             text = z.read(original.hpf_name).decode("utf-8")
-            ET.fromstring(text)
+            try:
+                ET.fromstring(text)
+            except ET.ParseError:
+                raise broken("문서의 목록. 원본이 손상되었을 수 있습니다") from None
             for _, a in _manifest_items(text):
                 href = a.get("href", "")
                 if href.lower().startswith("bindata/"):

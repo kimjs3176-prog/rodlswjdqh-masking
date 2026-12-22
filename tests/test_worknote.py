@@ -2184,3 +2184,23 @@ def test_screens_never_show_the_word_null():
         if page.name not in ("ink.js", "local.js"):
             left = [line.strip()[:80] for line in page.read_text(encoding="utf-8").splitlines() if re.search(r"\.replaceChildren\((?!\))", line) and "const fill = " not in line]
             assert not left, (page.name, left)
+
+
+def test_damaged_documents_say_so(tmp_path):
+    """압축 속이 망가진 문서: '프로그램 안의 문제'가 아니라 파일이 망가졌다고 알린다."""
+    import zipfile
+
+    from worknote import preview, shrink
+
+    path = tmp_path / "문서.hwpx"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("mimetype", "application/hwp+zip")
+        z.writestr("Contents/section0.xml", "<a>" + "글자 " * 3000 + "</a>")
+    data = bytearray(path.read_bytes())
+    at = data.index(b"Contents/section0.xml") + 25
+    data[at:at + 20] = b"\xff" * 20
+    path.write_bytes(data)
+    with pytest.raises(preview.PreviewError, match="망가져"):
+        preview.info(str(path))
+    with pytest.raises(ValueError, match="손상"):
+        shrink.shrink_hwpx(path)
