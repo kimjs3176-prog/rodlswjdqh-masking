@@ -835,7 +835,7 @@ function contactsPage(id) {
 
 // 여러 사람의 메일 주소를 받는 사람 칸에 붙여 넣기 좋게 (아웃룩·웹메일 모두 ; 로 나눈 주소를 받는다)
 function mailChip(people, label, least = 1) {
-  const list = [...new Set(people.map((c) => c.email.trim()).filter((m) => /^[^\s@;,]+@[^\s@;,]+$/.test(m)))], none = people.filter((c) => !c.email.trim()).length;
+  const list = [...new Set(people.map(People.mailOf).filter(Boolean))], none = people.filter((c) => !People.mailOf(c)).length;
   return list.length < least ? null : h('button', { class: 'chip', type: 'button', 'data-mails': list.length, title: `메일의 받는 사람 칸에 붙여 넣으세요${none ? `. ${none}명은 메일 주소가 없습니다` : ''}`,
     onclick: () => copy(list.join('; '), `${none ? `주소가 없는 ${none}명을 빼고 ` : ''}${list.length}명의 메일 주소를`) }, label(list.length));
 }
@@ -1305,7 +1305,8 @@ function filesPage() {
   const renamedMany = (pairs) => {                // [[전 경로, 새 경로]]
     const to = new Map(pairs), open = to.get(view.preview);
     for (const x of new Set([...view.hits, ...view.deep])) if (to.has(x.path)) { const p = to.get(x.path); Object.assign(x, { path: p, name: asFile(p).name }); }
-    for (const [a, b] of pairs) if (picked.delete(a)) picked.add(b);
+    const on = [...picked].map((p) => to.get(p) || p);      // 서로 이름을 바꾼 것도 있으니 한꺼번에
+    picked.clear(); on.forEach((p) => picked.add(p));
     if (open) closePreview();
     if (list.isConnected) { draw(); instant(); }
   };

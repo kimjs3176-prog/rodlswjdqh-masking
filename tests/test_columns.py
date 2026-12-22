@@ -265,3 +265,56 @@ def test_unsure_cells_in_a_name_column_are_told(tmp_path):
     with zipfile.ZipFile(tmp_path / "a.docx", "w") as z:
         z.writestr("word/document.xml", f'<w:document xmlns:w="x"><w:body><w:tbl>{trs}</w:tbl></w:body></w:document>')
     assert [n for n in scan_file(tmp_path / "a.docx", OPTS).notes if "2곳" in n]
+
+
+@pytest.mark.parametrize("head,word", [("성명", "업체"), ("담당자", "기관"), ("성명", "물품")])
+def test_list_with_head_like_values_goes_on_after_a_blank_row(tmp_path, head, word):
+    rows = [["구분", head, "비고"], ["개인", "김가람", "정상"], [None] * 3, [word, "박다온", "정상"], [word, "최마루", "정상"], [None] * 3, [word, "Alex Kim", "정상"], [word, "이나래", "정상"]]
+    assert [r[1] for r in sheet(tmp_path, rows)] == [head, "***", None, "***", "***", None, "Alex Kim", "***"]
+
+
+def test_new_table_after_a_blank_row_is_left_alone(tmp_path):
+    rows = [["번호", "성명"], [1, "김가람"], [None, None], ["단계", "상태"], ["접수", "지연"], ["심사", "주의"], ["발송", "안정"]]
+    assert sheet(tmp_path, rows)[3:] == rows[3:]
+    assert [r[1] for r in sheet(tmp_path, [["번호", "성명"], [1, "김가람"], [None, None], [2, "이일자"], [3, "박다온"]])] == ["성명", "***", None, "***", "***"]
+
+
+def test_names_once_lost_to_words(tmp_path):
+    for head, names in (("성명", "강철 조영 민영 구현 고철 조영자 김성률 이용국 전기관".split() + ["남궁 가람", "문 지원"]), ("담당자", "조영자 민영자 조영관 김성률 박병률 강철".split())):
+        assert [n for n, r in zip(names, sheet(tmp_path, [[head], *[[n] for n in names]])[1:]) if re.sub(r"[* ]", "", r[0])] == [], head
+    for text, left in (("김가람 ☎ 010-1234-5678", "김가람"), ("이나래010-1234-5678", "이나래"), ("총무팀 박다온 010-1234-5678", "박다온"), ("최마루 Tel 02-123-4567", "최마루"), ("이나래, 강철", "강철")):
+        assert left not in sheet(tmp_path, [["성명"], [text]])[1][0], text
+
+
+@pytest.mark.parametrize("head", ["계약 상대방 이름", "업체 대표 이름", "팀 대표 이름", "통역 이름"])
+def test_person_heads_that_end_like_things(head):
+    assert column_kind(head) == "name"
+
+
+@pytest.mark.parametrize("head", ["센터 이름", "매장 이름", "가게 이름", "연구소 이름", "거래처 이름", "반려견 이름", "팀 이름", "방 이름"])
+def test_place_heads(head):
+    assert column_kind(head) is None
+
+
+def test_unsure_note_is_short_and_hidden(tmp_path):
+    from pdf_masker.patterns import looks_unsure
+
+    for text in "공석 채용예정 (공석) 소계 총계 지도교수 지원동기 출장지 교통편 학번 총무팀 -".split() + ["이하 여백", "※ 개인정보는 가려 주세요", "위와 같이 제출합니다", "2026년 12월"]:
+        assert not looks_unsure("name", text), text
+    sheet(tmp_path, [["성명"], ["김가람, Alex Kim"], ["김하늘별"], ["정하늘1"]])
+    note = mask_file(tmp_path / "a.xlsx", tmp_path / "o.xlsx", OPTS).notes[0]
+    assert "3곳" in note and not any(t in note for t in ("Alex", "김하늘", "정하늘"))
+
+
+def test_pdf_long_cell_does_not_end_the_list_and_tail_is_told(tmp_path):
+    doc = fitz.open()
+    page = doc.new_page()
+    for y, row in enumerate([["성명", "", "부서"], ["김가람", "", "총무"], ["담당 예정자는 추후 통보", "", "총무"], ["이나래", "", "총무"], ["Bora Lee", "", "총무"]]):
+        for x, t in enumerate(row):
+            if t:
+                page.insert_text((60 + x * 110, 60 + y * 24), t, fontname="korea", fontsize=11)
+    doc.save(tmp_path / "a.pdf")
+    r = mask_file(tmp_path / "a.pdf", tmp_path / "o.pdf", OPTS)
+    with fitz.open(tmp_path / "o.pdf") as out:
+        assert "이나래" not in out[0].get_text()
+    assert [n for n in r.notes if "1곳" in n and "Bo" in n]

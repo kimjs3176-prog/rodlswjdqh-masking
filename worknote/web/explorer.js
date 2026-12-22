@@ -9,6 +9,13 @@ async function repath(from, to) {                // 고정·최근 목록에 적
     if (list.includes(from)) await setting(key, JSON.stringify(to ? [...new Set(list.map((p) => (p === from ? to : p)))] : list.filter((p) => p !== from))).catch(() => {});
   }
 }
+async function repathAll(pairs) {               // 여러 파일이 한꺼번에 바뀌었을 때. 서로 이름을 바꾼 것도 있어 하나씩 고치면 엉뚱한 파일을 가리킨다
+  const to = new Map(pairs);
+  for (const key of ['file_pins', 'file_opened']) {
+    const list = jsonSetting(key);
+    if (list.some((p) => to.has(p))) await setting(key, JSON.stringify([...new Set(list.map((p) => to.get(p) || p))])).catch(() => {});
+  }
+}
 
 // ---------------------------------------------------------------- 옮기기와 휴지통 (한 개든 여러 개든 배열로)
 let cutFile = null;
@@ -137,36 +144,24 @@ function renameMany(fs, done) {
     if (go.disabled) return;
     const todo = Renames.steps(plan);
     closeScrim();
-    const made = [], stuck = [], now = new Map(fs.map((f) => [f.path, f.path]));
-    const turn = async (first, name) => {          // 지금 이름에서 name 으로. 바뀌면 되돌릴 수 있게 적어 둔다
-      const from = now.get(first), r = await api('rename', { path: from, name });
-      if (r.taken) throw new Error(`‘${name}’ 은 이미 있는 이름입니다`);
-      now.set(first, r.path);
-      made.push([first, baseName(from)]);
+    const now = new Map(fs.map((f) => [f.path, f.path]));
+    const rename = async (path, name) => { const r = await api('rename', { path, name }); if (r.taken) throw new Error(`‘${name}’ 은 이미 있는 이름입니다`); return r.path; };
+    const run = async (list, doing) => {           // 바뀐 [[전 경로, 새 경로]] 와 결과
+      const was = new Map(now); let r;
+      let n = 0;
+      const el = h('div', { class: 'toast', role: 'status' }), since = Date.now();
+      try { r = await Renames.walk(list, now, (path, name) => { if (Date.now() - since > 400) { el.textContent = `${doing} ${Math.min(++n, list.length)} / ${list.length}`; if (!el.isConnected) $('#toasts').append(el); } else n++; return rename(path, name); }); } finally { el.remove(); }
+      const pairs = [...now].map(([k, p]) => [was.get(k), p]).filter(([a, b]) => a !== b);
+      if (pairs.length) { await repathAll(pairs); done(pairs); }
+      return { ...r, pairs };
     };
-    const jam = new Set();
-    await eachWithCount(todo, '이름을 바꾸는 중', async (s) => {
-      if (jam.has(s.file.path)) return;
-      try { await turn(s.file.path, s.name); } catch (err) { stuck.push(`${s.file.name}: ${err.message}`); jam.add(s.file.path); }
-    });
-    for (const s of todo) if (!s.last && jam.has(s.file.path) && now.get(s.file.path) !== s.file.path) await turn(s.file.path, s.file.name).catch(() => {});      // 잠시 붙인 이름으로 남지 않게
-    const changed = () => fs.map((f) => [f, now.get(f.path)]).filter(([f, p]) => p !== f.path);
-    const first = changed().map(([f, p]) => [f.path, p]);
-    for (const [a, b] of first) await repath(a, b);
-    if (first.length) {
-      done(first);
-      toast(`파일 ${first.length}개의 이름을 바꿨습니다`, '되돌리기', async () => {
-        let bad = '';
-        await eachWithCount(made.slice().reverse(), '되돌리는 중', async ([path, name]) => {
-          try { const r = await api('rename', { path: now.get(path), name }); if (r.taken) bad = `‘${name}’ 이름의 파일이 생겨 되돌리지 못한 것이 있습니다`; else now.set(path, r.path); } catch (err) { bad = err.message; }
-        });
-        const back = first.filter(([a, b]) => now.get(a) !== b).map(([a, b]) => [b, now.get(a)]);
-        for (const [a, b] of back) await repath(a, b);
-        done(back);
-        toast(bad || `파일 ${back.length}개의 이름을 되돌렸습니다`, null, null, bad ? 7000 : 0);
-      }, 10000);
-    }
-    if (stuck.length) toast(stuck.length === 1 ? stuck[0] : `${stuck.length}개는 바꾸지 못했습니다. ${stuck[0]}`, null, null, 8000);
+    const why = ({ stuck, backed }) => `${baseName(stuck[0][0])}: ${stuck[0][1]}${backed ? '. 이름이 섞이지 않게 나머지도 그대로 두었습니다' : ''}`;
+    const r = await run(todo.map((s) => [s.file.path, s.name]), '이름을 바꾸는 중');
+    if (r.pairs.length) toast(`파일 ${r.pairs.length}개의 이름을 바꿨습니다`, r.made.length ? '되돌리기' : null, r.made.length ? async () => {
+      const b = await run(r.made.slice().reverse(), '되돌리는 중');
+      if (b.stuck.length) toast(`되돌리지 못한 것이 있습니다. ${why(b)}`, null, null, 8000); else toast(`파일 ${b.pairs.length}개의 이름을 되돌렸습니다`);
+    } : null, 10000);
+    if (r.stuck.length) toast(`${r.stuck.length > 1 && !r.backed ? `${r.stuck.length}개는 바꾸지 못했습니다. ` : ''}${why(r)}`, null, null, 8000);
   } }, h('h2', null, `파일 ${fs.length}개의 이름 바꾸기`),
   h('div', { class: 'rename-fields' }, text('find', '찾을 글자', '예: (초안)'), text('to', '바꿀 글자', '비우면 지웁니다'), text('before', '앞에 붙이기'), text('after', '뒤에 붙이기'), text('base', '통째로 새 이름', '예: 붙임 → 붙임_01, 붙임_02'),
     h('div', { class: 'rename-field' }, h('span', null, '번호'), h('div', { class: 'checks' }, number, start, '부터'))),

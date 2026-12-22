@@ -56,7 +56,9 @@ def _pictures(path: str):
         for frame in ([im] if photo else ImageSequence.Iterator(im)):
             one = ImageOps.exif_transpose(frame)
             if one.mode == "I" or one.mode.startswith("I;16"):      # 한 점에 16비트인 흑백. 그대로 바꾸면 하얗게 뭉개진다
-                one = one.convert("I").point(lambda v: v * (1 / 257)).convert("L")
+                one = one.convert("I")
+                top = one.getextrema()[1]
+                one = one.point(lambda v: v * (1 if top < 256 else 1 / 16 if top < 4096 else 1 / 257)).convert("L")
             if one.mode not in ("RGB", "L", "1", "RGBA", "LA", "P"):
                 one = one.convert("RGB")
             out = io.BytesIO()

@@ -164,8 +164,8 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
         text = "".join(c[0] for c in chars)
         column = under(text)
         found = detect(text, opts, prev[0], column)
-        if not found and column:
-            note_unsure(result, opts, column, text, where)
+        if column:
+            note_unsure(result, opts, column, text, where, found)
         for m in found:
             place = tuple(c[1] for c in chars[m.start:m.end])
             if place in known:

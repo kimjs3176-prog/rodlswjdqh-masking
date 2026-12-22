@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-const { plan, steps } = createRequire(import.meta.url)("../../worknote/web/renames.js");
+const { plan, steps, walk } = createRequire(import.meta.url)("../../worknote/web/renames.js");
 const files = (...names) => names.map((name) => ({ name, folder: "C:\\문서", path: `C:\\문서\\${name}` }));
 const names = (list) => list.map((x) => x.name);
 // 차례대로 정말 바꿔 본다: 있는 이름으로 바꾸면 실패
@@ -37,3 +37,35 @@ test("서로의 이름을 차지해도 덮어쓰지 않는다", () => {
   assert.deepEqual(run(plan(files("붙임_01.pdf", "붙임_02.pdf", "붙임_03.pdf"), { base: "붙임", start: 2 })), ["붙임_02.pdf", "붙임_03.pdf", "붙임_04.pdf"]);
   assert.deepEqual(run(plan(files("A.txt"), { find: "A", to: "a" })), ["a.txt"]);
 });
+
+// 가짜 디스크에서 walk 를 돌린다. locked 에 있는 내용의 파일은 이름을 바꿀 수 없다
+function disk(names) {
+  const at = new Map(names.map((n) => [`C:\\문서\\${n}`, n])), locked = new Set();
+  const rename = async (path, name) => {
+    const to = `C:\\문서\\${name}`;
+    if (locked.has(at.get(path))) throw new Error("열려 있습니다");
+    if (at.has(to)) throw new Error("이미 있는 이름");
+    at.set(to, at.get(path)); at.delete(path); return to;
+  };
+  return { at, locked, rename, now: new Map(names.map((n) => [`C:\\문서\\${n}`, `C:\\문서\\${n}`])), list: () => Object.fromEntries([...at].map(([p, v]) => [p.split("\\").pop(), v])) };
+}
+const todo = (list) => steps(list).map((s) => [s.file.path, s.name]);
+
+test("하나가 열려 있으면 '바꾸는중' 이름을 남기지 않는다", async () => {
+  const list = plan(files("x_02.txt", "x_03.txt", "x_01.txt"), { base: "x", start: 1 });
+  for (const bad of ["x_01.txt", "x_02.txt", "x_03.txt"]) {
+    const d = disk(["x_02.txt", "x_03.txt", "x_01.txt"]); d.locked.add(bad);
+    const r = await walk(todo(list), d.now, d.rename);
+    assert.ok(r.stuck.length);
+    assert.deepEqual(d.list(), { "x_01.txt": "x_01.txt", "x_02.txt": "x_02.txt", "x_03.txt": "x_03.txt" }, bad);
+  }
+  const d = disk(["x_02.txt", "x_03.txt", "x_01.txt"]), r = await walk(todo(list), d.now, d.rename), after = d.list();
+  assert.deepEqual(after, { "x_01.txt": "x_02.txt", "x_02.txt": "x_03.txt", "x_03.txt": "x_01.txt" });
+  d.locked.add("x_03.txt");
+  assert.ok((await walk(r.made.slice().reverse(), d.now, d.rename)).backed);      // 되돌리다 막혀도 섞이지 않는다
+  assert.deepEqual(d.list(), after);
+  d.locked.clear();
+  await walk(r.made.slice().reverse(), d.now, d.rename);
+  assert.deepEqual(d.list(), { "x_01.txt": "x_01.txt", "x_02.txt": "x_02.txt", "x_03.txt": "x_03.txt" });
+});
+test("자모가 풀린 이름에서도 찾는다", () => assert.equal(plan(files("초안_보고.txt".normalize("NFD")), { find: "초안", to: "최종" })[0].name, "최종_보고.txt"));

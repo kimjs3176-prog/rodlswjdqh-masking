@@ -219,7 +219,9 @@ class _Walker:
                     if blank > 1:
                         self.columns.clear()
                 else:
-                    if blank and self.columns and starts_table(c.value for c in row if isinstance(c.value, str)):
+                    if blank and self.columns and starts_table(
+                            [c.value for c in row if isinstance(c.value, str)],
+                            [(self.columns[c.column], c.value) for c in row if c.column in self.columns and isinstance(c.value, str)]):
                         self.columns.clear()         # 이름 목록은 사이에 한 줄을 비우는 일이 있다. 새 표의 머리글이 나올 때만 끝낸다
                     blank = 0
                 self.pieces(row, no, name)
@@ -441,8 +443,8 @@ class _Walker:
                     self.columns.pop(cell.column)
                     column = None
             new = self.text(value, no, where, prev, column)
-            if new == value and column:
-                note_unsure(self.result, self.opts, column, value, where)
+            if column:
+                note_unsure(self.result, self.opts, column, value, where, _find(value, self.opts, prev, column))
             if self.apply and new != value:
                 cell.value = new
             if cell.data_type != "f":

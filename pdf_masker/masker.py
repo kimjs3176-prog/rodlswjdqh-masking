@@ -99,10 +99,16 @@ def detect(text: str, opts: "MaskOptions", prev: str | None = None, column: str 
     return matches
 
 
-def note_unsure(result: MaskResult, opts: "MaskOptions", kind: str | None, text: str, where: str) -> None:
-    """'성명' 열의 글을 가리지 않았으면 적어 둔다. 가린 것이 없는 칸에서만 부른다."""
-    if (opts.kinds is None or "name" in opts.kinds) and looks_unsure(kind, text) and text.strip() not in (opts.exceptions or ()):
-        result.unsure.append((where, _preview(text.strip())))
+def note_unsure(result: MaskResult, opts: "MaskOptions", kind: str | None, text: str, where: str, matches=()) -> None:
+    """'성명' 열의 칸에서 이름일지도 모르는데 가리지 않은 것을 적어 둔다. 한 칸에 여럿이면 하나씩 본다."""
+    if kind != "name" or not (opts.kinds is None or "name" in opts.kinds) or len(text) > 200:
+        return
+    for m in re.finditer(r"[^,，/·;\n]+", text):
+        if any(x.kind in ("name", MANUAL_KIND) and x.start < m.end() and m.start() < x.end for x in matches):
+            continue
+        rest = "".join(" " if any(x.start <= at < x.end for x in matches) else text[at] for at in range(m.start(), m.end())).strip()
+        if looks_unsure(kind, rest) and rest not in (opts.exceptions or ()):
+            result.unsure.append((where, rest[:2 if len(rest) > 3 else 1] + "*" * min(6, len(rest) - (2 if len(rest) > 3 else 1))))
 
 
 def _tell_unsure(result: MaskResult) -> MaskResult:
@@ -213,36 +219,45 @@ def _columns(blocks: list, carry: list | None = None, forms: list | None = None,
         elif forms is not None:
             forms.append(head)
     heads += [(head, kind, True) for kind, head in carry or ()]
+    def in_row(box: fitz.Rect) -> bool:
+        return any(abs((x[3].y0 + x[3].y1) - (box.y0 + box.y1)) < box.height * 0.6 and (x[3].x0 >= box.x1 or x[3].x1 <= box.x0) for x in lines)
+
     for head, kind, before in heads:
-        bottom, tall, near, above, odd = head.y1, head.height, False, None, []
+        bottom, tall, near, above, odd, over, done = head.y1, head.height, False, None, [], "", True
         for i, start, part, box, other in lines:
             if (not before and box.y0 < head.y1 - 1) or min(box.x1, head.x1 + tall) - max(box.x0, head.x0 - tall) <= 0.5 * min(box.width, head.width):
                 continue
             named = next(column_pieces(kind, part), None) is not None
             if before and not near:            # 앞쪽에서 이어진 열: 쪽 머리말을 지나 첫 이름이 나온 곳부터
                 if other:
+                    done = False
                     break
                 if not named:
-                    above = box
+                    above, over = box, part
                     continue
                 if above is not None and box.y0 - above.y1 < 2 * tall and starts_table(
-                        x[2] for x in lines if abs((x[3].y0 + x[3].y1) - (above.y0 + above.y1)) < tall):
+                        [x[2] for x in lines if abs((x[3].y0 + x[3].y1) - (above.y0 + above.y1)) < tall], [(kind, over)]):
+                    done = False
                     break                  # 바로 위에 다른 머리글이 있는 새 표
                 bottom, near = box.y0, True
             if other or box.y0 - bottom > 8 * tall:
+                done = False
                 break                      # 다른 표의 머리글이거나 멀리 떨어진 글
-            if not named and kind in ("name", "person") and len(part.strip()) > 12 and re.search("[가-힣]", part):
+            if not named and kind in ("name", "person") and len(part.strip()) > 12 and re.search("[가-힣]", part) and not in_row(box):
+                done = False
                 break                      # 표가 끝나고 본문이 이어진다
             if named:
                 found.setdefault(i, {})[start] = kind
                 near = True
                 if passed is not None:
-                    passed += odd              # 이름과 이름 사이에 낀 것만. 표 아래의 글은 아니다
+                    passed += [x[:2] for x in odd]              # 이름과 이름 사이에 낀 것만. 표 아래의 글은 아니다
                 odd = []
             else:
-                odd.append((kind, part))
+                odd.append((kind, part, in_row(box)))
             bottom = box.y1
-        else:
+        if passed is not None and (near or not before):
+            passed += [x[:2] for x in odd if x[2]]      # 옆 칸에도 글이 있으면 표의 줄이다
+        if done:
             if near and lowest - bottom < 6 * tall:
                 ended.append((kind, head))
     if carry is not None:

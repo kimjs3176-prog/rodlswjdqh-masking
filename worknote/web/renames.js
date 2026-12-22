@@ -14,7 +14,7 @@ function plan(files, how) {
   const list = files.map((f, i) => {
     const [stem, ext] = cut(f.name), no = String(start + i).padStart(wide, '0');
     let s = base || stem;
-    if (how.find) s = s.split(how.find).join(how.to || '');
+    if (how.find && s.normalize('NFC').includes(how.find.normalize('NFC'))) s = s.normalize('NFC').split(how.find.normalize('NFC')).join(how.to || '');      // 맥에서 온 파일은 자모가 풀려 있다
     s = `${how.before || ''}${s}${how.after || ''}`;
     if (where === 'before') s = `${no}_${s}`;
     if (where === 'after') s = `${s}_${no}`;
@@ -38,7 +38,29 @@ function steps(list) {
   }
   return out;
 }
-const api = { plan, steps };
+// 차례대로 바꾼다. todo: [[처음 경로, 새 이름]], now: 처음 경로 → 지금 경로 (고쳐 쓴다). rename(지금 경로, 새 이름) 은 새 경로를 돌려주거나 오류를 던진다.
+// 하나가 막혀 다른 파일이 '바꾸는중' 이름으로 남게 되면 이번에 바꾼 것을 모두 물린다. 돌려주는 것: { made: [[처음 경로, 앞 이름]], stuck: [[처음 경로, 까닭]], backed }
+const TEMP = /~\d+~바꾸는중(?:\.[^.]*)?$/, last = (p) => p.split(/[\\/]/).pop();
+async function walk(todo, now, rename) {
+  const made = [], stuck = [], jam = new Set();
+  for (const [first, name] of todo) {
+    if (jam.has(first)) continue;
+    const from = now.get(first);
+    try { now.set(first, await rename(from, name)); made.push([first, last(from)]); } catch (e) { stuck.push([first, e.message]); jam.add(first); }
+  }
+  const temp = () => [...now].filter(([, p]) => TEMP.test(p));
+  if (!stuck.length || !temp().length) return { made, stuck, backed: false };
+  while (made.length) {
+    const [first, name] = made.pop();
+    try { now.set(first, await rename(now.get(first), name)); } catch { /* 아래에서 남은 이름만 고친다 */ }
+  }
+  for (const [first] of temp()) {                // 물리지도 못했으면 알아볼 수 있는 이름으로라도
+    const [stem, ext] = cut(last(first));
+    for (let n = 1; n < 30; n++) { try { now.set(first, await rename(now.get(first), n > 1 ? `${stem} (${n})${ext}` : last(first))); break; } catch { /* 다음 번호로 */ } }
+  }
+  return { made, stuck, backed: true };
+}
+const api = { plan, steps, walk };
 if (typeof window !== 'undefined') window.Renames = api;
 if (typeof module !== 'undefined') module.exports = api;
 })();

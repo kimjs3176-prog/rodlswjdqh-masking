@@ -121,6 +121,13 @@ def _masked(xml: str, opts: MaskOptions, result: MaskResult, no: int, where: str
     return "".join(out)
 
 
+# 수식으로 상태를 보여 주는 도형에 흔한 말 가운데 이름처럼 생긴 것
+_STATUS = set("""
+지연 주의 경고 감소 하락 심각 시행 초과 임박 전월 당월 안정 종료 정지 고장 우수 양호 보통 미달 증가 상승 유지 도달 부족 성공 진행 완료 부산 경남 경북 전국
+사용률 이용률 가동률 가동중 복구중 신청중 진행중 정비중 공사중 심사중
+""".split())
+
+
 def _follow_cell(xml: str, sheet: str, value: Callable[[str, str], object], opts: MaskOptions) -> str:
     """'=A1' 로 칸의 값을 보여 주는 도형: 칸을 가렸으면 도형에 저장된 글도 칸과 같게."""
     def fix(m: re.Match) -> str:
@@ -131,7 +138,7 @@ def _follow_cell(xml: str, sheet: str, value: Callable[[str, str], object], opts
                 return m[0]
             # 수식·범위·정의된 이름: 어느 칸에서 온 글인지 모르므로 이름·날짜·주소로 보이면 가린다
             shown = old = html.unescape("".join(t[3] for t in _TEXT.finditer(m[0])))
-            for kind in ("person", "birth", "address"):      # 상태를 보여 주는 말(지연·주의)이 많아 좁게 본다
+            for kind in ("birth", "address") if shown.strip() in _STATUS else ("name", "birth", "address"):
                 shown = mask_text(shown, detect(shown, opts, None, kind), opts.partial)
             if shown == old:
                 return m[0]

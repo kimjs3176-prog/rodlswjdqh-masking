@@ -102,3 +102,14 @@ test("이름 없는 연락처가 여러 사람과 맞으면 합치지 않고, �
   assert.deepEqual(P.twins([{ id: 1, org: "갑", dept: "을", phone: "02-111-2222", email }, { id: 2, name: "이나래", email }, { id: 3, name: "김가람", email }]), []);
   assert.equal(P.fill({ memo: "12층 자리" }, { memo: "2층" }).memo, "12층 자리\n2층");
 });
+
+test("적은 소속이 연락처와 다르면 이름이 같아도 고르지 않는다", () => {
+  const list = [["이나래", "다온", "인사팀"], ["김가람", "한빛", ""], ["김가람", "김가람디자인", ""], ["오새벽", "새길대학교", ""], ["오새벽", "지방공정위원회", ""], ["남궁 라온", "한빛", ""], ["Alex Kim", "", ""], ["박다온", "", ""]]
+    .map(([name, org, dept], id) => ({ id, name, org, dept }));
+  const ids = (t) => P.named(list, t).map((c) => c.id);
+  assert.deepEqual([ids("새길물산 이나래"), ids("이나래(누리상사)"), ids("총무팀 이나래")], [[], [], []]);
+  assert.deepEqual([ids("이나래 과장"), ids("다온 이나래"), ids("인사팀 이나래 팀장 참석")], [[0], [0], [0]]);
+  assert.deepEqual([ids("김가람"), ids("김가람 과장"), ids("오새벽 위원"), ids("김가람(한빛)")], [[], [], [], [1]]);
+  assert.deepEqual(ids("남궁 라온, alex kim, 새길물산 박다온"), [5, 6, 7]);
+  assert.deepEqual(["최마루 <maru@example.com>", "a@example.com; b@example.com", "없음", ""].map((email) => P.mailOf({ email })), ["maru@example.com", "a@example.com", "", ""]);
+});
