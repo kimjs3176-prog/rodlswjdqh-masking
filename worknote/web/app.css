@@ -280,6 +280,11 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .dialog { padding: 20px 22px; display: grid; gap: 12px; }
 .dialog .path { font-size: 13px; color: var(--sub); word-break: break-all; }
 .dirs { max-height: 44vh; overflow: auto; display: grid; border: 1px solid var(--line); border-radius: 11px; padding: 4px; }
+.trash { list-style: none; margin: 10px 0 0; padding: 0; max-height: 50vh; overflow: auto; border-top: 1px solid var(--line); }
+.trash li { display: flex; gap: 8px; align-items: center; padding: 8px 2px; border-bottom: 1px solid var(--line); }
+.trash .what { flex: 1; min-width: 0; display: grid; }
+.trash .what strong, .trash .what small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash .what small { color: var(--sub); }
 .dirs button { border: 0; background: none; text-align: left; padding: 6px 10px; border-radius: 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dirs button:hover { background: var(--sunk); }
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; }
@@ -777,3 +782,47 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 /* 연락처가 천 명이 넘어도 가볍게: 화면 밖의 줄은 그리지 않는다 */
 .list .item:not([aria-current]) { content-visibility: auto; contain-intrinsic-size: auto 60px; }
 .home .todo-row.own .task { margin-left: -6px; }
+
+/* ---------- 홈의 달력 */
+.view-pick { display: flex; gap: 6px; margin: 0 0 10px; }
+.cal-head { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.cal-head strong { min-width: 104px; text-align: center; font-variant-numeric: tabular-nums; }
+.cal-head .btn { padding: 2px 12px; font-size: 18px; line-height: 1.4; }
+.cal-head .quiet { margin-left: auto; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.cal-grid .dow { background: var(--surface); text-align: center; font-size: 12.5px; color: var(--sub); padding: 4px 0; }
+.cal-grid .day { background: var(--surface); border: 0; min-height: 78px; padding: 4px 5px; display: flex; flex-direction: column; gap: 2px; text-align: left; min-width: 0; }
+.cal-grid .day:hover { background: var(--sunk); }
+.cal-grid .day:focus-visible { outline-offset: -2px; border-radius: 0; }
+.cal-grid .n { font-size: 13px; font-variant-numeric: tabular-nums; align-self: flex-start; padding: 0 4px; border-radius: 6px; }
+.cal-grid .off, .cal-grid .off .n { color: var(--danger); }
+.cal-grid .outside .n, .cal-grid .outside .ev { opacity: .6; }
+.cal-grid .today .n { background: var(--mark); color: #17202E; font-weight: 700; }
+.cal-grid .day[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--ink); }
+.cal-grid .ev { font-size: 11.5px; line-height: 1.35; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink); border-left: 3px solid var(--done); padding-left: 4px; }
+.cal-grid .ev.meet { border-color: var(--pen); }
+.cal-grid .ev.late { border-color: var(--danger); }
+.cal-grid .ev.coming { border-left-style: dotted; color: var(--sub); }
+.cal-grid .ev.more { border-color: transparent; color: var(--sub); }
+.day-list { margin-top: 14px; }
+.day-list h3 { font-size: 15px; margin: 0 0 4px; }
+.day-list h3 small, .day-list .coming small { color: var(--sub); font-weight: 400; margin-left: 8px; }
+.day-list .coming { margin: 0; padding: 7px 0; border-bottom: 1px solid var(--line); color: var(--sub); }
+.day-list form { margin-top: 10px; }
+.day-list .input { width: 100%; }
+@media (max-width: 560px) {
+  .cal-grid .day { min-height: 54px; padding: 3px; flex-flow: row wrap; align-content: flex-start; gap: 3px; }
+  .cal-grid .n { width: 100%; }
+  .cal-grid .today .n { width: auto; margin-right: 30%; }
+  .cal-grid .ev { width: 7px; height: 7px; padding: 0; border: 0; border-radius: 50%; background: var(--done); font-size: 0; }
+  .cal-grid .ev.meet { background: var(--pen); }
+  .cal-grid .ev.late { background: var(--danger); }
+  .cal-grid .ev.coming { background: none; box-shadow: inset 0 0 0 1.5px var(--done); }
+  .cal-grid .ev.more { background: var(--faint); }
+  .trash li { flex-wrap: wrap; justify-content: flex-end; }
+  .trash .what { flex: 1 0 100%; }
+  .trash .what small { white-space: normal; }
+}
+.organize-option .stack { display: grid; gap: 4px; justify-items: stretch; }
+.organize-option .bad { color: var(--danger); margin: 4px 0; }
+.organize-option .path { overflow-wrap: anywhere; margin: 4px 0; }

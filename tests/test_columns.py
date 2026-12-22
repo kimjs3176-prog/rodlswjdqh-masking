@@ -33,12 +33,12 @@ def test_excel(tmp_path):
 def test_excel_partial_and_words_that_are_not_names(tmp_path):
     wb = Workbook()
     ws = wb.active
-    for r in [["담당자", "금액"], ["김가람", 1], ["정보팀", 2], ["홍보실", 3], ["전산센터", 4], ["없음", 5], ["이나래", 6], ["사업명", 7], ["주소", 8]]:
+    for r in [["담당자", "금액"], ["김가람", 1], ["정보팀", 2], ["홍보실", 3], ["전산센터", 4], ["없음", 5], ["이나래", 6], ["사업명", 7], ["전구", 8], ["송장", 9], ["하준", 10]]:
         ws.append(r)
     wb.save(tmp_path / "a.xlsx")
     r = mask_file(tmp_path / "a.xlsx", tmp_path / "o.xlsx", MaskOptions(ocr=False, partial=True))
     out = [c.value for c in load_workbook(tmp_path / "o.xlsx").active["A"]]
-    assert out == ["담당자", "김*람", "정보팀", "홍보실", "전산센터", "없음", "이*래", "사업명", "주소"] and r.remaining == 0
+    assert out == ["담당자", "김*람", "정보팀", "홍보실", "전산센터", "없음", "이*래", "사업명", "전구", "송장", "하*"] and r.remaining == 0
 
 
 def test_hwpx_with_merged_cells(tmp_path):

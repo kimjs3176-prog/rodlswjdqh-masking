@@ -186,7 +186,7 @@ def _columns(blocks: list) -> dict[int, dict[int, str]]:
             if other or box.y0 - bottom > 5 * tall:
                 break                      # 다른 표의 머리글이거나 멀리 떨어진 글
             label = column_prev(kind, part)
-            if label is None and kind == "name" and len(part.strip()) > 12:
+            if label is None and kind in ("name", "person") and len(part.strip()) > 12:
                 break                      # 표가 끝나고 본문이 이어진다
             if label:
                 found.setdefault(i, {})[start] = label

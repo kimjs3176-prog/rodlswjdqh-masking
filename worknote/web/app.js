@@ -219,19 +219,57 @@ async function create(table, values = {}) {
   drawNav();
   return rec;
 }
+async function bringBack(uid) {                  // 휴지통에서 되살려 화면의 자료에도 넣는다
+  const r = await api('untrash', { uid });
+  for (const [table, list] of [[r.table, [r.rec]], ['actions', r.actions]]) for (const rec of list) if (!S[table].some((x) => x.id === rec.id)) S[table].push(rec);
+  if (r.ink_pages) (S.ink_pages ||= {})[r.rec.id] = r.ink_pages;
+  return r;
+}
+async function openTrash() {                     // 지운 지 30일이 안 된 항목을 되살리거나 완전히 지운다
+  await flushAll();
+  const KIND = { notes: '메모', contacts: '연락처', meetings: '회의록', actions: '할 일' };
+  let items = (await api('trashed')).items, sure = false;
+  const box = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '지운 항목', tabindex: '-1' });
+  const name = ({ table, row }) => (table === 'notes' ? noteTitle(row) : table === 'actions' ? row.task : table === 'contacts' ? [row.name || '이름 없음', row.org].filter(Boolean).join(' · ') : row.title || '제목 없는 회의');
+  const left = (deleted) => Math.max(0, 30 - Math.floor((Date.now() - new Date(deleted.replace(' ', 'T'))) / 864e5));
+  const act = async (button, work) => {
+    button.disabled = true;
+    try { await work(); } catch (e) { toast(e.message); }
+    items = (await api('trashed').catch(() => ({ items }))).items;
+    sure = false;
+    draw();
+    if (!box.isConnected) openScrim(box);      // 되살리고 화면을 다시 그리면 창이 닫힌다
+    box.focus();
+  };
+  function draw() {
+    fill(box, h('h2', null, '지운 항목'),
+      h('p', { class: 'sub', style: 'margin:0' }, items.length ? '지운 항목을 30일 동안 이 기기에만 둡니다. 그 뒤에는 저절로 없어집니다.' : '비어 있습니다. 지운 메모·연락처·회의록·할 일을 여기서 30일 동안 되살릴 수 있습니다.'),
+      items.length ? h('ul', { class: 'trash' }, items.map((x) => h('li', null,
+        h('span', { class: 'what' }, h('strong', null, name(x)),
+          h('small', null, [KIND[x.table], `${dayLabel(x.deleted)} 지움`, `${left(x.deleted)}일 남음`, x.actions && `할 일 ${x.actions}개 포함`, x.ink && '손글씨 포함'].filter(Boolean).join(' · '))),
+        h('button', { class: 'btn', type: 'button', 'aria-label': `${name(x)} 되살리기`, onclick: (e) => act(e.currentTarget, async () => { await bringBack(x.uid); render(); toast(`${KIND[x.table]} ‘${name(x).slice(0, 20)}’ 되살렸습니다`); }) }, '되살리기'),
+        h('button', { class: 'quiet', type: 'button', 'aria-label': `${name(x)} 완전히 지우기`, onclick: (e) => act(e.currentTarget, () => api('empty_trash', { uid: x.uid })) }, '완전히 지우기')))) : null,
+      sure ? h('p', { role: 'alert', style: 'margin:8px 0 0' }, `${items.length}개를 완전히 지울까요? 되돌릴 수 없습니다.`) : null,
+      h('div', { class: 'dialog-foot' },
+        !items.length ? null : sure ? h('button', { class: 'btn danger', type: 'button', onclick: (e) => act(e.currentTarget, () => api('empty_trash', {})) }, '모두 지우기')
+          : h('button', { class: 'btn', type: 'button', onclick: () => { sure = true; draw(); box.querySelector('.dialog-foot .btn').focus(); } }, '모두 비우기'),
+        h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기')));
+  }
+  draw();
+  openScrim(box);
+  box.focus();
+}
 async function remove(table, rec, label) {       // 바로 지우고, 되돌릴 기회를 준다
   await flushAll();
   const actions = table === 'meetings' ? S.actions.filter((a) => a.meeting_id === rec.id) : [];
-  const ink = table === 'meetings' && inkPagesOf(rec.id) ? (await api('ink_get', { id: rec.id })).data : '';     // 되돌릴 때 손글씨도 살린다
   await api('delete', { table, id: rec.id });
   if (table === 'meetings') { INK.delete(rec.id); delete S.ink_pages?.[rec.id]; }
   S[table] = S[table].filter((r) => r !== rec);
   S.actions = S.actions.filter((a) => !actions.includes(a));
   render();
   toast(`${label} 지웠습니다`, '되돌리기', async () => {
-    const back = await create(table, valuesOf(rec));
-    for (const a of actions) await create('actions', { ...valuesOf(a), meeting_id: back.id });
-    if (ink) { const r = await api('ink_set', { id: back.id, data: ink }); (S.ink_pages ||= {})[back.id] = r.pages; }
+    let back;
+    try { back = (await bringBack(rec.uid)).rec; } catch { back = await create(table, valuesOf(rec)); }      // 빈 항목은 휴지통에 담기지 않는다
     if (['notes', 'contacts', 'meetings'].includes(table) && !(table === 'notes' && noteView() === 'board' && !route().id)) go(table, back.id); else render();
   });
 }
@@ -353,7 +391,13 @@ const field = (label, input, cls = '') => h('label', { class: `field ${cls}` }, 
 // 휴대폰판 보관 알림: 자료가 이 기기의 브라우저에만 있으니, 오래 PC 로 보내지 않았으면 알린다
 const KEEP_DAYS = 7;
 function keepNotice() {
-  if (!MOBILE || (S.settings.keep_snooze || '') > ymd(new Date())) return null;
+  if (!MOBILE) {                                 // PC: 다른 곳에 남기던 백업이 사흘 넘게 끊겼으면 알린다
+    const { backup_to: to, backup_to_at: at, backup_to_error: error } = S.settings;
+    if (!to || !error || (at && Date.now() - new Date(at.replace(' ', 'T')) < 3 * 864e5)) return null;
+    return h('section', { class: 'keep-notice', 'aria-label': '백업 알림' }, h('strong', null, '다른 곳에 남기던 백업이 되지 않고 있습니다'), h('p', null, `${to} · ${error}`),
+      h('div', { class: 'keep-foot' }, h('button', { class: 'btn primary', type: 'button', onclick: openBackup }, '확인하기')));
+  }
+  if ((S.settings.keep_snooze || '') > ymd(new Date())) return null;
   const days = S.settings.unsent_since ? Math.floor((Date.now() - new Date(S.settings.unsent_since.replace(' ', 'T'))) / 864e5) : 0;
   const tab = navigator.standalone === false;    // 아이폰·아이패드의 사파리 탭 (홈 화면 앱이면 true, 다른 기기는 undefined)
   if (days < KEEP_DAYS && !(tab && S.settings.unsent_since)) return null;
@@ -416,7 +460,8 @@ function homePage() {
         h('div', { class: 'capture' }, input,
           h('div', { class: 'capture-foot' }, target('notes', '메모로'), target('tasks', '할 일로'), h('span', { class: 'grow' }), h('button', { class: 'btn primary', type: 'button', onclick: save }, '저장'))),
         h('section', { class: 'block' }, h('h2', null, '할 일', h('small', null, '직접 적은 일과 회의록에서 정한 일'), S.remind_ok ? h('button', { class: `quiet remind ${S.settings.remind ? 'on' : ''}`, type: 'button', onclick: openRemind }, S.settings.remind ? `기한 알림 ${S.settings.remind}` : '기한 알림 켜기') : null),
-          tasks.length ? tasks.map((t) => (t.meeting_id ? taskLine(t, today) : ownTask(t, today))) : h('p', { class: 'sub' }, '위 칸에서 ‘할 일로’를 고르고 적거나, 회의록에 할 일을 적으면 여기에 모입니다.'),
+          viewPick(),
+          S.settings.task_view === 'cal' ? calendarBlock(tasks, today) : tasks.length ? tasks.map((t) => (t.meeting_id ? taskLine(t, today) : ownTask(t, today))) : h('p', { class: 'sub' }, '위 칸에서 ‘할 일로’를 고르고 적거나, 회의록에 할 일을 적으면 여기에 모입니다.'),
           doneTasks())),
       h('div', null,
         h('section', { class: 'block', style: 'margin-top:0' }, h('h2', null, pinned.length ? '고정한 메모' : '최근 메모'),
@@ -425,9 +470,51 @@ function homePage() {
         favoritesBlock(), recentMeetingsBlock())),
     MOBILE ? h('p', { class: 'device-note' }, `v${S.version} · 자료는 이 기기에만 저장됩니다. ${S.settings.last_sent ? `PC로 보낸 날: ${dayLabel(S.settings.last_sent)}. ` : ''}`,
       h('button', { class: 'linkish', type: 'button', onclick: openTransfer }, 'PC와 주고받기'), ' · ',
+      h('button', { class: 'linkish', type: 'button', onclick: () => openTrash().catch((e) => toast(e.message)) }, '지운 항목'), ' · ',
       h('button', { class: 'linkish', type: 'button', onclick: toggleTheme }, '밝게·어둡게')) : null));
   if (wasOpen && $('details.done-tasks')) $('details.done-tasks').open = true;
   if (keep?.focus) { input.focus(); input.setSelectionRange(keep.at, keep.at); }
+}
+const viewPick = () => h('div', { class: 'view-pick', role: 'group', 'aria-label': '할 일 보기' }, [['', '목록'], ['cal', '달력']].map(([key, label]) =>
+  h('button', { class: 'chip', type: 'button', 'aria-pressed': String((S.settings.task_view || '') === key), onclick: () => { setting('task_view', key).catch(() => {}); V.day = V.month = ''; homePage(); } }, label)));
+function calendarBlock(tasks, today) {           // 한 달 달력과, 고른 날의 할 일·회의
+  V.day ||= today; V.month ||= V.day.slice(0, 7);
+  const cells = Calendar.month(V.month, tasks, S.meetings, today), [y, m] = V.month.split('-').map(Number);
+  const show = (day, month, focus) => { V.day = day; V.month = month; homePage(); $(focus)?.focus(); };
+  const turn = (n, id) => { const month = Calendar.move(V.month, n); show(month === today.slice(0, 7) ? today : `${month}-01`, month, id); };
+  const name = (x) => x.title || '제목 없는 회의';
+  const cell = (c) => {
+    const lines = [...c.meetings.map((x) => ['meet', name(x)]), ...c.tasks.map((t) => [c.date < today ? 'late' : 'task', t.task]), ...c.coming.map((t) => ['coming', t.task])];
+    const said = [dayLabel(c.date), c.holiday, c.meetings.length && `회의 ${c.meetings.length}개`, c.tasks.length && `할 일 ${c.tasks.length}개`, c.coming.length && `돌아올 일 ${c.coming.length}개`].filter(Boolean).join(', ');
+    return h('button', { class: `day ${c.inside ? '' : 'outside'} ${c.off ? 'off' : ''} ${c.date === today ? 'today' : ''}`, type: 'button', 'data-day': c.date, 'aria-label': said, 'aria-pressed': String(c.date === V.day), title: c.holiday || null,
+      onclick: () => show(c.date, c.date.slice(0, 7), `.day[data-day="${c.date}"]`) },
+      h('span', { class: 'n' }, String(+c.date.slice(8))), lines.slice(0, lines.length > 3 ? 2 : 3).map(([kind, text]) => h('span', { class: `ev ${kind}` }, text)),
+      lines.length > 3 ? h('span', { class: 'ev more' }, `외 ${lines.length - 2}개`) : null);
+  };
+  const c = cells.find((x) => x.date === V.day) || cells[0];
+  const input = h('input', { class: 'input', type: 'text', placeholder: '이 날까지 할 일을 적고 Enter', 'aria-label': `${dayLabel(c.date)}까지 할 일 넣기` });
+  const add = async (e) => {
+    e.preventDefault();
+    const task = input.value.trim();
+    if (!task || input.disabled) return;
+    input.disabled = true;
+    try { await create('actions', { meeting_id: 0, task, due: c.date }); } catch (err) { input.disabled = false; toast(`저장하지 못했습니다. ${err.message}`); return; }
+    homePage();
+    $('.day-list .input')?.focus();
+  };
+  const late = tasks.filter((t) => /^\d{4}-\d\d-\d\d$/.test(t.due) && t.due < today).length, undated = tasks.filter((t) => !/^\d{4}-\d\d-\d\d$/.test(t.due)).length;
+  return h('div', { class: 'calendar' },
+    h('div', { class: 'cal-head' }, h('button', { class: 'btn ghost', id: 'cal-prev', type: 'button', 'aria-label': '이전 달', onclick: () => turn(-1, '#cal-prev') }, '‹'),
+      h('strong', { 'aria-live': 'polite' }, `${y}년 ${m}월`), h('button', { class: 'btn ghost', id: 'cal-next', type: 'button', 'aria-label': '다음 달', onclick: () => turn(1, '#cal-next') }, '›'),
+      V.day === today ? null : h('button', { class: 'quiet', type: 'button', onclick: () => show(today, today.slice(0, 7), `.day[data-day="${today}"]`) }, '오늘로')),
+    h('div', { class: 'cal-grid' }, [...DAYS].map((d) => h('span', { class: `dow ${d === '일' ? 'off' : ''}`, 'aria-hidden': 'true' }, d)), cells.map(cell)),
+    Calendar.known(V.month) ? null : h('p', { class: 'sub', style: 'margin:6px 0 0' }, `${y}년 공휴일은 아직 들어 있지 않습니다.`),
+    h('div', { class: 'day-list' }, h('h3', null, dayLabel(c.date), c.holiday ? h('small', null, c.holiday) : null),
+      c.meetings.map((x) => h('a', { class: 'row-link', href: `#/meetings/${x.id}` }, h('span', { class: 'due', style: 'width:52px' }, x.date.slice(11) || '회의'), h('strong', null, name(x)))),
+      c.tasks.map((t) => (t.meeting_id ? taskLine(t, today) : ownTask(t, today))),
+      c.coming.map((t) => h('p', { class: 'coming' }, t.task, h('small', null, `${Repeat.label(t.repeat, t.due)} · 앞의 것을 끝내면 생깁니다`))),
+      h('form', { onsubmit: add }, input)),
+    late || undated ? h('p', { class: 'sub', style: 'margin:8px 0 0' }, `${[late && `기한이 지난 일 ${late}건`, undated && `기한이 없는 일 ${undated}건`].filter(Boolean).join(', ')}은 `, h('button', { class: 'linkish', type: 'button', onclick: () => { setting('task_view', '').catch(() => {}); homePage(); } }, '목록에서 보기')) : null);
 }
 let homeTimer = null;
 function homeSoon() {                            // 체크한 일을 잠깐 보여 준 뒤 목록을 다시 그린다. 다른 칸에 적는 중이면 끝날 때까지 미룬다
@@ -490,7 +577,7 @@ async function reopenTask(t) {
   // 이어서 생긴 것이 그대로일 때만 거두고 반복을 돌려준다. 고쳤거나 이미 끝냈으면 그대로 두고 이것만 다시 연다
   if (link && S.actions.includes(link.next) && taskNow(link.next) === link.was) {
     await flushAll();
-    await api('delete', { table: 'actions', id: link.next.id });
+    await api('delete', { table: 'actions', id: link.next.id, keep: false });
     S.actions = S.actions.filter((a) => a !== link.next);
     edit('actions', t, { done: 0, repeat: link.repeat });
   } else edit('actions', t, { done: 0 });
@@ -522,7 +609,7 @@ function doneTasks() {                           // 직접 적은 일 중 끝낸
     S.actions = S.actions.filter((a) => !done.includes(a));
     render();
     toast(`끝낸 일 ${done.length}개를 지웠습니다`, '되돌리기', async () => {
-      for (const a of done) await create('actions', valuesOf(a));
+      for (const a of done) await bringBack(a.uid);
       render();
     });
   };
@@ -799,7 +886,7 @@ function pasteContacts() {
       const done = [made.length && `${made.length}명을 넣었습니다`, filled.length && `${filled.length}명의 빈 곳을 채웠습니다`].filter(Boolean).join('. ');
       if (failed) toast(`${done ? `${done}. ` : ''}나머지는 넣지 못했습니다. ${failed}`, null, null, 7000);
       if (!failed || done) toast(failed ? '넣은 것을 되돌릴 수 있습니다' : done, '되돌리기', async () => {
-        for (const c of made) await api('delete', { table: 'contacts', id: c.id });
+        for (const c of made) await api('delete', { table: 'contacts', id: c.id, keep: false });
         S.contacts = S.contacts.filter((c) => !made.includes(c));
         for (const [c, before] of filled.reverse()) edit('contacts', c, before);
         await flushAll();
@@ -2096,9 +2183,10 @@ function openPalette() {
     ...Object.entries(OFFICE_TABS).map(([key, t]) => ({ kind: '도구', title: t.find, run: () => openOffice(key) })),
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
     ...(MOBILE ? [] : [
-      { kind: '자료', title: '자료 백업 (파일로 내려받기)', run: () => { download('backup.db'); toast('백업 파일을 내려받습니다'); } },
+      { kind: '자료', title: '자료 백업 (내려받기, 다른 곳에도 남기기)', run: openBackup },
       { kind: '자료', title: '백업에서 되살리기', run: restoreBackup },
       { kind: '설정', title: '새 버전 확인 (업데이트)', run: openUpdate }]),
+    { kind: '자료', title: '지운 항목 되살리기 (휴지통)', run: openTrash },
     { kind: '자료', title: MOBILE ? 'PC 와 자료 주고받기' : '휴대폰과 자료 주고받기', run: openTransfer },
     { kind: '설정', title: 'AI 정리 설정 (회의록)', run: () => (MOBILE ? toast('AI 정리는 PC 의 서무비서에서 씁니다') : openAiSettings()) },
   ];
@@ -2146,6 +2234,37 @@ function applyTheme() {
 }
 function toggleTheme() { setting('theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark').catch(() => {}); applyTheme(); }
 
+function openBackup() {                          // 지금 내려받기와, 자동 백업을 다른 곳에도 남기기
+  const box = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '자료 백업', tabindex: '-1' });
+  const setTo = async (path, button) => {
+    if (button) button.disabled = true;
+    await flushAll();
+    try { Object.assign(S.settings, (await api('backup_to', { path })).settings); } catch (e) { toast(e.message, null, null, 7000); }
+    draw();
+    if (!box.isConnected) openScrim(box);
+    box.focus();
+    if (path && S.settings.backup_to === path && !S.settings.backup_to_error) toast('그 폴더에도 백업을 남겼습니다');
+  };
+  const pick = () => { closeScrim(); pickFolder((path) => setTo(path), '백업을 함께 남길 폴더 고르기', '이 폴더에 남기기'); };
+  function draw() {
+    const { backup_to: to, backup_to_at: at, backup_to_error: error } = S.settings;
+    fill(box, h('h2', null, '자료 백업'),
+      h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '지금 파일로 내려받기'), h('p', { class: 'sub' }, '메모·연락처·회의록을 모두 담은 파일(.db)입니다.')),
+        h('button', { class: 'btn', type: 'button', onclick: () => { download('backup.db'); toast('백업 파일을 내려받습니다'); } }, '내려받기')),
+      h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '자동 백업을 다른 곳에도 남기기'),
+        h('p', { class: 'sub' }, to ? '하루에 한 번, 최근 7일치를 남깁니다.' : '자동 백업은 이 PC 안에만 있어 PC가 고장 나면 함께 사라집니다. 네트워크 드라이브나 USB의 폴더를 고르면 하루에 한 번 거기에도 남깁니다.'),
+        to ? h('p', { class: 'path' }, to) : null,
+        to && error ? h('p', { class: 'bad', role: 'alert' }, `남기지 못했습니다. ${error}${at ? ` 마지막으로 남긴 날은 ${dayLabel(at)}입니다.` : ''}`) : to && at ? h('p', { class: 'sub' }, `마지막으로 남긴 때: ${dayLabel(at)} ${at.slice(11, 16)}`) : null,
+        h('p', { class: 'sub' }, '암호가 걸리지 않으니, 그 폴더를 여는 사람은 연락처와 회의록도 볼 수 있습니다.')),
+        h('div', { class: 'stack' }, to ? h('button', { class: 'btn', type: 'button', onclick: (e) => setTo(to, e.currentTarget) }, '지금 남기기') : null,
+          h('button', { class: `btn ${to ? '' : 'primary'}`, type: 'button', onclick: pick }, to ? '폴더 바꾸기' : '폴더 고르기'),
+          to ? h('button', { class: 'quiet', type: 'button', onclick: (e) => setTo('', e.currentTarget) }, '그만 남기기') : null)),
+      h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기')));
+  }
+  draw();
+  openScrim(box);
+  box.focus();
+}
 async function restoreBackup() {                 // 자동으로 남긴 백업이나 내려받아 둔 파일로 자료를 통째로 되돌린다
   let saved = [];
   try { saved = (await api('backups')).backups; } catch { /* 목록 없이 파일에서만 고른다 */ }
@@ -2284,13 +2403,14 @@ document.addEventListener('keydown', (e) => {
 });
 $('#palette-open').addEventListener('click', openPalette);
 $('#theme').addEventListener('click', toggleTheme);
-$('#backup')?.addEventListener('click', () => { download('backup.db'); toast('백업 파일을 내려받습니다'); });
+$('#backup')?.addEventListener('click', openBackup);
 $('#restore')?.addEventListener('click', restoreBackup);
 $('#about').addEventListener('click', () => (MOBILE ? openTransfer() : openUpdate()));
 window.addEventListener('beforeunload', (e) => { if (docRunning()) e.preventDefault(); });     // 문서 도구가 처리 중일 때 닫으면 묻는다
 window.addEventListener('dragover', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });    // 창 아무 데나 놓아도 파일이 브라우저로 열리지 않게
 window.addEventListener('drop', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });
 $('#transfer').addEventListener('click', openTransfer);
+$('#trash').addEventListener('click', () => openTrash().catch((e) => toast(e.message)));
 if (MOBILE) {
   window.addEventListener('pagehide', () => { flushAll(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); });     // 휴대폰은 앱을 내릴 때 저장한다

@@ -195,13 +195,25 @@ _NOT_COLUMN_NAMES = set("""
 주민번호 우편번호 고객번호 전자우편 최종학력 지원분야 정규직 계약직 임시직 전임 신규 기존 유료 무료 이상 이하 전체 공통 공석 미정 변동 유지
 지급 지원 신입 경력직 남자 여자 남성 여성 유무 여부 가능 불가 정상 완료 진행 진행중 예정 이용 이용자 고객 손님 원장 선택 필수 인원 인원수 정원 현원 명칭 품명 규격
 서울 인천 강원 전북 전남 제주 고양 안양 성남 하남 원주 안산 안성 여주 천안 공주 전주 남원 나주 여수 경기 구미 안동 문경 진주 양산
-한국 미국 중국 국내 국외 해외 오전 오후 주간 야간 연차 반차 조퇴 지각 이월 정산 이체 현금 전액 신용 신용카드 이전 이후 현재 양호 우수 
+한국 미국 중국 국내 국외 해외 오전 오후 주간 야간 연차 반차 조퇴 지각 이월 정산 이체 현금 전액 신용 신용카드 이전 이후 현재 양호 우수
+가족 강사 강사진 경비 경비원 고구마 고령농 고장 고추 공가 공구 공무직 공사 공용 공정 공휴일 교감 교사 교수 교장 구간 구매 구매자 구성 구역 구입 국내산 국민 국산 금년 금색 기간 기간제 기계 기관 기능직 기록 기사 기술 기업 기준 기차 기혼 기획 나머지 내국인
+노동 노랑 노무 노선 노인 노조 노트북 도급 도로 도매 도민 도서 도시 도착 마감 마늘 마케팅 맹지 명예 명절 모니터 모두 모집 모친 문구 문서 문의 문제 문화 문화재 미화 미화원 민간 민감 민방위 민속 민원 민원인 반납 반려 반일 반장 반환 방문 방법 방송 방역 방재
+방제 방호 방호원 배송 배수 배우자 배정 배추 배치 배포 백색 백신 변경 변호사 보험 본인 부교수 부모 부원장 부친 상담 상담사 상담원 상무 서기 서기관 서기보 서류 서무 서식 석사 석유 선거 선박 선임자 설계 설비 설치 성능 성별 성인 소매 소방 소속 손님 손익 손해
+송금 송달 송무 수료자 수혜자 신고 신규자 신문 신분 신청자 신축 신협 심사 심의 안건 안내 안내원 안전 양계 양돈 양성 양식 양파 어린이 어업인 어촌 엄격 엄수 여권 여비 여성농 여유 여행사 연가 연구 연구관 연구사 연구소 연구자 연금 연락 연봉 연수 연장 연중
+예비군 오류 오전반 오후반 옥상 옥수수 옥외 왕복 왕복표 외국인 용도 용량 용수 용역 용인 용지 우대 우편 운전 운전원 원가 원료 원본 원산지 원생 원청 위생 위탁 위험 유가족 유기농 유류비 유아 유족 유통 육성 육아 은색 은퇴 은행원 응시자 이관 이관중 이메일 이번
+이사 이사관 이사장 이상 이수자 이용 이자 이장 이첩 이하 인계자 인권 인력 인사 인쇄 인수자 인턴 임금 임대 임시 임야 임업인 임원 임직원 임차 자녀 자매 장관 장비 장소 장애 장학 전공 전공의 전기 전년 전달 전담 전략 전략기획 전무 전문 전문가 전반기 전산 전산망
+전세 전시 전원 전임자 전입 전자 전체 전출 전화기 정기 정보화 정비 정수 정수기 정책 제외 제작 제조 제한 조경 조교 조교수 조달 조리 조리사 조립 조무사 조사 조장 조직 주관 주말 주무 주무관 주문 주민 주사 주사보 주소 주주 주차 주차비 주최 주황 지급 지난 지도
+지도관 지도사 지부 지사 지역 지역본부 지원자 지출 지회 진단 진료 진행자 진흥 차관 차기 차단 차량 차액 채권 채소 채용 천막 천연 천장 최고 최대 최소 최저 최종 최초 추가 추진 추천 탁구 탁송 편도 편성 편집 표본 표시 표준 표지 하늘 하도급 하반기 하수도 하역
+하자 하천 하청 학부모 학생 한글 한식 한우 함정 허가 허브 허용 현장 현황판 형제 홍보 홍삼 황사 황색 황토 후임 후임자
 """.split())
+# 외자 이름에 흔한 글자. 담당자·신청인 열에는 부서나 물건 이름도 적히므로 두 글자는 이것으로 끝날 때만 이름으로 본다
+_SINGLE_GIVEN = set("준산솔윤빈찬건결훈혁민은웅율별봄샘훤환균근린람란희숙겸범섭욱묵완헌한홍휘흔슬")
+_NAME_HEAD = re.compile(r"(?:성\s*명|이\s*름|성\s*함)")
 _NOT_NAME_ENDS = tuple("팀과실국처부") + ("센터", "본부", "학교", "은행", "회사", "지사", "지점", "대학", "병원", "사업", "번호", "일자", "현황")
 
 
 def column_kind(head: str) -> str | None:
-    """열 머리글이 무엇을 가리키는지: name, birth, address 또는 None."""
+    """열 머리글이 무엇을 가리키는지: name(성명·이름), person(담당자·신청인처럼 사람을 적는 칸), birth, address 또는 None."""
     head = head.strip()
     if len(head) > 20:
         return None
@@ -209,7 +221,9 @@ def column_kind(head: str) -> str | None:
         return "birth"
     if _ADDRESS_LABEL_ONLY.match(head):
         return "address"
-    return "name" if _LABEL_ONLY.match(re.sub(r"\s*[(\[][^)\]]*[)\]]\s*$", "", head)) else None
+    if not _LABEL_ONLY.match(re.sub(r"\s*[(\[][^)\]]*[)\]]\s*$", "", head)):
+        return None
+    return "name" if _NAME_HEAD.search(head) else "person"
 
 
 def column_prev(kind: str | None, text: str) -> str | None:
@@ -218,11 +232,13 @@ def column_prev(kind: str | None, text: str) -> str | None:
         return "생년월일" if _BIRTH_ONLY.match(text) else None
     if kind == "address":
         return "주소"
-    if kind != "name":
+    if kind not in ("name", "person"):
         return None
     m = _NAME_ONLY.match(text) or re.fullmatch(r"\s*(?P<m>[가-힣](?: {1,3}[가-힣]){1,2})\s*", text)
     name = m.group("m").replace(" ", "") if m else ""
     known = name[:2] in _LONG_SURNAMES or (name[:1] in _SURNAMES and len(name) <= 3)
+    if kind == "person" and len(name) == 2 and name[1] not in _SINGLE_GIVEN:
+        return None
     return "성명" if known and name not in _NOT_NAMES and name not in _NOT_COLUMN_NAMES and not name.endswith(_NOT_NAME_ENDS) else None
 
 

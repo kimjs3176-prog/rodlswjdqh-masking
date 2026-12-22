@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import secrets
+import sqlite3
 import string
 import subprocess
 import sys
@@ -24,8 +25,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, doctools, dragout, duplicates, filesearch, forms, moving, organize, preview, receipts, remind, sheets, updates
-from .store import INT_COLUMNS, SCHEMA, Store, format_phone
+from . import __version__, company, doctools, dragout, duplicates, filesearch, forms, mirror, moving, organize, preview, receipts, remind, sheets, updates
+from .store import INT_COLUMNS, SCHEMA, Store, format_phone, now
 
 WEB = Path(__file__).parent / "web"
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -65,6 +66,7 @@ class Api:
         self.store = store
         self.token = token or secrets.token_urlsafe(24)
         self.lock = threading.Lock()
+        self.mirroring = threading.Lock()
         self.job: dict | None = None
         self.index = filesearch.Index()
         self.jobs = doctools.Jobs()
@@ -154,7 +156,27 @@ class Api:
     def do_delete(self, body):
         table = self._table(body)
         with self.lock:
-            self.store.delete(table, int(body["id"]))
+            self.store.delete(table, int(body["id"]), keep=body.get("keep") is not False)
+        return {}
+
+    def do_trashed(self, _):
+        with self.lock:
+            return {"items": self.store.trash()}
+
+    def do_untrash(self, body):
+        """지운 항목을 되살린다. 되살린 것과 딸린 할 일을 돌려준다."""
+        with self.lock:
+            try:
+                table, new_id = self.store.untrash(str(body.get("uid", "")))
+            except ValueError as e:
+                raise ApiError(str(e)) from None
+            return {"table": table, "rec": self.store.get(table, new_id),
+                    "actions": self.store.actions(new_id) if table == "meetings" else [],
+                    "ink_pages": self.store.ink_pages().get(new_id, 0) if table == "meetings" else 0}
+
+    def do_empty_trash(self, body):
+        with self.lock:
+            self.store.empty_trash(str(body.get("uid") or ""))
         return {}
 
     def do_setting(self, body):
@@ -308,6 +330,46 @@ class Api:
         """자동으로 남긴 백업 목록 (새것부터)."""
         with self.lock:
             return {"backups": self.store.backups()}
+
+    def mirror(self, force: bool = False) -> None:
+        """자동 백업을 고른 폴더에도 남긴다 (하루에 한 번. 못 남겼으면 다음에 다시). 느린 네트워크 드라이브일 수 있어 자료를 잠그지 않고 옮겨 적는다."""
+        with self.mirroring:
+            with self.lock:
+                folder, at, failed = (self.store.get_setting(k) for k in ("backup_to", "backup_to_at", "backup_to_error"))
+                backups = self.store.backup_dir()
+            if not folder or backups is None or (not force and not failed and at[:10] == date.today().isoformat()):
+                return
+            try:
+                made, error = mirror.copy_out(backups, folder), ""
+            except OSError as e:
+                made, error = None, mirror.reason(e)
+            with self.lock:
+                if self.store.get_setting("backup_to") != folder:
+                    return                              # 옮겨 적는 동안 다른 폴더로 바꿨다
+                self.store.set_setting("backup_to_error", error)
+                if made is not None:
+                    self.store.set_setting("backup_to_at", now())
+
+    def do_backup_to(self, body):
+        """백업을 함께 남길 폴더를 정하고 바로 한 번 남겨 본다. path 가 비면 그만 남긴다. 이미 남긴 파일은 지우지 않는다."""
+        path = str(body.get("path") or "")
+        with self.lock:
+            own = [p for p in (self.store.path and self.store.path.parent, self.store.backup_dir()) if p]
+            if path and any(os.path.realpath(path) == os.path.realpath(p) for p in own):
+                raise ApiError("자료가 있는 폴더입니다. 다른 드라이브나 USB 의 폴더를 골라 주세요.")
+            if path != self.store.get_setting("backup_to"):
+                self.store.set_setting("backup_to_at", "")
+            self.store.set_setting("backup_to", path)
+            self.store.set_setting("backup_to_error", "")
+            if path:
+                try:
+                    self.store.auto_backup(again=True)
+                except (OSError, sqlite3.Error):
+                    raise ApiError("백업을 만들지 못했습니다. 디스크에 빈 자리가 있는지 확인해 주세요.") from None
+        if path:
+            self.mirror(force=True)
+        with self.lock:
+            return {"settings": {k: self.store.get_setting(k) for k in ("backup_to", "backup_to_at", "backup_to_error")}}
 
     def do_restore_saved(self, body):
         """자동으로 남긴 백업 가운데 하나로 되돌린다."""

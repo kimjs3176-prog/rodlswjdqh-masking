@@ -420,7 +420,7 @@ async function openOrganize(m) {
       const n = agenda.length + decisions.length + actions.length;
       toast(n ? `정리해 넣었습니다 (안건 ${agenda.length} · 결정 ${decisions.length} · 할 일 ${actions.length})` : '회의 내용을 고쳤습니다', '되돌리기', async () => {
         edit('meetings', m, before);
-        for (const a of made) { await api('delete', { table: 'actions', id: a.id }); S.actions = S.actions.filter((x) => x !== a); }
+        for (const a of made) { await api('delete', { table: 'actions', id: a.id, keep: false }); S.actions = S.actions.filter((x) => x !== a); }
         await flushAll();
         render();
       });

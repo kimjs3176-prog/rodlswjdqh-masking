@@ -400,7 +400,7 @@ class _Walker:
                 if kind:
                     self.columns[cell.column] = kind
                 elif len(name) > 20 or (name and not _BLANK_WORD.fullmatch(name) and column_prev(self.columns.get(cell.column), value) is None
-                                        and self.columns.get(cell.column) == "name" and _known_label(name)):
+                                        and self.columns.get(cell.column) in ("name", "person") and _known_label(name)):
                     self.columns.pop(cell.column, None)
                 if len(name) <= 20 and (_BIRTH_LABEL_ONLY.match(name) or _PHONE.search(name)
                                         or any(rx.fullmatch(name) for rx in (_AMOUNT, _RRN_FULL, _LONG_FULL))):

@@ -16,7 +16,7 @@ import secrets
 import sqlite3
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCHEMA: dict[str, tuple[str, ...]] = {
@@ -47,6 +47,7 @@ CONTACT_CSV = [
     ("memo", "메모", ("비고", "참고", "note")),
 ]
 
+TRASH_DAYS = 30         # 지운 항목을 휴지통에 두는 날수
 AUTO_BACKUPS = 7        # 날마다 남기는 자동 백업을 이만큼만 둔다
 _CHOSUNG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
 
@@ -168,6 +169,9 @@ class Store:
             self.db.execute("CREATE TABLE IF NOT EXISTS inks (meeting_id INTEGER PRIMARY KEY, data TEXT NOT NULL, updated TEXT NOT NULL DEFAULT '')")
             # 지운 항목의 번호와 때 (내용은 남기지 않는다). 다른 기기와 합칠 때 그쪽에서도 지우고, 지운 것이 되살아나지 않게 한다.
             self.db.execute("CREATE TABLE IF NOT EXISTS gone (uid TEXT PRIMARY KEY, tbl TEXT NOT NULL, deleted TEXT NOT NULL)")
+            # 휴지통: 지운 항목의 내용. 이 기기에만 두고 옮기기 파일에는 넣지 않는다.
+            self.db.execute("CREATE TABLE IF NOT EXISTS trash (uid TEXT PRIMARY KEY, tbl TEXT NOT NULL, deleted TEXT NOT NULL, data TEXT NOT NULL)")
+            self._expire_trash()
         self._absorb_stickies()
 
     def _absorb_stickies(self) -> None:
@@ -209,11 +213,14 @@ class Store:
         with self.db:
             self.db.execute(f"UPDATE {table} SET {sets} WHERE id = ?", [*values.values(), now(), row_id])
 
-    def delete(self, table: str, row_id: int) -> None:
+    def delete(self, table: str, row_id: int, keep: bool = True) -> None:
+        """지운다. keep 이면 내용을 휴지통에 남긴다 (방금 넣은 것을 되돌리는 때처럼 남길 까닭이 없으면 False)."""
         self._check(table, {})
         with self.db:
             row = self.get(table, row_id)
             if row is not None:
+                if keep:
+                    self._to_trash(table, row)
                 self._bury(row["uid"], table, now())
             self._drop(table, row_id)
 
@@ -221,6 +228,71 @@ class Store:
         """지운 것으로 적어 둔다. 이미 적혀 있으면 더 늦은 때를 남긴다."""
         self.db.execute("INSERT INTO gone (uid, tbl, deleted) VALUES (?, ?, ?) "
                         "ON CONFLICT(uid) DO UPDATE SET deleted = max(deleted, excluded.deleted)", [uid, table, when])
+
+    # ------------------------------------------------------------ 휴지통
+
+    def _expire_trash(self) -> None:
+        self.db.execute("DELETE FROM trash WHERE deleted < ?", [f"{datetime.now() - timedelta(days=TRASH_DAYS):%Y-%m-%d %H:%M:%S}"])
+
+    def _to_trash(self, table: str, row: dict) -> None:
+        """지우기 직전의 내용을 휴지통에 담는다. 회의록은 딸린 할 일과 손글씨까지. 아무것도 적지 않은 것은 담지 않는다."""
+        kept = {"row": row}
+        if table == "meetings":
+            ink = self.db.execute("SELECT data, updated FROM inks WHERE meeting_id = ?", [row["id"]]).fetchone()
+            kept.update(actions=self.actions(row["id"]), ink=dict(ink) if ink else None)
+        elif table == "actions" and row["meeting_id"]:
+            home = self.get("meetings", row["meeting_id"])
+            kept["meeting"] = home["uid"] if home else ""
+        if kept.get("actions") or kept.get("ink") or any(str(row[c]).strip() for c in SCHEMA[table] if c not in INT_COLUMNS | {"color", "repeat"}):
+            self.db.execute("INSERT OR REPLACE INTO trash (uid, tbl, deleted, data) VALUES (?, ?, ?, ?)",
+                            [row["uid"], table, now(), json.dumps(kept, ensure_ascii=False)])
+
+    def trash(self) -> list[dict]:
+        """휴지통의 항목들 (늦게 지운 것부터)."""
+        with self.db:
+            self._expire_trash()
+        found = []
+        for r in self.db.execute("SELECT * FROM trash ORDER BY deleted DESC, rowid DESC"):
+            if self.db.execute(f"SELECT 1 FROM {r['tbl']} WHERE uid = ?", [r["uid"]]).fetchone():
+                continue                                # 다른 기기와 합치면서 이미 돌아온 항목
+            data = json.loads(r["data"])
+            found.append({"uid": r["uid"], "table": r["tbl"], "deleted": r["deleted"], "row": data["row"],
+                          "actions": len(data.get("actions") or []), "ink": bool(data.get("ink"))})
+        return found
+
+    def untrash(self, uid: str) -> tuple[str, int]:
+        """휴지통에서 되살린다. (표, 번호)를 돌려준다. 지금 고친 것으로 쳐서, 다른 기기와 합쳐도 다시 지워지지 않게 한다."""
+        r = self.db.execute("SELECT * FROM trash WHERE uid = ?", [uid]).fetchone()
+        if r is None:
+            raise ValueError("지운 항목 목록에 없는 것입니다. 이미 되살렸거나 보관 기간이 지났습니다.")
+        table, data = r["tbl"], json.loads(r["data"])
+
+        def put(table, row, **changed):
+            here = self.db.execute(f"SELECT id FROM {table} WHERE uid = ?", [row["uid"]]).fetchone()
+            if here is not None:                        # 이미 돌아와 있으면 그대로 둔다
+                return here["id"]
+            row = {k: v for k, v in {**row, **changed, "updated": now()}.items() if k in (*SCHEMA[table], "created", "updated", "uid")}
+            self.db.execute("DELETE FROM gone WHERE uid = ?", [row["uid"]])
+            return self.db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", [*row.values()]).lastrowid
+
+        with self.db:
+            changed = {}
+            if table == "actions" and data["row"]["meeting_id"]:       # 회의록이 이미 없으면 따로 적은 할 일로 되살린다
+                home = self.db.execute("SELECT id FROM meetings WHERE uid = ?", [data.get("meeting", "")]).fetchone()
+                changed["meeting_id"] = home["id"] if home else 0
+            new_id = put(table, data["row"], **changed)
+            for a in data.get("actions") or []:
+                put("actions", a, meeting_id=new_id)
+            if data.get("ink"):
+                self.db.execute("INSERT OR IGNORE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)",
+                                [new_id, data["ink"]["data"], data["ink"]["updated"]])
+            self.db.execute("DELETE FROM trash WHERE uid = ?", [uid])
+        return table, new_id
+
+    def empty_trash(self, uid: str = "") -> None:
+        """휴지통에서 하나를(uid 가 없으면 모두) 완전히 지운다."""
+        with self.db:
+            self.db.execute("DELETE FROM trash WHERE uid = ? OR ? = ''", [uid, uid])
 
     def _drop(self, table: str, row_id: int) -> None:
         if table == "meetings":                 # 딸린 할 일과 손글씨는 회의록을 지운 것에 포함된다 (따로 적지 않는다)
@@ -588,6 +660,7 @@ class Store:
                             last = max([last, *(a["updated"] for a in self.actions(here["id"]))])
                         if last > when:
                             continue                    # 지운 뒤에 이쪽에서 고쳤다: 남긴다
+                        self._to_trash(table, self.get(table, here["id"]))
                         self._drop(table, here["id"])
                         deleted += 1
                 else:
@@ -693,14 +766,14 @@ class Store:
     def backup_dir(self) -> Path | None:
         return self.path.parent / "backups" if self.path else None
 
-    def auto_backup(self, keep: int = AUTO_BACKUPS) -> Path | None:
-        """하루에 한 번, 자료 폴더의 backups 에 사본을 남긴다. 오래된 것은 keep 개만 두고 지운다."""
+    def auto_backup(self, keep: int = AUTO_BACKUPS, again: bool = False) -> Path | None:
+        """하루에 한 번, 자료 폴더의 backups 에 사본을 남긴다. 오래된 것은 keep 개만 두고 지운다. again 이면 오늘 것이 있어도 지금 자료로 바꾼다."""
         folder = self.backup_dir()
         if folder is None or self.is_empty():
             return None
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / f"worknote_{datetime.now():%Y%m%d}.db"
-        if target.exists():
+        if target.exists() and not again:
             return None
         part = target.with_suffix(".part")
         part.unlink(missing_ok=True)                # 쓰다 만 것이 남아 있으면 그 위에 쓰지 못한다
@@ -758,10 +831,13 @@ class Store:
                     raise ValueError("서무비서 백업 파일(.db)이 아닙니다.")
                 self.keep_copy("복원 전")
                 gone = [(r["uid"], r["tbl"]) for r in self.db.execute("SELECT uid, tbl FROM gone")]
+                kept = {k: self.get_setting(k) for k in ("backup_to", "backup_to_at", "backup_to_error")}      # 백업할 곳은 옛 백업의 것으로 되돌리지 않는다
                 source.backup(self.db)
             finally:
                 source.close()
         self._ensure_schema()
+        for k, v in kept.items():
+            self.set_setting(k, v)
         with self.db:                               # 지웠다가 백업으로 되살린 것은 지금 고친 것으로 친다. 아니면 다른 기기와 합칠 때 다시 지워진다
             for uid, table in gone:
                 if table in SCHEMA:
