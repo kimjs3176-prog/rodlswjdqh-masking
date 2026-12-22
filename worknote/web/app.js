@@ -359,13 +359,14 @@ function homePage() {
   const before = $('.capture textarea');         // 다시 그리기 전에 적던 글과 자리
   const keep = before && !before.disabled ? { text: before.value, focus: document.activeElement === before, at: before.selectionStart } : null;
   const wasOpen = !!$('details.done-tasks')?.open;
-  const input = h('textarea', { rows: 2, placeholder: MOBILE ? '떠오른 것을 적고 저장을 누르세요' : '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모', value: keep ? keep.text : '' });
+  const input = h('textarea', { rows: 2, placeholder: V.capture === 'tasks' ? '할 일을 적으세요. ‘매주 금요일 주간보고’처럼 적으면 되풀이됩니다' : MOBILE ? '떠오른 것을 적고 저장을 누르세요' : '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모', value: keep ? keep.text : '' });
   const save = async () => {
     const text = input.value.trim();
     if (!text || input.disabled) return;
+    let said = '';
     input.disabled = true;                       // 저장되는 동안 Enter 를 또 눌러도 두 번 들어가지 않게
     try {
-      if (V.capture === 'tasks') await create('actions', { meeting_id: 0, task: text.replace(/\s*\n\s*/g, ' ') });
+      if (V.capture === 'tasks') { const t = Repeat.read(text.replace(/\s*\n\s*/g, ' '), today); await create('actions', { meeting_id: 0, ...t }); if (t.repeat) said = `${Repeat.label(t.repeat, t.due)} 할 일로 넣었습니다`; }
       else { const [title, ...rest] = text.split('\n'); await create('notes', { title: rest.length ? title : '', body: rest.length ? rest.join('\n') : text }); }
     } catch (e) {
       input.disabled = false; input.focus();     // 적은 글은 그대로 둔다
@@ -373,7 +374,7 @@ function homePage() {
       return;
     }
     input.value = '';
-    toast(V.capture === 'tasks' ? '할 일에 넣었습니다' : '메모로 저장했습니다');
+    toast(said ? said : V.capture === 'tasks' ? '할 일에 넣었습니다' : '메모로 저장했습니다');
     homePage();
     $('.capture textarea').focus();
   };
@@ -389,7 +390,7 @@ function homePage() {
       h('div', null,
         h('div', { class: 'capture' }, input,
           h('div', { class: 'capture-foot' }, target('notes', '메모로'), target('tasks', '할 일로'), h('span', { class: 'grow' }), h('button', { class: 'btn primary', type: 'button', onclick: save }, '저장'))),
-        h('section', { class: 'block' }, h('h2', null, '할 일', h('small', null, '직접 적은 일과 회의록에서 정한 일')),
+        h('section', { class: 'block' }, h('h2', null, '할 일', h('small', null, '직접 적은 일과 회의록에서 정한 일'), S.remind_ok ? h('button', { class: `quiet remind ${S.settings.remind ? 'on' : ''}`, type: 'button', onclick: openRemind }, S.settings.remind ? `기한 알림 ${S.settings.remind}` : '기한 알림 켜기') : null),
           tasks.length ? tasks.map((t) => (t.meeting_id ? taskLine(t, today) : ownTask(t, today))) : h('p', { class: 'sub' }, '위 칸에서 ‘할 일로’를 고르고 적거나, 회의록에 할 일을 적으면 여기에 모입니다.'),
           doneTasks())),
       h('div', null,
@@ -424,11 +425,56 @@ function taskLine(t, today) {
 }
 function ownTask(t, today) {                     // 회의와 상관없이 직접 적은 일: 여기서 바로 고친다
   const late = !t.done && /^\d{4}-\d\d-\d\d$/.test(t.due) && t.due < today;
+  let again = t.done ? null : repeatPick(t);
   return h('div', { class: `todo-row own ${t.done ? 'done' : ''} ${late ? 'late' : ''}` },
-    h('input', { type: 'checkbox', class: 'check', checked: !!t.done, 'aria-label': `${t.task} 완료`, onchange: (e) => { edit('actions', t, { done: e.target.checked ? 1 : 0 }); homeSoon(); } }),
+    h('input', { type: 'checkbox', class: 'check', checked: !!t.done, 'aria-label': `${t.task} 완료`, onchange: (e) => finish(t, e.target.checked) }),
     h('input', { type: 'text', class: 'task', value: t.task, 'aria-label': '할 일', oninput: (e) => edit('actions', t, { task: e.target.value }) }),
-    h('input', { type: /^(\d{4}-\d\d-\d\d)?$/.test(t.due) ? 'date' : 'text', value: t.due, 'aria-label': '기한', title: '기한', oninput: (e) => edit('actions', t, { due: e.target.value }) }),
+    h('input', { type: /^(\d{4}-\d\d-\d\d)?$/.test(t.due) ? 'date' : 'text', value: t.due, 'aria-label': '기한', title: '기한', oninput: (e) => { edit('actions', t, { due: e.target.value, ...(t.repeat ? { repeat: Repeat.follow(t.repeat, e.target.value) } : {}) }); again?.replaceWith(again = repeatPick(t)); } }),
+    again,
     h('button', { class: 'del', type: 'button', 'aria-label': `${t.task} 지우기`, onclick: () => remove('actions', t, '할 일을') }, '✕'));
+}
+function repeatPick(t) {
+  return h('select', { class: `repeat ${t.repeat ? 'on' : ''}`, 'aria-label': `${t.task} 반복`, title: '반복. 끝냈다고 표시하면 다음 것이 생깁니다',
+    onchange: (e) => { const repeat = e.target.value; edit('actions', t, { repeat, ...(repeat ? { due: Repeat.first(repeat, t.due, ymd(new Date())) } : {}) }); homePage(); } },
+    h('option', { value: '' }, '반복 안 함'), Repeat.choices(t.repeat, t.due, ymd(new Date())).map(([v, l]) => h('option', { value: v, selected: v === t.repeat }, l)));
+}
+const followed = new Map();                      // 끝낸 반복 할 일 → 이어서 생긴 다음 것 (바로 되돌릴 수 있게)
+async function finish(t, done) {
+  const repeat = t.repeat, was = followed.get(t.id);
+  if (!done && was) {                            // 끝냄을 풀면 이어서 생긴 것도 거둔다
+    followed.delete(t.id);
+    edit('actions', t, { done: 0, repeat: was.repeat });
+    await flushAll();
+    if (S.actions.includes(was.next)) { await api('delete', { table: 'actions', id: was.next.id }); S.actions = S.actions.filter((a) => a !== was.next); drawNav(); }
+    homeSoon();
+    return;
+  }
+  edit('actions', t, { done: done ? 1 : 0, ...(done && repeat ? { repeat: '' } : {}) });       // 반복은 다음 것이 물려받는다
+  homeSoon();
+  if (!done || !repeat) return;
+  const next = await create('actions', { meeting_id: 0, task: t.task, owner: t.owner, repeat, due: Repeat.next(repeat, t.due, ymd(new Date())) });
+  followed.set(t.id, { next, repeat });
+  homeSoon();
+  const off = Office.HOLIDAYS[next.due];
+  toast(`끝냈습니다. 다음은 ${dayLabel(next.due)}까지${off ? `입니다. 쉬는 날(${off})이니 기한을 살펴보세요` : ''}`, '되돌리기', () => finish(t, false));
+}
+function openRemind() {
+  const at = h('input', { type: 'time', class: 'input', value: S.settings.remind || '09:00', 'aria-label': '알릴 시각', style: 'width:auto' });
+  const turn = async (value) => {
+    let r;
+    try { r = await api('remind', { at: value }); } catch (e) { toast(e.message, null, null, 7000); return; }
+    S.settings.remind = value;
+    closeScrim(); homePage();
+    toast(!value ? '기한 알림을 껐습니다' : !r.daily ? '컴퓨터를 켤 때만 알립니다. 정한 시각의 알림은 이 PC 에서 막혀 있습니다' : !r.logon ? `날마다 ${value} 에 알립니다. 켤 때의 알림은 이 PC 에서 막혀 있습니다` : `컴퓨터를 켤 때와 ${value} 에 확인해 하루 한 번 알립니다`, null, null, 6000);
+  };
+  openScrim(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '기한 알림' }, h('h2', null, '기한 알림'),
+    h('p', null, '기한이 지났거나 오늘·내일까지인 할 일이 있으면 화면 오른쪽 아래에 알려 드립니다. 서무비서를 켜지 않아도 됩니다.'),
+    h('p', { class: 'sub' }, '컴퓨터를 켤 때와 아래 시각에 잠깐 확인하고, 하루에 한 번만 알립니다. 켜면 Windows 의 시작 프로그램과 작업 스케줄러에 등록되고, 끄면 지워집니다.'),
+    h('label', { style: 'display:flex;gap:10px;align-items:center' }, '날마다', at),
+    h('div', { class: 'dialog-foot' }, S.settings.remind ? h('button', { class: 'btn danger', type: 'button', onclick: () => turn('') }, '끄기') : null,
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => api('remind_test').then(() => toast('오른쪽 아래를 보세요. 나오지 않으면 Windows 설정의 알림과 집중 지원을 확인하세요', null, null, 8000)).catch((e) => toast(e.message)) }, '지금 띄워 보기'),
+      h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => (at.value ? turn(at.value) : at.focus()) }, S.settings.remind ? '시각 바꾸기' : '켜기'))));
 }
 function doneTasks() {                           // 직접 적은 일 중 끝낸 것 (회의에서 정한 일은 회의록에 남는다)
   const done = S.actions.filter((a) => a.done && !a.meeting_id);

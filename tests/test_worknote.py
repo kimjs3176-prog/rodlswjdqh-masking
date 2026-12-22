@@ -1808,7 +1808,7 @@ def test_office_tools():
     index = (root / "worknote" / "web" / "index.html").read_text("utf-8")
     assert index.index("office.js") < index.index("officepage.js") < index.index("people.js") < index.index("costs.js") < index.index("costpage.js") < index.index("receiptpage.js") < index.index('"app.js"')
     tests = sorted((root / "tests" / "js").glob("*.test.mjs"))
-    pages = [root / "worknote" / "web" / f"{n}.js" for n in ("office", "officepage", "people", "costs", "costpage", "receipts", "receiptpage", "explorer", "duplicatespage")]
+    pages = [root / "worknote" / "web" / f"{n}.js" for n in ("office", "officepage", "repeat", "people", "costs", "costpage", "receipts", "receiptpage", "explorer", "duplicatespage")]
     assert len(tests) >= 4
     for path in [*pages, *tests, root / "worknote" / "receipts.py", root / "worknote" / "sheets.py", root / "worknote" / "tolls.py", root / "worknote" / "moving.py"]:
         assert not re.search(r"koat|농업기술진흥|농진원", path.read_text("utf-8"), re.I), path.name

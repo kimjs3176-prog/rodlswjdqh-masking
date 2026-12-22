@@ -9,7 +9,7 @@
     notes: ['title', 'body', 'pinned', 'color'],
     contacts: ['name', 'org', 'dept', 'position', 'mobile', 'phone', 'email', 'memo', 'favorite'],
     meetings: ['title', 'date', 'place', 'attendees', 'agenda', 'content', 'decisions'],
-    actions: ['meeting_id', 'task', 'owner', 'due', 'done'],
+    actions: ['meeting_id', 'task', 'owner', 'due', 'done', 'repeat'],
     stickies: ['body', 'color'],
   };
   const INT = new Set(['pinned', 'favorite', 'meeting_id', 'done']);
@@ -301,6 +301,7 @@
         }
         if (old) {
           if (r.sticky) Object.assign(values, { title: old.title, pinned: old.pinned });      // 쪽지에는 없던 칸은 이쪽 것을 둔다
+          if (t === 'actions' && !('repeat' in r)) values.repeat = old.repeat || '';      // 반복을 모르던 버전의 파일
           if (upd > old.updated) {
             if (SCHEMA[t].some((c) => values[c] !== old[c])) updated++;
             Object.assign(old, values, { updated: upd });

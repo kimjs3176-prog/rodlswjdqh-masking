@@ -171,6 +171,7 @@ def run() -> int:
     auto_backup()
     server, api = make_server(store)
     api.notice = notice
+    threading.Thread(target=api.reminder.refresh, args=(store.get_setting("remind"),), daemon=True).start()
     port = server.server_address[1]
     mark = folder / "running.json"
     mark.write_text(json.dumps({"port": port, "token": api.token, "pid": os.getpid()}), encoding="utf-8")

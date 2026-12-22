@@ -23,7 +23,7 @@ SCHEMA: dict[str, tuple[str, ...]] = {
     "notes": ("title", "body", "pinned", "color"),
     "contacts": ("name", "org", "dept", "position", "mobile", "phone", "email", "memo", "favorite"),
     "meetings": ("title", "date", "place", "attendees", "agenda", "content", "decisions"),
-    "actions": ("meeting_id", "task", "owner", "due", "done"),
+    "actions": ("meeting_id", "task", "owner", "due", "done", "repeat"),
     "stickies": ("body", "color"),       # 1.13 부터 메모로 합쳤다. 옛 자료를 옮겨 담을 때만 쓰고 늘 비어 있다
 }
 INT_COLUMNS = {"pinned", "favorite", "meeting_id", "done"}
@@ -607,6 +607,8 @@ class Store:
                         used.add(old["id"])
                         if r.get("sticky"):             # 쪽지에는 없던 칸은 이쪽 것을 둔다
                             values.update(title=old["title"], pinned=old["pinned"])
+                        if table == "actions" and "repeat" not in r:      # 반복을 모르던 버전의 파일
+                            values["repeat"] = old["repeat"]
                         if stamp_u > old["updated"]:
                             sets = ", ".join(f"{c} = ?" for c in [*values, "updated"])
                             self.db.execute(f"UPDATE {table} SET {sets} WHERE id = ?", [*values.values(), stamp_u, old["id"]])

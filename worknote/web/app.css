@@ -297,7 +297,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } .sticky { transform: none !important; animation: none !important; } }
 
 /* 홈의 '직접 적은 할 일' */
-.todo-row.own { grid-template-columns: 22px minmax(0, 1fr) 128px 26px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.todo-row.own { grid-template-columns: 22px minmax(0, 1fr) 128px 112px 26px; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .todo-row.own.late input[type="date"] { color: var(--danger); font-weight: 600; }
 .done-tasks { margin-top: 12px; }
 .done-tasks summary { cursor: pointer; color: var(--sub); font-size: 13px; padding: 4px 0; }
@@ -753,3 +753,21 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .file-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 8px; width: auto; }
 .pick-bar { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
 .pick-bar .grow { flex: 1; }
+
+/* 반복하는 할 일과 기한 알림 */
+.todo-row .repeat { border: 0; background: none; color: var(--faint); font: inherit; font-size: 12.5px; width: 100%; min-width: 0; padding: 5px 2px; border-radius: 7px; opacity: 0; }
+.todo-row .repeat.on, .todo-row:hover .repeat, .todo-row:focus-within .repeat { opacity: 1; }
+.todo-row .repeat.on { color: var(--pen); }
+.todo-row .repeat:hover, .todo-row .repeat:focus { background: var(--sunk); }
+.todo-row .repeat option { color: var(--ink); background: var(--surface); }
+.todo-row.own.done { grid-template-columns: 22px minmax(0, 1fr) 128px 26px; }
+.remind { float: right; font-size: 13px; font-weight: 500; }
+.remind.on { color: var(--pen); }
+@media (hover: none) { .todo-row .repeat { opacity: 1; } }
+@media (max-width: 560px) {
+  .todo-row.own:not(.done) { grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1fr) 26px; }
+  .todo-row.own:not(.done) .task { grid-column: 2 / 4; }
+  .todo-row.own:not(.done) .del { grid-row: 1; grid-column: 4; }
+  .todo-row.own:not(.done) input:nth-of-type(3) { grid-column: 2; grid-row: 2; }
+  .todo-row.own .repeat { grid-column: 3; grid-row: 2; }
+}

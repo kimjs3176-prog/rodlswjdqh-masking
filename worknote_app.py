@@ -62,6 +62,13 @@ def selftest() -> int:
         store.add("actions", meeting_id=mid, task="자료 보내기", owner="홍길동")
         if "자료 보내기 (홍길동)" not in store.meeting_text(mid):
             return 2
+        from datetime import date
+
+        from worknote import remind
+
+        store.add("actions", meeting_id=0, task="정산", due="2026-01-05")
+        if remind.message(remind.pending(store.path, date(2026, 1, 5)), date(2026, 1, 5)) != ("할 일: 오늘까지 1건", "오늘까지: 정산"):
+            return 24
         store.export_contacts(tmp / "c.csv")
         if store.import_contacts(tmp / "c.csv") != (0, 1):
             return 3
@@ -235,7 +242,7 @@ def selftest() -> int:
         try:
             with urllib.request.urlopen(f"{base}/?t={api.token}", timeout=10) as r:
                 page = r.read().decode("utf-8")
-            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "explorer.js", "duplicatespage.js", "app.css", "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2"):
+            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "explorer.js", "repeat.js", "duplicatespage.js", "app.css", "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2"):
                 with urllib.request.urlopen(f"{base}/{name}", timeout=10) as r:
                     if len(r.read()) < 1000:
                         return 6
@@ -268,6 +275,11 @@ if __name__ == "__main__":
         sys.exit(0)
     if "--selftest" in sys.argv:
         sys.exit(selftest())
+    if "--remind" in sys.argv:                  # 기한 알림만 띄우고 끝난다
+        from worknote.remind import run as remind
+
+        remind()
+        sys.exit(0)
     from worknote.app import run
 
     sys.exit(run())
