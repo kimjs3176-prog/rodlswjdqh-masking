@@ -300,6 +300,24 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .doc-details td { padding: 4px 6px; border-bottom: 1px solid var(--line); }
 .doc-details tr.kept td { color: var(--sub); }
 .dialog.wide { width: min(620px, 92vw); }
+.out-dir { align-items: center; }
+.out-path { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+/* 쪽에서 고르기: 쪽 그림 위에 찾은 곳(형광펜)과 직접 더한 곳(펜)을 겹쳐 보여 준다 */
+.scrim:has(.pick-dialog) { padding-top: 3vh; }
+.dialog.pick-dialog { width: min(860px, 94vw); max-height: 94vh; overflow: auto; padding-bottom: 0; }
+.pick-dialog h2, .pick-dialog > p { margin: 0 0 8px; }
+.pick-dialog .dialog-foot { position: sticky; bottom: 0; padding: 10px 0 14px; background: var(--surface); }
+.pick-nav { display: flex; gap: 8px; align-items: center; margin: 4px 0 10px; }
+.pick-nav .grow { flex: 1; }
+.pick-nav strong { min-width: 84px; text-align: center; font-variant-numeric: tabular-nums; }
+.pick-sheet { position: relative; width: 100%; background: #fff; border: 1px solid var(--line); cursor: crosshair; touch-action: pan-y; user-select: none; }
+.pick-sheet img { display: block; width: 100%; height: 100%; pointer-events: none; }
+.pick-box { position: absolute; padding: 0; border: 2px solid #b98900; border-radius: 2px; background: rgb(255 214 0 / .35); cursor: pointer; }
+.pick-box.off { border: 2px dashed #6b7280; background: none; }
+.pick-box.add, .pick-ghost { border: 2px solid #1d4ed8; background: rgb(37 99 235 / .28); }
+.pick-box:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+.pick-ghost { position: absolute; border-style: dashed; pointer-events: none; }
+.pick-info { min-height: 1.5em; margin: 8px 0 0; }
 .dirs .dir::before { content: '▸ '; color: var(--faint); }
 .dirs .pick { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-radius: 7px; cursor: pointer; }
 .dirs .pick:hover { background: var(--sunk); }
@@ -454,6 +472,7 @@ body.inking { overflow: hidden; }
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
   .rail { order: 2; flex-direction: row; align-items: stretch; gap: 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
     border-right: 0; border-top: 1px solid var(--line); background: var(--surface); }
+  #nav { min-width: 0; overflow-x: auto; scrollbar-width: none; }      /* PC 창을 아주 좁히면 메뉴가 많아 옆으로 민다 */
   .search-open { order: 2; margin: 0; padding: 6px 4px; width: 56px; flex: none; border: 0; background: none; justify-content: center;
     flex-direction: column; gap: 2px; font-size: 11px; color: var(--sub); }
   .search-open::before { font-size: 20px; line-height: 18px; }

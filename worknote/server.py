@@ -420,12 +420,21 @@ class Api:
 
     def do_doc_start(self, body):
         try:
-            return self.jobs.start(str(body.get("tool") or ""), list(body.get("paths") or []), dict(body.get("options") or {}))
+            return self.jobs.start(str(body.get("tool") or ""), list(body.get("paths") or []), dict(body.get("options") or {}),
+                                   dict(body.get("files") or {}))
         except ValueError as e:
             raise ApiError(str(e)) from None
 
     def do_doc_poll(self, body):
         return self.jobs.poll(str(body.get("job") or ""))
+
+    def do_doc_page(self, body):
+        """쪽 미리보기: 검사한 PDF 한 쪽의 그림과 찾은 자리."""
+        try:
+            return self.jobs.page(str(body.get("path") or ""), int(body.get("page") or 0), int(body.get("width") or 900),
+                                  str(body.get("password") or ""), str(body.get("stamp") or ""))
+        except ValueError as e:
+            raise ApiError(str(e)) from None
 
     def do_doc_stop(self, _):
         self.jobs.stop()
@@ -515,7 +524,8 @@ class Api:
     def do_mask_kinds(self, _):
         """가릴 수 있는 항목. 마스킹 엔진(PyMuPDF)이 없는 실행 환경이면 available 이 거짓."""
         try:
-            return {"available": True, "kinds": doctools.mask_kinds(), "exts": list(doctools.MASK_EXTS)}
+            return {"available": True, "kinds": doctools.mask_kinds(), "exts": list(doctools.MASK_EXTS),
+                    "previous": doctools.old_masker_settings()}
         except ImportError:
             return {"available": False, "kinds": [], "exts": []}
 
@@ -549,7 +559,7 @@ class Api:
                     target = Path(tmp) / "b.db"
                     self.store.backup(target)
                     return f"업무수첩_백업_{date.today():%Y%m%d}.db", target.read_bytes()
-        if name == "ledger.xlsx":                       # 개인정보 가리기 처리 대장 (PDF-Masker 와 같은 대장)
+        if name == "ledger.xlsx":                       # 개인정보 가리기 처리 대장 (따로 있던 PDF-Masker 의 대장을 이어서 쓴다)
             return f"마스킹_처리대장_{date.today():%Y%m%d}.xlsx", doctools.ledger_xlsx()[1]
         raise ApiError("없는 파일입니다.")
 

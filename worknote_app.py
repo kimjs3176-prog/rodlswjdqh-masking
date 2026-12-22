@@ -129,6 +129,17 @@ def selftest() -> int:
         wb = openpyxl.Workbook()
         wb.active.append(["휴대전화", "010-9876-5432"])
         wb.save(docs / "명단.xlsx")
+        from pdf_masker import workers
+
+        pool = workers.new_pool(1)              # 여러 파일을 나눠 가리는 하위 프로세스가 exe 에서도 켜지는지
+        try:
+            if pool is None or pool.submit(os.getpid).result(timeout=90) == os.getpid():
+                return 21
+        except Exception:                       # noqa: BLE001
+            return 21
+        finally:
+            if pool is not None:
+                workers.terminate(pool)
         jobs = doctools.Jobs()
         job = jobs.start("mask", [str(docs / "민원.pdf"), str(docs / "명단.xlsx")], {})["job"]
         import time
@@ -213,6 +224,9 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()            # 여러 파일을 나눠 가리는 하위 프로세스면 여기서 일을 하고 끝난다
     if restart_clean():
         sys.exit(0)
     if "--selftest-old-update" in sys.argv:

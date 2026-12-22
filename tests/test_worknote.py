@@ -1101,6 +1101,142 @@ def test_mask_errors_are_friendly(web, tmp_path, masker_home):
     assert not list(tmp_path.glob("*_마스킹*"))
 
 
+def _run(web, tool, paths, options=None, files=None):
+    status, body = web("doc_start", {"tool": tool, "paths": [str(p) for p in paths], "options": options or {}, "files": files or {}})
+    assert status == 200, body
+    return _wait_job(web, body["job"])["items"]
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_mask_pick_on_page(web, tmp_path, masker_home, rotation):
+    """쪽 그림에서 찾은 곳을 빼고, 못 찾은 곳을 끌어서 더한다 (돌아간 쪽에서도 보이는 자리 그대로)."""
+    import pymupdf
+
+    src = tmp_path / "민원.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 72), "Tel 010-1234-5678")
+        page.insert_text((72, 120), "mail hong@example.com")
+        page.insert_text((72, 300), "SIGNATURE")
+        page.set_rotation(rotation)
+        sign = page.search_for("SIGNATURE")[0] * page.rotation_matrix
+        w, h = page.rect.width, page.rect.height
+        pdf.new_page()
+        pdf.save(str(src))
+    result = _run(web, "scan", [src])[0]["result"]
+    ask = {"path": str(src), "page": 0, "stamp": result["stamp"], "width": 600}
+    status, shown = web("doc_page", ask)
+    assert status == 200 and shown["pages"] == 2 and shown["found_on"] == [0] and shown["image"].startswith("data:image/png;base64,")
+    assert [b["kind"] for b in shown["boxes"]] == ["휴대전화번호", "이메일 주소"]
+    assert all(0 <= v <= 1 for b in shown["boxes"] for r in b["view"] for v in r)
+    assert web("doc_page", {**ask, "page": 99})[1]["page"] == 1                      # 없는 쪽은 마지막 쪽
+    phone = shown["boxes"][0]["rects"]
+    picks = {"stamp": result["stamp"], "pages": {"0": {"exclude": phone, "add": [[sign.x0 / w, sign.y0 / h, sign.x1 / w, sign.y1 / h]]}}}
+    item = _run(web, "mask", [src], files={str(src): {"picks": picks}})[0]
+    text = _pdf_text(item["result"]["output"])
+    assert "010-1234-5678" in text and "hong@" not in text and "SIGNATURE" not in text
+    assert item["result"]["remaining"] == 0
+
+    _pii_pdf(src, "changed 010-9999-8888")                                              # 고른 뒤 파일이 바뀌면 엉뚱한 곳을 가리지 않는다
+    item = _run(web, "mask", [src], files={str(src): {"picks": picks}})[0]
+    assert item["status"] == "오류" and "바뀌었습니다" in item["error"]
+    status, body = web("doc_page", ask)
+    assert status == 400 and "바뀌었습니다" in body["error"]
+
+
+def test_mask_locked_pdf_with_password(web, tmp_path, masker_home):
+    import pymupdf
+
+    src = tmp_path / "암호.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Tel 010-1234-5678")
+        pdf.save(str(src), encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pw-비밀", owner_pw="x")
+    item = _run(web, "scan", [src])[0]
+    assert item["locked"] and "암호 넣기" in item["error"]
+    item = _run(web, "scan", [src], files={str(src): {"password": "틀림"}})[0]
+    assert item["locked"] and "맞지 않습니다" in item["error"]
+    files = {str(src): {"password": "pw-비밀"}}
+    result = _run(web, "scan", [src], files=files)[0]["result"]
+    assert result["total"] == 1
+    assert web("doc_page", {"path": str(src), "page": 0, "stamp": result["stamp"], "password": "pw-비밀"})[1]["pages"] == 1
+    assert web("doc_page", {"path": str(src), "page": 0, "stamp": result["stamp"]})[0] == 400
+    item = _run(web, "mask", [src], files=files)[0]
+    assert "1234-5678" not in _pdf_text(item["result"]["output"])
+    assert "비밀" not in json.dumps(item, ensure_ascii=False) + (masker_home / "ledger.jsonl").read_text(encoding="utf-8")
+
+
+def test_mask_many_files_into_one_folder(web, tmp_path, masker_home):
+    """여러 프로세스로 처리해도 같은 이름은 번호를 붙여 따로 저장하고, 대장에 한 줄씩 적는다."""
+    paths = []
+    for i in range(5):
+        folder = tmp_path / f"부서{i}"
+        folder.mkdir()
+        paths.append(_pii_pdf(folder / "명단.pdf", f"Tel 010-1234-000{i}"))
+    paths.append(tmp_path / "없는.pdf")
+    out = tmp_path / "결과"
+    out.mkdir()
+    items = _run(web, "mask", paths, {"out_dir": str(out)})
+    assert [i["status"] for i in items] == ["완료"] * 5 + ["오류"]
+    assert sorted(p.name for p in out.iterdir()) == ["명단_마스킹(2).pdf", "명단_마스킹(3).pdf", "명단_마스킹(4).pdf", "명단_마스킹(5).pdf", "명단_마스킹.pdf"]
+    assert len({i["result"]["output"] for i in items[:5]}) == 5
+    assert len((masker_home / "ledger.jsonl").read_text(encoding="utf-8").splitlines()) == 5
+    status, body = web("doc_start", {"tool": "mask", "paths": [str(paths[0])], "options": {"out_dir": str(tmp_path / "없음")}})
+    assert status == 400 and "저장할 폴더" in body["error"]
+
+
+def test_mask_continues_when_worker_processes_die(web, tmp_path, masker_home, monkeypatch):
+    """하위 프로세스가 죽으면 끝나지 않은 파일만 한 스레드로 다시 한다 (대장에 두 번 적지 않는다)."""
+    from concurrent.futures import Future
+    from concurrent.futures.process import BrokenProcessPool
+
+    from pdf_masker import workers
+
+    class Dying:
+        n = 0
+
+        def submit(self, fn, *args):
+            f = Future()
+            self.n += 1
+            if self.n == 1:
+                f.set_result(fn(*args))
+            else:
+                f.set_exception(BrokenProcessPool("죽음"))
+            return f
+
+        def shutdown(self, **_):
+            pass
+
+    monkeypatch.setattr(workers, "worker_count", lambda: 2)
+    monkeypatch.setattr(workers, "new_pool", lambda size: Dying())
+    paths = [_pii_pdf(tmp_path / f"{i}.pdf") for i in range(4)]
+    items = _run(web, "mask", paths)
+    assert [i["status"] for i in items] == ["완료"] * 4
+    assert [Path(i["result"]["output"]).name for i in items] == [f"{i}_마스킹.pdf" for i in range(4)]
+    assert len((masker_home / "ledger.jsonl").read_text(encoding="utf-8").splitlines()) == 4
+
+
+def test_closing_program_removes_half_made_results(tmp_path, masker_home, monkeypatch):
+    from pdf_masker import workers
+    from worknote import doctools
+
+    stopped = []
+    monkeypatch.setattr(workers, "terminate", stopped.append)
+    half, jobs = tmp_path / "a_마스킹.pdf", doctools.Jobs()
+    half.write_bytes(b"half")
+    jobs.close()                                                                        # 하던 일이 없으면 아무것도 하지 않는다
+    jobs.job = {"done": False, "cancel": threading.Event(), "pool": "풀", "writing": {"a.pdf": half}}
+    jobs.close()
+    assert stopped == ["풀"] and jobs.job["cancel"].is_set() and not half.exists()
+
+
+def test_old_masker_settings_are_carried_over(web, masker_home):
+    assert web("mask_kinds")[1]["previous"] == {}
+    masker_home.mkdir()
+    (masker_home / "settings.json").write_text(json.dumps({"kinds": {"rrn": True, "email": False, "모름": True}, "exceptions": "02-1234-5678",
+        "keywords": "", "out_dir": "C:/결과", "partial": True, "clear_meta": False, "check_updates": True}), encoding="utf-8")
+    assert web("mask_kinds")[1]["previous"] == {"kinds": ["rrn"], "exceptions": "02-1234-5678", "out_dir": "C:/결과", "partial": True, "clear_metadata": False}
+
+
 def test_doc_files_for_masking(web, tmp_path):
     for name in ("a.pdf", "b.xlsx", "c.hwpx", "d.txt"):
         (tmp_path / name).write_bytes(b"x")

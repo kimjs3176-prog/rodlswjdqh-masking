@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """문서 도구: 여러 파일을 차례로 처리하는 일(용량 줄이기, 개인정보 가리기)을 뒤에서 돌리고, 화면이 진행 상황을 받아 간다.
 
-한 번에 하나의 일만 돈다. 화면은 start 로 일을 맡기고 poll 로 파일마다의 상태를 받아 가며,
+한 번에 하나의 일만 돈다 (가리기는 파일 여러 개를 여러 프로세스로 나눠 한꺼번에 처리한다). 화면은 start 로 일을 맡기고 poll 로 파일마다의 상태를 받아 가며,
 stop 으로 멈춘다. 멈추면 처리 중이던 파일은 원본을 그대로 두고 결과 파일을 만들지 않는다.
 """
 
 from __future__ import annotations
 
+import base64
+import math
 import os
 import secrets
 import threading
+from concurrent.futures import FIRST_COMPLETED, wait
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Callable
 
@@ -58,7 +62,7 @@ def _shrink(path: str, options: dict, progress: Callable[[int, str], None], canc
     return shrink.as_dict(result)
 
 
-# ---------------------------------------------------------------- 개인정보 가리기 (PDF-Masker 의 엔진을 그대로 쓴다)
+# ---------------------------------------------------------------- 개인정보 가리기 (엔진은 pdf_masker/)
 
 MASK_EXTS = (".pdf", ".xlsx", ".xlsm", ".hwpx", ".docx", ".docm", ".pptx", ".pptm")
 MAX_FINDINGS = 500          # 화면에 돌려줄 찾은 값 (건수는 모두 센다)
@@ -82,16 +86,20 @@ def mask_options(options: dict):
                        ocr=options.get("ocr", True) is not False)
 
 
-def mask_output(src: str) -> Path:
-    """결과 파일 이름 (이름_마스킹.확장자). 이미 있으면 (2), (3) 을 붙여 덮어쓰지 않는다."""
+def mask_output(src: str, out_dir: str | None = None, taken: set[str] | None = None) -> Path:
+    """결과 파일 이름 (이름_마스킹.확장자). 이미 있거나 이번에 쓸 이름(taken)이면 (2), (3) 을 붙여 덮어쓰지 않는다."""
     from pdf_masker.masker import default_output_path
 
-    base = default_output_path(src)
+    base = default_output_path(src, out_dir or None)
     dst, n = base, 2
-    while dst.exists() or os.path.normcase(str(dst)) == os.path.normcase(src):
+    while dst.exists() or _same_key(dst) == _same_key(src) or _same_key(dst) in (taken or ()):
         dst = base.with_name(f"{base.stem}({n}){base.suffix}")
         n += 1
     return dst
+
+
+def _same_key(path) -> str:
+    return os.path.normcase(os.path.abspath(str(path))).lower()
 
 
 def _mask_dict(result, scanned: bool) -> dict:
@@ -109,37 +117,89 @@ def _mask_dict(result, scanned: bool) -> dict:
     }
 
 
-def _masking(path: str, options: dict, progress: Callable[[int, str], None], cancel: threading.Event, scan: bool) -> dict:
-    from pdf_masker import settings
-    from pdf_masker.masker import mask_file, scan_file
-
-    from .filesearch import _pdf_lock
-
-    if not os.path.isfile(path):
-        raise ValueError("파일이 없습니다. 옮겨졌거나 지워졌는지 확인해 주세요.")
-    opts = mask_options(options)
-    progress(-1, "검사 중…" if scan else "가리는 중…")
-    try:
-        with _pdf_lock:                         # MuPDF 는 여러 스레드에서 한꺼번에 쓰면 안 된다 (파일 찾기도 쓴다)
-            if scan:
-                return _mask_dict(scan_file(path, opts), True)
-            result = mask_file(path, mask_output(path), opts)
-    except PermissionError as e:                # 암호 걸린 PDF, 다른 프로그램이 연 파일
-        if "암호" in str(e):
-            raise ValueError("암호가 걸린 PDF 입니다. PDF-Masker 에서 암호를 넣어 처리해 주세요.") from None
-        raise ValueError("파일을 열 수 없습니다. 다른 프로그램에서 열려 있으면 닫고 다시 해 주세요.") from None
-    except FileNotFoundError:
-        raise ValueError("파일이 없습니다. 옮겨졌거나 지워졌는지 확인해 주세요.") from None
-    settings.append_ledger(result)              # PDF-Masker 와 같은 처리 대장에 적는다
-    return _mask_dict(result, False)
+def _stamp(path: str) -> str:
+    """파일이 바뀌었는지 견줄 값 (고친 때와 크기)."""
+    st = os.stat(path)
+    return f"{st.st_mtime_ns}-{st.st_size}"
 
 
-def _scan(path, options, progress, cancel):
-    return _masking(path, options, progress, cancel, scan=True)
+def _boxes(result) -> dict[int, list[dict]]:
+    """PDF 에서 찾은 자리를 쪽(0부터)별로."""
+    from pdf_masker.patterns import kind_label
+
+    pages: dict[int, list[dict]] = {}
+    for f in result.findings:
+        if f.rects:
+            pages.setdefault(f.page - 1, []).append({"kind": kind_label(f.kind), "value": f.preview, "rects": [[float(v) for v in r] for r in f.rects]})
+    return pages
 
 
-def _mask(path, options, progress, cancel):
-    return _masking(path, options, progress, cancel, scan=False)
+def _open_pdf(path: str, password: str):
+    import pymupdf
+
+    doc = pymupdf.open(path)
+    if doc.needs_pass and not doc.authenticate(password):
+        doc.close()
+        raise PermissionError("암호가 걸린 PDF 입니다.")
+    return doc
+
+
+def _rect(value) -> list[float]:
+    x0, y0, x1, y1 = (float(v) for v in value)
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+        raise ValueError("잘못된 영역입니다.")
+    return [x0, y0, x1, y1]
+
+
+def pick_overrides(path: str, picks: dict, password: str) -> dict | None:
+    """쪽 미리보기에서 고른 것(뺀 자리, 더한 자리)을 엔진이 받는 모양으로.
+
+    뺀 자리는 검사 때 준 쪽 좌표 그대로이고, 더한 자리는 보이는 쪽에 대한 비율(0~1)이라 쪽 좌표로 바꾼다.
+    """
+    from pdf_masker.workers import view_to_page
+
+    pages = {int(n): p for n, p in (picks.get("pages") or {}).items() if p.get("exclude") or p.get("add")}
+    if not pages:
+        return None
+    if picks.get("stamp") != _stamp(path):
+        raise ValueError("쪽에서 가릴 곳을 고른 뒤 파일이 바뀌었습니다. 다시 검사해서 골라 주세요.")
+    out = {}
+    with _open_pdf(path, password) as doc:
+        for number, p in pages.items():
+            if not 0 <= number < doc.page_count:
+                raise ValueError("파일에 없는 쪽을 골랐습니다. 다시 검사해 주세요.")
+            page = doc[number]
+            w, h = page.rect.width, page.rect.height
+            add = [view_to_page(x0 * w, y0 * h, x1 * w, y1 * h, tuple(page.derotation_matrix), 1)
+                   for x0, y0, x1, y1 in map(_rect, p.get("add") or [])]
+            out[number] = {"exclude": [_rect(r) for r in p.get("exclude") or []], "add": add}
+    return out
+
+
+def _mask_error(e: Exception, password: str) -> dict:
+    """마스킹 엔진의 오류를 화면에 보여 줄 말로."""
+    if isinstance(e, PermissionError) and "암호" in str(e):
+        return {"error": "암호가 맞지 않습니다. 다시 넣어 주세요." if password else "암호가 걸린 PDF 입니다. ‘암호 넣기’를 눌러 주세요.", "locked": True}
+    if isinstance(e, FileNotFoundError):
+        return {"error": "파일이 없습니다. 옮겨졌거나 지워졌는지 확인해 주세요."}
+    if isinstance(e, PermissionError):
+        return {"error": "파일을 열거나 저장할 수 없습니다. 다른 프로그램에서 열려 있으면 닫고, 저장할 폴더에 쓸 수 있는지 확인해 주세요."}
+    if isinstance(e, ValueError):
+        return {"error": str(e)}
+    return {"error": f"처리하지 못했습니다. ({type(e).__name__}: {e})"}
+
+
+def old_masker_settings() -> dict:
+    """따로 있던 PDF-Masker 에서 쓰던 설정 (처음 한 번 이어받는다)."""
+    from pdf_masker.patterns import KINDS
+    from pdf_masker.settings import load_settings
+
+    data = load_settings()
+    out: dict = {k: data[k].replace("\n", ", ") for k in ("keywords", "exceptions", "out_dir") if isinstance(data.get(k), str) and data[k].strip()}
+    out |= {new: data[k] for k, new in (("partial", "partial"), ("clear_meta", "clear_metadata"), ("ocr", "ocr")) if isinstance(data.get(k), bool)}
+    if isinstance(data.get("kinds"), dict):
+        out["kinds"] = [k for k in KINDS if data["kinds"].get(k)]
+    return out
 
 
 def mask_kinds() -> list[list]:
@@ -160,61 +220,223 @@ def ledger_xlsx() -> tuple[int, bytes]:
         return rows, target.read_bytes()
 
 
-TOOLS: dict[str, tuple[tuple[str, ...], Callable]] = {
-    "shrink": ((".hwpx",), _shrink),
-    "scan": (MASK_EXTS, _scan),
-    "mask": (MASK_EXTS, _mask),
-}
+TOOLS: dict[str, tuple[str, ...]] = {"shrink": (".hwpx",), "scan": MASK_EXTS, "mask": MASK_EXTS}
 
 
 class Jobs:
     def __init__(self):
         self.job: dict | None = None
         self.lock = threading.Lock()
+        self.boxes: dict[str, dict] = {}        # 검사한 PDF 에서 찾은 자리 (쪽 미리보기에 쓴다)
 
-    def start(self, tool: str, paths: list[str], options: dict) -> dict:
+    def start(self, tool: str, paths: list[str], options: dict, files: dict | None = None) -> dict:
+        """files: 파일마다 다른 것 {경로: {"password": 암호, "picks": 쪽에서 고른 것}}. 암호는 어디에도 적지 않는다."""
         if tool not in TOOLS:
             raise ValueError("없는 기능입니다.")
-        exts, run = TOOLS[tool]
         paths = [p for p in dict.fromkeys(str(p) for p in paths) if p]
         if not paths:
             raise ValueError("처리할 파일을 먼저 넣어 주세요.")
+        if tool == "mask" and options.get("out_dir") and not os.path.isdir(str(options["out_dir"])):
+            raise ValueError("저장할 폴더를 찾을 수 없습니다. 저장 위치를 다시 골라 주세요.")
         with self.lock:
             if self.job and not self.job["done"]:
                 raise ValueError("다른 작업이 아직 진행 중입니다. 끝난 뒤 다시 해 주세요.")
-            items = [{"path": p, "name": os.path.basename(p), "status": "대기", "pct": 0, "message": "", "result": None, "error": ""}
+            items = [{"path": p, "name": os.path.basename(p), "status": "대기", "pct": 0, "message": "", "result": None, "error": "", "locked": False}
                      for p in paths]
             job = self.job = {"id": secrets.token_hex(6), "tool": tool, "items": items, "done": False, "stopped": False,
-                              "cancel": threading.Event()}
+                              "cancel": threading.Event(), "pool": None, "writing": {}}
 
         def work():
             try:
+                ready = []
                 for item in items:
-                    if job["cancel"].is_set():
-                        item["status"] = "취소됨"
-                        continue
-                    item["status"] = "처리 중"
-
-                    def progress(pct: int, message: str, _item=item) -> None:
-                        _item["pct"], _item["message"] = pct, message
-
-                    try:
-                        if not item["path"].lower().endswith(exts):
-                            raise ValueError("이 기능에서 다룰 수 없는 파일입니다.")
-                        item["result"] = run(item["path"], options, progress, job["cancel"])
-                        item["status"], item["pct"] = "완료", 100
-                    except shrink.Cancelled:
-                        item["status"], item["message"] = "취소됨", "멈췄습니다. 원본은 그대로입니다."
-                    except ValueError as e:
-                        item["status"], item["error"] = "오류", str(e)
-                    except Exception as e:      # noqa: BLE001 — 한 파일이 실패해도 나머지는 계속한다
-                        item["status"], item["error"] = "오류", f"처리하지 못했습니다. ({type(e).__name__}: {e})"
+                    if item["path"].lower().endswith(TOOLS[tool]):
+                        ready.append(item)
+                    else:
+                        item["status"], item["error"] = "오류", "이 기능에서 다룰 수 없는 파일입니다."
+                if tool == "shrink":
+                    self._shrink_all(job, ready, options)
+                else:
+                    self._mask_all(job, ready, options, files or {})
             finally:
+                for item in items:
+                    if item["status"] == "대기":
+                        item["status"] = "취소됨"
                 job["stopped"] = job["cancel"].is_set()
                 job["done"] = True
 
         threading.Thread(target=work, daemon=True).start()
         return {"job": job["id"]}
+
+    @staticmethod
+    def _shrink_all(job: dict, items: list[dict], options: dict) -> None:
+        for item in items:
+            if job["cancel"].is_set():
+                return
+            item["status"] = "처리 중"
+
+            def progress(pct: int, message: str, _item=item) -> None:
+                _item["pct"], _item["message"] = pct, message
+
+            try:
+                item["result"] = _shrink(item["path"], options, progress, job["cancel"])
+                item["status"], item["pct"] = "완료", 100
+            except shrink.Cancelled:
+                item["status"], item["message"] = "취소됨", "멈췄습니다. 원본은 그대로입니다."
+            except ValueError as e:
+                item["status"], item["error"] = "오류", str(e)
+            except Exception as e:              # noqa: BLE001 — 한 파일이 실패해도 나머지는 계속한다
+                item["status"], item["error"] = "오류", f"처리하지 못했습니다. ({type(e).__name__}: {e})"
+
+    def _mask_all(self, job: dict, items: list[dict], options: dict, files: dict) -> None:
+        """검사·가리기. 파일이 여럿이면 여러 프로세스로 나눠 한꺼번에 처리한다."""
+        from pdf_masker import settings, workers
+        from pdf_masker.masker import mask_file, scan_file
+
+        from .filesearch import _pdf_lock
+
+        scan, opts = job["tool"] == "scan", mask_options(options)
+        taken: set[str] = {_same_key(i["path"]) for i in items}
+
+        def prepare(item: dict) -> tuple | None:
+            """이 파일을 처리할 함수와 인자. 시작할 수 없으면 오류를 적고 None."""
+            path, extra = item["path"], files.get(item["path"]) or {}
+            password = str(extra.get("password") or "")
+            item["status"], item["pct"], item["message"] = "처리 중", -1, "검사 중…" if scan else "가리는 중…"
+            try:
+                if not os.path.isfile(path):
+                    raise FileNotFoundError(path)
+                item["stamp"] = _stamp(path)
+                if scan:
+                    return scan_file, path, opts, password or None
+                overrides = None
+                if extra.get("picks") and path.lower().endswith(".pdf"):
+                    with _pdf_lock:
+                        overrides = pick_overrides(path, extra["picks"], password)
+                out = mask_output(path, options.get("out_dir"), taken)
+                taken.add(_same_key(out))
+                job["writing"][path] = out
+                return mask_file, path, out, opts, password or None, overrides
+            except Exception as e:              # noqa: BLE001
+                fail(item, e)
+                return None
+
+        def fail(item: dict, e: Exception) -> None:
+            job["writing"].pop(item["path"], None)
+            item.update(_mask_error(e, str((files.get(item["path"]) or {}).get("password") or "")), status="오류")
+
+        def finish(item: dict, result) -> None:
+            path = item["path"]
+            job["writing"].pop(path, None)
+            data = _mask_dict(result, scan)
+            if scan and path.lower().endswith(".pdf"):
+                self.boxes[path] = {"stamp": item["stamp"], "pages": _boxes(result)}
+                data["stamp"] = item["stamp"]
+            if not scan:
+                settings.append_ledger(result)
+            item["result"], item["status"], item["pct"] = data, "완료", 100
+
+        size = min(len(items), workers.worker_count())
+        pool = job["pool"] = workers.new_pool(size) if size > 1 else None
+        queue, running = list(items), {}
+        try:
+            while pool and (queue or running):
+                while queue and len(running) < size and not job["cancel"].is_set():
+                    item = queue.pop(0)
+                    call = prepare(item)
+                    if call:
+                        try:
+                            running[pool.submit(*call)] = item
+                        except (RuntimeError, OSError):         # 풀이 망가졌다 (BrokenProcessPool 도 RuntimeError)
+                            raise BrokenProcessPool from None
+                if not running:
+                    break
+                for future in wait(running, timeout=0.2, return_when=FIRST_COMPLETED).done:
+                    item = running[future]
+                    try:
+                        result = future.result()
+                    except BrokenProcessPool:
+                        raise
+                    except Exception as e:      # noqa: BLE001 — 한 파일이 실패해도 나머지는 계속한다
+                        fail(item, e)
+                    else:
+                        finish(item, result)
+                    del running[future]
+        except BrokenProcessPool:               # 프로세스가 죽었다: 끝나지 않은 파일만 아래에서 한 스레드로 다시 한다
+            again = {id(i) for i in [*running.values(), *queue]} | {id(i) for i in items if i["status"] == "처리 중"}
+            queue = [i for i in items if id(i) in again]
+            for item in queue:                  # 만들다 만 결과 파일을 치우고 그 이름을 다시 쓴다
+                out = job["writing"].pop(item["path"], None)
+                if out:
+                    out.unlink(missing_ok=True)
+                    taken.discard(_same_key(out))
+                item["status"] = "대기"
+        finally:
+            if pool:
+                pool.shutdown(wait=False, cancel_futures=True)
+                job["pool"] = None
+        for item in queue:
+            if job["cancel"].is_set():
+                return
+            call = prepare(item)
+            if not call:
+                continue
+            try:
+                with _pdf_lock:                 # MuPDF 는 여러 스레드에서 한꺼번에 쓰면 안 된다 (파일 찾기도 쓴다)
+                    result = call[0](*call[1:])
+            except Exception as e:              # noqa: BLE001
+                fail(item, e)
+            else:
+                finish(item, result)
+
+    def page(self, path: str, number: int, width: int, password: str, stamp: str) -> dict:
+        """검사한 PDF 한 쪽의 그림과 찾은 자리. 자리는 보이는 쪽에 대한 비율(0~1)로도 준다."""
+        import pymupdf
+
+        from pdf_masker.workers import page_to_view
+
+        from .filesearch import _pdf_lock
+
+        found = self.boxes.get(path)
+        try:
+            if not found or found["stamp"] != stamp or _stamp(path) != stamp:
+                raise ValueError("검사한 뒤 파일이 바뀌었습니다. 다시 검사해 주세요.")
+            with _pdf_lock, _open_pdf(path, password) as doc:
+                number = max(0, min(number, doc.page_count - 1))
+                page = doc[number]
+                w, h = page.rect.width, page.rect.height
+                zoom = min(max(200, min(width, 2000)) / w, 3000 / h)
+                image = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False).tobytes("png")
+                rotation = tuple(page.rotation_matrix)
+                total = doc.page_count
+        except ValueError:
+            raise
+        except Exception as e:                  # noqa: BLE001
+            raise ValueError(_mask_error(e, password)["error"]) from None
+
+        def part(rect) -> list[float]:
+            x0, y0, x1, y1 = page_to_view(rect, rotation, 1)
+            return [x0 / w, y0 / h, x1 / w, y1 / h]
+
+        return {"page": number, "pages": total, "ratio": h / w, "found_on": sorted(found["pages"]),
+                "image": "data:image/png;base64," + base64.b64encode(image).decode("ascii"),
+                "boxes": [{**b, "view": [part(r) for r in b["rects"]]} for b in found["pages"].get(number, [])]}
+
+    def close(self) -> None:
+        """프로그램을 끝낼 때: 돌고 있는 일을 바로 멈추고, 만들다 만 결과 파일을 지운다."""
+        job = self.job
+        if not job or job["done"]:
+            return
+        job["cancel"].set()
+        if job["pool"]:
+            from pdf_masker.workers import terminate
+
+            terminate(job["pool"])
+        for out in list(job["writing"].values()):
+            try:
+                out.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def poll(self, job_id: str) -> dict:
         job = self.job
