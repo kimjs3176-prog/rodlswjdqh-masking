@@ -16,6 +16,7 @@ exe 에 실제로 들어간 정확한 버전은 릴리스에 첨부된 `WorkNote
 | OpenSSL, expat, libffi, zlib, libmpdec 등 | Python 에 포함된 구성 요소 | 각 저작권자 | Apache-2.0, MIT, zlib 등 | [licenses/Python-incorporated.txt](licenses/Python-incorporated.txt) | https://www.python.org/downloads/source/ |
 | bzip2 | Python 에 포함된 압축 구성 요소 | Julian Seward | bzip2 License (BSD 계열) | [licenses/bzip2.txt](licenses/bzip2.txt) | https://sourceware.org/bzip2/ |
 | XZ Utils (liblzma) | Python 에 포함된 압축 구성 요소 | Lasse Collin 외 | 0BSD / 퍼블릭 도메인 | [licenses/xz.txt](licenses/xz.txt) | https://tukaani.org/xz/ |
+| SQLite | Python 에 포함된 자료 저장 구성 요소 | D. Richard Hipp 외 | 퍼블릭 도메인 | — | https://www.sqlite.org/copyright.html |
 | Microsoft Visual C++ 런타임 | Python·MuPDF 실행에 필요한 시스템 라이브러리 | Microsoft Corporation | Microsoft 재배포 허용 조건 | — | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
 | PyInstaller 부트로더·실행기 | exe 실행기 (PyInstaller 본체는 포함되지 않음) | PyInstaller 개발팀 | GPL-2.0 + 부트로더 예외 (결과물 라이선스 제약 없음) | [licenses/PyInstaller.txt](licenses/PyInstaller.txt) | https://github.com/pyinstaller/pyinstaller |
 

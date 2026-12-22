@@ -22,7 +22,7 @@ ALLOWED_BINARIES = [
     r"python3\d*\.dll",                       # Python
     r"(vcruntime|msvcp)140(_\d)?\.dll", r"ucrtbase\.dll", r"api-ms-win-.*\.dll",  # Microsoft C/C++ 런타임
     r"lib(crypto|ssl)-\d+(-x64)?\.dll",       # OpenSSL (Python 에 포함)
-    r"libffi-\d+\.dll", r"zlib1?\.dll",       # libffi, zlib (Python 에 포함)
+    r"libffi-\d+\.dll", r"zlib1?\.dll", r"sqlite3\.dll",       # libffi, zlib, SQLite (Python 에 포함)
     r"pymupdf[\\/].*",                         # PyMuPDF / MuPDF
     r"PIL[\\/].*",                             # Pillow (안에 든 그림 라이브러리 포함)
 ]
