@@ -92,14 +92,14 @@ function receiptPanel(panel) {
     const draw = () => {
       if (!RECEIPT.list.trim()) { out.replaceChildren(); return; }
       const { rows, skipped } = Receipts.readTable(RECEIPT.list, today), all = RECEIPT.merge ? Receipts.mergeTolls(rows) : rows;
-      if (!all.length) { out.replaceChildren(h('p', { class: 'office-warn' }, '날짜와 금액이 있는 줄을 찾지 못했습니다. 머리줄(날짜·금액)까지 함께 붙여 넣어 보세요.')); return; }
+      if (!all.length) { fill(out, h('p', { class: 'office-warn' }, '날짜와 금액이 있는 줄을 찾지 못했습니다. 머리줄(날짜·금액)까지 함께 붙여 넣어 보세요.')); return; }
       const picks = all.map((r) => !doc.rows.some((x) => x.date === r.date && x.amount === r.amount));
       const put = h('button', { class: 'btn primary', type: 'button', onclick: () => {
         doc.rows.push(...all.filter((_, i) => picks[i]).map((r) => receiptRow({ date: r.date, content: r.content, kind: r.kind, amount: r.amount })));
         RECEIPT.list = null; changed(); again();
       } });
       const count = () => { const n = picks.filter(Boolean).length; put.textContent = `고른 ${n}줄 넣기`; put.disabled = !n; };
-      out.replaceChildren(h('p', { class: 'office-why' }, `${all.length}줄을 읽었습니다.${skipped ? ` 취소·합계처럼 내역이 아닌 ${skipped}줄은 뺐습니다.` : ''} 이미 적은 내역은 고르지 않았습니다.`),
+      fill(out, h('p', { class: 'office-why' }, `${all.length}줄을 읽었습니다.${skipped ? ` 취소·합계처럼 내역이 아닌 ${skipped}줄은 뺐습니다.` : ''} 이미 적은 내역은 고르지 않았습니다.`),
         h('div', { class: 'receipt-list' }, all.map((r, i) => h('label', { class: 'check-line' }, h('input', { type: 'checkbox', checked: picks[i], onchange: (e) => { picks[i] = e.target.checked; count(); } }), h('span', null, r.date), h('span', { class: 'grow' }, r.content), h('span', { class: 'sub' }, r.kind), h('strong', null, wonText(r.amount))))), put);
       count();
     };
@@ -139,7 +139,7 @@ function receiptPanel(panel) {
         rows: rows.map((r) => ({ date: r.date, content: r.content, kind: r.kind, amount: r.amount, check: r.check })), files: [...new Set(rows.map((r) => r.file).filter(Boolean))] }, excel);
     } }, all.length > 1 ? `${label(chosen)} 출장을 엑셀로` : '출장증빙서식 엑셀로 만들기');
     const link = (day, v) => { doc.links[day] = v; changed(); };
-    tripBox.replaceChildren(h('div', { class: 'office-head' }, h('h2', null, all.length > 1 ? `출장 ${all.filter((t) => t.start).length}건` : '합계'), h('span', { class: 'grow' }),
+    fill(tripBox, h('div', { class: 'office-head' }, h('h2', null, all.length > 1 ? `출장 ${all.filter((t) => t.start).length}건` : '합계'), h('span', { class: 'grow' }),
       h('button', { class: 'btn', type: 'button', onclick: () => copyTable([['출장일', '내역', ...Receipts.KINDS, '합계'], ...all.map((t) => [label(t), t.rows.map((r) => r.content).filter(Boolean).join(', '), ...t.sums.map((v) => v.toLocaleString('ko-KR')), t.total.toLocaleString('ko-KR')])], [2, 3, 4, 5, 6]) }, '표 복사'), excel),
     ...all.map((t, i) => h('div', { class: 'receipt-trip', 'aria-current': all.length > 1 && t === chosen ? 'true' : null },
       all.length > 1 ? h('input', { type: 'radio', name: 'trip', checked: t === chosen, 'aria-label': `${label(t)} 고르기`, onchange: () => { RECEIPT.pick = t.key; drawTrips(); } }) : null,
@@ -154,7 +154,7 @@ function receiptPanel(panel) {
   // 다시 그려도 적던 칸을 잃지 않게: 사진을 읽는 동안에도 손으로 적을 수 있다
   const old = panel.contains(document.activeElement) ? document.activeElement : null, spots = () => [...panel.querySelectorAll('input:not([type=file]), textarea, select')];
   const at = old ? spots().indexOf(old) : -1, caret = old && old.type === 'text' ? old.selectionStart : null;
-  panel.replaceChildren(h('div', { class: 'receipt' }, drop, RECEIPT.list == null ? null : listBox(), thumbs,
+  fill(panel, h('div', { class: 'receipt' }, drop, RECEIPT.list == null ? null : listBox(), thumbs,
     h('div', { class: 'cost-info' }, info('user', '사용자'), info('dept', '부서명'), info('region', '사용 지역', '예: 대전'), info('purpose', '적요', '예: 업무 협의')),
     h('div', { class: 'office-head' }, h('h2', null, '사용 내역'), unsure ? h('span', { class: 'sub' }, `사진에서 읽은 ${unsure}줄을 확인해 주세요`) : null, h('span', { class: 'grow' }),
       doc.rows.length ? h('button', { class: 'btn ghost', type: 'button', onclick: async () => {

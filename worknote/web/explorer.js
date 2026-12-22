@@ -83,7 +83,7 @@ function renameFile(row, f, done) {
   const input = h('input', { class: 'rename', value: f.name, 'aria-label': '새 이름', spellcheck: 'false', autocomplete: 'off' });
   const drag = row.draggable, old = { ...f };         // f 는 이름이 바뀌면 화면이 고쳐 쓴다
   let over = false;
-  const back = (focus) => { over = true; at.replaceChildren(...was); row.draggable = drag; if (focus) row.focus(); };
+  const back = (focus) => { over = true; fill(at, ...was); row.draggable = drag; if (focus) row.focus(); };
   const save = async (focus) => {
     if (over) return;
     const name = input.value.trim();
@@ -110,7 +110,7 @@ function renameFile(row, f, done) {
   });
   input.addEventListener('blur', () => save(false));
   row.draggable = false;
-  at.replaceChildren(input);
+  fill(at, input);
   input.focus();
   input.setSelectionRange(0, f.name.length - ext.length);      // 확장자는 빼고 골라 둔다
 }
@@ -193,7 +193,7 @@ function dropTray(fs, done) {
   };
   const draw = () => {
     const recent = jsonSetting('move_folders').filter((p) => !openDirs.includes(p));
-    tray.replaceChildren(h('strong', null, '여기에 놓으면 옮깁니다'), h('span', { class: 'sub' }, S.native_drag ? '탐색기 창이나 바탕 화면, 메일에 바로 놓아도 됩니다' : '열려 있는 탐색기 창 위에 바로 놓아도 됩니다 (금지 표시가 보여도 놓으면 옮길지 묻습니다)'),
+    fill(tray, h('strong', null, '여기에 놓으면 옮깁니다'), h('span', { class: 'sub' }, S.native_drag ? '탐색기 창이나 바탕 화면, 메일에 바로 놓아도 됩니다' : '열려 있는 탐색기 창 위에 바로 놓아도 됩니다 (금지 표시가 보여도 놓으면 옮길지 묻습니다)'),
       h('div', { class: 'drop-spots' }, [...openDirs.map((p) => [p, '열려 있는 폴더']), ...recent.map((p) => [p, '최근에 옮긴 폴더'])].filter(([p]) => fs.some((f) => f.folder !== p)).slice(0, 8)
         .map(([p, why]) => spot([h('span', { class: 'sub' }, why), h('b', null, baseName(p)), h('span', { class: 'path' }, p)], p, () => moveTo(fs, p, done))),
       spot([h('span', { class: 'sub' }, '목록에 없으면'), h('b', null, '폴더 고르기')], '', () => pickFolder((p) => moveTo(fs, p, done), '옮길 폴더 고르기', '이 폴더로 옮기기'))));

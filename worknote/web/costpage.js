@@ -59,7 +59,7 @@ function costPanel(panel) {
     for (const a of c.adds) { shown[a.key].textContent = wonText(a.amount); shown[`${a.key}!`].textContent = a.warn; }
     const line = (name, v, note) => h('div', { class: 'cost-line' }, h('span', null, name), h('span', { class: 'sub grow' }, note || ''), h('strong', null, v));
     const trim = c.trimmed ? line('단수 정리', `-${wonText(c.trimmed)}`, `${money(c.cut)}원 미만 버림`) : '', vat = m.vat ? line('부가가치세', wonText(c.vat), `${wonText(c.supply)}의 10%`) : '';
-    totals.replaceChildren(line('합계', wonText(c.total)), ...(m.last ? [vat, trim] : [trim, vat]),
+    fill(totals, line('합계', wonText(c.total)), ...(m.last ? [vat, trim] : [trim, vat]),
       h('div', { class: 'cost-line cost-grand' }, h('span', null, '총액'), h('span', { class: 'sub grow' }, window.Office && c.grand ? `일금 ${Office.hanAmount(c.grand)}원정` : ''), h('strong', null, wonText(c.grand))));
   }
   const pick = (label, value, options, set) => h('label', { class: 'cost-pick' }, h('span', { class: 'sub' }, label), h('select', { class: 'input', onchange: (e) => { set(e.target.value); saveCost(); again(); } }, options.map(([v, name]) => h('option', { value: v, selected: String(v) === String(value) }, name))));
@@ -79,7 +79,7 @@ function costPanel(panel) {
       adds: c.adds.map((a) => ({ key: a.key, name: a.name, rate: a.rate, base: a.base, why: a.why })) }, excel);
   } }, '엑셀로 만들기');
 
-  panel.replaceChildren(h('div', { class: 'cost' },
+  fill(panel, h('div', { class: 'cost' },
     h('div', { class: 'cost-top' },
       pick('용역 종류', m.type, Object.entries(Costs.TYPES).map(([k, t]) => [k, t.name]), (v) => { COST.model = { ...Costs.blank(v), title: m.title, period: m.period, dept: m.dept, vat: m.vat }; COST.said = ''; }),
       m.type === 'service' ? pick('일반관리비 상한', m.service, Costs.SERVICES.map(([name, max], i) => [i, `${name} ${max}%`]), (v) => { m.service = +v; delete m.rates.admin; }) : null,

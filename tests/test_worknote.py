@@ -2173,3 +2173,14 @@ def test_due_is_not_fraction_or_quarter():
     for line, task, due, owner in DUE_CASES:
         got = _organize.organize_text(f"할 일: {line}", _date(2026, 12, 21))["actions"][0]
         assert (got["task"], got["due"], got["owner"]) == (task, due, owner), line
+
+
+def test_screens_never_show_the_word_null():
+    """replaceChildren 은 null 을 글자로 넣는다. 화면을 바꿀 때는 null 을 걸러 주는 fill 을 쓴다."""
+    import re
+
+    web = Path(__file__).parent.parent / "worknote/web"
+    for page in web.glob("*.js"):
+        if page.name not in ("ink.js", "local.js"):
+            left = [line.strip()[:80] for line in page.read_text(encoding="utf-8").splitlines() if re.search(r"\.replaceChildren\((?!\))", line) and "const fill = " not in line]
+            assert not left, (page.name, left)

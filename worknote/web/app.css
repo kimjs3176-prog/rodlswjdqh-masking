@@ -11,7 +11,7 @@
   font-display: swap;
 }
 :root {
-  --bg: #F2F3EE; --surface: #FFFFFF; --sunk: #E9EBE4; --ink: #17202E; --sub: #5F6775; --faint: #6E7582;
+  --bg: #F2F3EE; --surface: #FFFFFF; --sunk: #E9EBE4; --ink: #17202E; --sub: #5F6775; --faint: #646B78;
   --line: #DFE2D9; --mark: #FFE14A; --mark-soft: #FFF3A8; --pen: #2545E8; --pen-soft: #E6EAFF;
   --done: #178A5B; --danger: #C9364B; --shadow: 0 1px 2px rgba(23, 32, 46, .06), 0 8px 24px rgba(23, 32, 46, .07);
   --sticky-yellow: #FFE873; --sticky-pink: #FFB8CB; --sticky-green: #CDEE97; --sticky-blue: #AEDFF8; --sticky-orange: #FFCB94; --sticky-lilac: #D9C8FB;
@@ -765,9 +765,12 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .remind.on { color: var(--pen); }
 @media (hover: none) { .todo-row .repeat { opacity: 1; } }
 @media (max-width: 560px) {
-  .todo-row.own:not(.done) { grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1fr) 26px; }
+  .todo-row.own:not(.done) { grid-template-columns: 22px 150px minmax(0, 1fr) 26px; }
   .todo-row.own:not(.done) .task { grid-column: 2 / 4; }
   .todo-row.own:not(.done) .del { grid-row: 1; grid-column: 4; }
   .todo-row.own:not(.done) input:nth-of-type(3) { grid-column: 2; grid-row: 2; }
   .todo-row.own .repeat { grid-column: 3; grid-row: 2; }
 }
+/* 긴 이름이 목록을 옆으로 밀지 않게 */
+.list { grid-template-columns: minmax(0, 1fr); }
+.list > *, .list .item, .list .item > * { min-width: 0; }

@@ -22,7 +22,7 @@ function officePage() {
       pick(next); $(`#office-${next}`).focus();
     } }, OFFICE_TABS[key].title)));
   const panel = h('div', { id: 'office-panel', role: 'tabpanel', 'aria-labelledby': `office-${tab}` });
-  main.replaceChildren(h('div', { class: 'page office' },
+  fill(main, h('div', { class: 'page office' },
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '사무 도구')), h('p', { class: 'sub', style: 'margin:6px 0 0' }, OFFICE_TABS[tab].intro))),
     tabs, panel));
   if (!window.Office) panel.append(h('p', { class: 'office-warn' }, '이 기기의 브라우저가 오래되어 사무 도구를 쓸 수 없습니다. 기기나 브라우저를 업데이트해 주세요.'));
@@ -43,7 +43,7 @@ function datesPanel(panel) {
     const n = Math.min(3650, parseInt(OFFICE.n.replace(/\D/g, ''), 10));      // 근무일은 하루씩 세므로 10년까지만
     const back = OFFICE.dir === 'before';
     const r = Number.isFinite(n) ? Office.addDays(OFFICE.start, back ? -n : n, OFFICE.unit, hol, back) : null;
-    if (!r) { due.replaceChildren(h('p', { class: 'sub' }, '기준일과 날수를 넣으세요.')); return; }
+    if (!r) { fill(due, h('p', { class: 'sub' }, '기준일과 날수를 넣으세요.')); return; }
     const last = r.prev || r.next || r.date;
     const task = h('input', { class: 'input', type: 'text', placeholder: '무엇을 해야 하나요', 'aria-label': '할 일' });
     const add = async (e) => {
@@ -53,7 +53,7 @@ function datesPanel(panel) {
       task.value = '';
       toast('할 일에 넣었습니다', '홈에서 보기', () => go('home'));
     };
-    due.replaceChildren(
+    fill(due, 
       h('div', { class: 'office-big' }, Office.dotDate(r.date), h('span', { class: 'sub' }, Office.dueTag(r, today, hol))),
       h('p', { class: 'office-why' }, `${Office.dotDate(OFFICE.start)}${back ? '에서 거꾸로' : '부터'} ${n}${OFFICE.unit === 'work' ? '근무일' : '일'} ${back ? '전' : '뒤'}입니다. 기준일은 세지 않았습니다.`),
       r.off ? h('p', { class: 'office-warn' }, r.prev ? `그날은 ‘${r.why}’입니다. 앞 근무일인 ${Office.dotDate(r.prev)}까지 마치는 것이 안전합니다.` : `그날은 ‘${r.why}’입니다. 기한이면 다음 근무일인 ${Office.dotDate(r.next)}까지입니다. (민법 제161조)`) : '',
@@ -63,14 +63,14 @@ function datesPanel(panel) {
   const drawGap = () => {
     const far = Math.abs(new Date(OFFICE.from) - new Date(OFFICE.to)) > 3.2e12;      // 연도를 적는 중(0002년)에 수십만 날을 세지 않게 (약 100년)
     const r = far ? null : Office.between(OFFICE.from, OFFICE.to, hol);
-    gap.replaceChildren(...(r ? [
+    fill(gap, ...(r ? [
       h('div', { class: 'office-big' }, `${r.days}일 차이`, h('span', { class: 'sub' }, `양 끝을 넣으면 ${r.inclusive}일, 그중 근무일 ${r.work}일`)),
       holidayGap([OFFICE.from, OFFICE.to])] : [h('p', { class: 'sub' }, '두 날짜를 넣으세요.')]));
   };
   const date = (key, label, draw) => h('input', { class: 'input', type: 'date', value: OFFICE[key], 'aria-label': label, oninput: (e) => { OFFICE[key] = e.target.value; draw(); } });
   const choose = (key, label, options) => h('span', { class: 'chips', role: 'group', 'aria-label': label }, options.map(([value, name]) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(OFFICE[key] === value),
     onclick: (e) => { OFFICE[key] = value; for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); drawDue(); } }, name)));
-  panel.replaceChildren(h('div', { class: 'office-two' },
+  fill(panel, h('div', { class: 'office-two' },
     h('section', null, h('h2', null, '기한 구하기'),
       h('div', { class: 'office-line' }, date('start', '기준일', drawDue),
         h('input', { class: 'input office-n', type: 'text', inputmode: 'numeric', value: OFFICE.n, 'aria-label': '날수', oninput: (e) => { OFFICE.n = e.target.value; drawDue(); } }),
@@ -87,17 +87,17 @@ function moneyPanel(panel) {
   const row = ([label, text]) => h('div', { class: 'office-money' }, h('span', { class: 'sub' }, label), h('span', { class: 'v' }, text),
     h('button', { class: 'btn ghost', type: 'button', 'aria-label': `${label} 복사`, onclick: () => copy(text) }, '복사'));
   const draw = () => {
-    if (!OFFICE.money.trim()) { out.replaceChildren(h('p', { class: 'sub' }, '예: 1,234,000원, 일금 일백이십삼만사천원정, 2.5억, 금30,000원(금삼만원)')); return; }
+    if (!OFFICE.money.trim()) { fill(out, h('p', { class: 'sub' }, '예: 1,234,000원, 일금 일백이십삼만사천원정, 2.5억, 금30,000원(금삼만원)')); return; }
     const r = Office.readMoney(OFFICE.money);
-    if (!r) { out.replaceChildren(h('p', { class: 'office-warn' }, '금액으로 읽지 못했습니다. 숫자나 한글 금액만 적어 보세요.')); return; }
+    if (!r) { fill(out, h('p', { class: 'office-warn' }, '금액으로 읽지 못했습니다. 숫자나 한글 금액만 적어 보세요.')); return; }
     const won = (v) => `${v.toLocaleString('ko-KR')}원`;
-    if (!r.pair) { out.replaceChildren(...Office.moneyForms(r.v).map(row)); return; }
+    if (!r.pair) { fill(out, ...Office.moneyForms(r.v).map(row)); return; }
     const [a, b] = r.pair, names = a.kind === b.kind ? ['앞', '괄호'] : [a.kind, b.kind];
-    out.replaceChildren(
+    fill(out, 
       h('p', { class: r.same ? 'office-found' : 'office-warn' }, `${names[0]} ${won(a.v)}, ${names[1]} ${won(b.v)}. ${r.same ? '두 금액이 같습니다.' : '두 금액이 다릅니다. 어느 쪽이 맞는지 확인하세요.'}`),
       ...(r.same ? Office.moneyForms(r.v) : [a, b].flatMap((x, i) => Office.moneyForms(x.v).slice(0, 2).map(([label, text]) => [`${label}, ${names[i]} 기준`, text]))).map(row));
   };
   const input = h('input', { class: 'input office-amount', type: 'text', value: OFFICE.money, 'aria-label': '금액', placeholder: '숫자나 한글로 금액 적기', oninput: () => { OFFICE.money = input.value; draw(); } });
-  panel.replaceChildren(input, out);
+  fill(panel, input, out);
   draw();
 }
