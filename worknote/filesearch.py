@@ -370,6 +370,19 @@ class Index:
         with self._lock:
             self.gone = self.gone | set(paths)
 
+    def moved(self, old: str, new: str) -> None:
+        """옮긴 파일은 폴더를 다시 훑기 전에도 새 자리로 나오게 한다."""
+        with self._lock:
+            back = new in self.gone             # 되돌린 것: 원래 줄이 다시 보이기만 하면 된다
+            self.gone = (self.gone - {new}) | {old}
+            folder, name = os.path.split(new)
+            inside = any(folder == f or folder.startswith(f.rstrip(os.sep) + os.sep) for f in self.folders)
+            if back or not inside:
+                return
+            st = os.stat(new)
+            self.dirs.append(folder)
+            self.entries.append((_norm(name), name, len(self.dirs) - 1, st.st_size, st.st_mtime, os.path.splitext(name)[1].lower()))
+
     def wait(self, timeout: float = 30) -> None:
         end = time.time() + timeout
         while self.building and time.time() < end:

@@ -49,19 +49,24 @@ function receiptPanel(panel) {
   }
   function take(f) {                             // 읽은 글에서 금액·날짜를 골라 줄에 넣는다
     if (doc.rows.some((r) => r.file === f.id)) return;
-    const got = Receipts.parse(f.text, today), at = Receipts.sameRow(doc.rows, got);
-    if (at >= 0) {
-      const r = doc.rows[at];
-      Object.assign(r, { file: f.id, end: r.end || got.end });
-      if (!r.amount) Object.assign(r, { amount: got.amount, others: got.others, check: true });
-    } else doc.rows.push(receiptRow({ date: got.date, content: got.content, kind: got.kind, amount: got.amount, end: got.end, others: got.others, file: f.id, check: true }));
+    for (const got of Receipts.parseAll(f.text, today)) {
+      const at = Receipts.sameRow(doc.rows, got);
+      if (got.region && !doc.region) doc.region = got.region;
+      if (at >= 0) {
+        const r = doc.rows[at];
+        Object.assign(r, { file: f.id, end: r.end || got.end });
+        if (!r.amount) Object.assign(r, { amount: got.amount, others: got.others, check: true });
+        continue;
+      }
+      doc.rows.push(receiptRow({ date: got.date, content: got.content, kind: got.kind, amount: got.amount, end: got.end, others: got.others, file: f.id, check: true }));
+    }
     saveReceipts();
   }
   const picker = h('input', { type: 'file', multiple: true, hidden: true, accept: 'image/*,.pdf', onchange: (e) => { const list = [...e.target.files]; e.target.value = ''; addFiles(list); } });
   const drop = h('div', { class: 'dropzone receipt-drop',
     ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); }, ondragleave: () => drop.classList.remove('over'),
     ondrop: (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles([...e.dataTransfer.files]); } },
-  h('strong', null, '영수증 사진이나 PDF 를 끌어다 놓으세요'), h('span', null, '화면을 찍은 그림은 Ctrl+V 로 붙여 넣어도 됩니다. 글자는 이 PC 안에서 읽고 밖으로 보내지 않습니다.'),
+  h('strong', null, '영수증 사진이나 PDF 를 끌어다 놓으세요'), h('span', null, '화면을 찍은 그림은 Ctrl+V 로 붙여 넣으세요. 하이패스 영수증은 여러 건이 한 그림에 있어도 건마다 읽습니다. 글자는 이 PC 안에서 읽고 밖으로 보내지 않습니다.'),
   h('div', { class: 'chips', style: 'justify-content:center' }, h('button', { class: 'btn', type: 'button', onclick: () => picker.click() }, '파일 고르기'),
     h('button', { class: 'btn ghost', type: 'button', onclick: () => { RECEIPT.list = RECEIPT.list == null ? '' : null; again(); } }, RECEIPT.list == null ? '이용내역 표에서 넣기' : '이용내역 표 닫기')), picker);
   const thumbs = RECEIPT.files.length ? h('div', { class: 'receipt-files' }, RECEIPT.files.map((f) => h('figure', { class: 'receipt-file' },
@@ -70,7 +75,7 @@ function receiptPanel(panel) {
     h('button', { class: 'btn ghost', type: 'button', 'aria-label': `${f.name} 빼기`, onclick: async () => { await api('receipt_drop', { id: f.id }); RECEIPT.files = RECEIPT.files.filter((x) => x !== f); for (const r of doc.rows) if (r.file === f.id) r.file = ''; changed(); again(); } }, '✕')))) : null;
   function zoom(f) {
     openScrim(h('div', { class: 'dialog receipt-zoom', role: 'dialog', 'aria-modal': 'true', 'aria-label': f.name }, h('img', { src: `/receipt?t=${TOKEN}&id=${f.id}`, alt: f.name }),
-      f.text ? h('details', null, h('summary', null, '읽은 글자'), h('pre', { class: 'office-text' }, f.text)) : null, h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기'))));
+      f.text ? h('details', null, h('summary', null, '읽은 글자'), h('pre', { class: 'office-text' }, f.text.replace(/\f/g, '\n\n'))) : null, h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기'))));
     $('.receipt-zoom .btn').focus();
   }
 
@@ -132,7 +137,7 @@ function receiptPanel(panel) {
       const rows = chosen.rows;
       makeSheet('receipt_xlsx', { user: doc.user, dept: doc.dept, region: doc.region, purpose: doc.purpose, label: chosen.start && chosen.end !== chosen.start ? `${chosen.start}_${chosen.end}` : chosen.start,
         rows: rows.map((r) => ({ date: r.date, content: r.content, kind: r.kind, amount: r.amount, check: r.check })), files: [...new Set(rows.map((r) => r.file).filter(Boolean))] }, excel);
-    } }, all.length > 1 ? `${label(chosen)} 출장을 엑셀로` : '엑셀로 만들기');
+    } }, all.length > 1 ? `${label(chosen)} 출장을 엑셀로` : '출장증빙서식 엑셀로 만들기');
     const link = (day, v) => { doc.links[day] = v; changed(); };
     tripBox.replaceChildren(h('div', { class: 'office-head' }, h('h2', null, all.length > 1 ? `출장 ${all.filter((t) => t.start).length}건` : '합계'), h('span', { class: 'grow' }),
       h('button', { class: 'btn', type: 'button', onclick: () => copyTable([['출장일', '내역', ...Receipts.KINDS, '합계'], ...all.map((t) => [label(t), t.rows.map((r) => r.content).filter(Boolean).join(', '), ...t.sums.map((v) => v.toLocaleString('ko-KR')), t.total.toLocaleString('ko-KR')])], [2, 3, 4, 5, 6]) }, '표 복사'), excel),

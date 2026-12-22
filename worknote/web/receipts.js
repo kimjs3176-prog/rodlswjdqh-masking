@@ -79,12 +79,29 @@ function amounts(lines) {
 
 // ---------------------------------------------------------------- 종류
 const KINDS = ['교통비', '유류비', '숙박비', '기타'];
-const RULES = [['택시', /택시|TAXI|미터\s?요금/i], ['주차', /주차|입차|출차/], ['통행료', /통행료|하이패스|톨게이트|도로공사|요금소/], ['주유', /주유|휘발유|유류|(?:경유|리터|ℓ).*(?:리터|ℓ|\bL\b)/i], ['숙박', /호텔|모텔|여관|펜션|게스트\s?하우스|리조트|숙박|객실|체크\s?인|투숙|HOTEL/i],
+const RULES = [['택시', /택시|TAXI|미터\s?요금/i], ['주차', /주차|입차|출차/], ['통행료', /통행료|하[이미]패스|톨게이트|도로공사|요금소/], ['주유', /주유|휘발유|유류|(?:경유|리터|ℓ).*(?:리터|ℓ|\bL\b)/i], ['숙박', /호텔|모텔|여관|펜션|게스트\s?하우스|리조트|숙박|객실|체크\s?인|투숙|HOTEL/i],
   ['항공', /항공|탑승권|AIRLINE/i], ['식비', /식당|밥상|분식|카페|커피|아메리카노|편의점|GS25|CU\b|세븐일레븐|찌개|국밥|김밥|치킨|베이커리|스타벅스|FOOD/i], ['철도', /코레일|KORAIL|KTX|SRT|ITX|무궁화|새마을|철도|열차/i], ['버스', /고속버스|시외버스|버스|터미널|\bBUS\b/i], ['지하철', /지하철|도시철도/], ['승차권', /승차|하차|운임|승선/]];
 const GROUP = { 주유: '유류비', 숙박: '숙박비', 식비: '기타', 기타: '기타' };
 const NAMES = { 택시: '택시비', 주차: '주차료', 통행료: '고속도로 통행료', 주유: '주유비', 숙박: '숙박비', 항공: '항공료', 철도: '철도 운임', 버스: '버스 운임', 지하철: '지하철 요금', 승차권: '교통비', 식비: '식비', 기타: '' };
 const kindOf = (text) => (RULES.find(([, re]) => re.test(text)) || ['기타'])[0];
 const groupOf = (kind) => GROUP[kind] || '교통비';
+
+// 장소: 상호나 가맹점 이름, 없으면 종류를 알려 주는 말이 든 줄. 하이패스는 들어온 곳과 나간 곳
+const SHOP = /(?:상\s?호(?:명)?|가맹점\s?명?|매장\s?명?|업체\s?명|업소\s?명|이용처|사용처|판매자|공급자)\s?[:：]?\s*([가-힣A-Za-z(㈜][^\t:：]{1,28})/;
+const SIGN = { 숙박: /호텔|모텔|여관|펜션|게스트\s?하우스|리조트|스테이|HOTEL/i, 주유: /주유소|충전소/, 주차: /주차장|주차\s?빌딩/ };
+const tidyShop = (t) => t.replace(/\s?(?:사업자|대표|전화|TEL|주소|가맹점\s?번호|\d{3}-\d{2}-\d{5}).*$/i, '').replace(/\s?(?:영수증|매출전표|전표)\s*$/, '').trim().slice(0, 28);
+function shopOf(lines, kind) {
+  for (const l of lines) { const m = l.match(SHOP); if (m && !/^(?:번호|정보|주소|용|보관)/.test(m[1])) return tidyShop(m[1]); }
+  const line = SIGN[kind] && lines.find((l) => SIGN[kind].test(l) && l.length < 30 && !/\d{3,}/.test(l));
+  return line ? tidyShop(line) : '';
+}
+function tollWay(lines) {
+  const flat = lines.map((l) => l.replace(/\s/g, '')), find = (re, no) => { for (const l of flat) { const m = !(no && no.test(l)) && l.match(re); if (m) return m[1]; } return ''; };
+  const from = find(/입구.{0,2}업소[:;.]*([가-힣]{2,7})/), to = find(/출구영업소[:;.]*([가-힣]{2,7})/) || find(/(?:.*(?:공[사나]|도로|\)))?([가-힣]{2,7}?)[영명]업[소주조]/, /^입구/);
+  return from && to ? `${from}→${to}` : to || from;
+}
+const CITY = /(서울|부산|대구|인천|광주|대전|울산|세종)(?:특별시|광역시|특별자치시|시)|(?:경기도?|강원(?:특별자치)?도?|충청[남북]도|충[남북]|전라[남북]도|전북특별자치도|전[남북]|경상[남북]도|경[남북]|제주(?:특별자치)?도?)\s?([가-힣]{1,4}?)[시군](?=\s|[가-힣]{1,4}[구읍면동로길])/;
+const cityOf = (lines) => { for (const l of lines) { const m = l.match(CITY); if (m) return m[1] || m[2]; } return ''; };
 
 function parse(text, today) {
   const t = String(text || '').normalize('NFKC').replace(/(?<=\d[\d,.]*)[Oo]+/g, (o) => '0'.repeat(o.length)).replace(/(?<=\d)[lI|](?=\d)/g, '1');
@@ -92,7 +109,10 @@ function parse(text, today) {
   const { date, end } = dates(lines, kind, today), money = amounts(lines);
   const way = lines.map((l) => l.match(/([가-힣]{2,8})\s?(?:→|➝|->|~)\s?([가-힣]{2,8})/)).find(Boolean);
   const name = NAMES[kind] || (lines.find((l) => /[가-힣]{2}/.test(l) && !/영수증|전표|매출/.test(l)) || '').slice(0, 30);
-  return { kind: groupOf(kind), content: way && groupOf(kind) === '교통비' ? `${name} (${way[1]}→${way[2]})` : name, date, end, ...money };
+  const shop = kind === '기타' || kind === '식비' ? '' : shopOf(lines, kind), toll = kind === '통행료' ? tollWay(lines) : '', clock = t.match(/20\d\d.{0,14}\s([01]?\d|2[0-3])\s?[:시]\s?([0-5]\d)/);
+  const region = ['숙박', '식비', '주차'].includes(kind) ? cityOf(lines) : '', time = clock ? `${p2(clock[1])}:${clock[2]}` : '';
+  if (toll) return { kind: groupOf(kind), content: `${/하\s?[이미]\s?패스/.test(t) ? '하이패스' : NAMES[kind]} (${toll})`, date, end, time, region, ...money };
+  return { time, region, kind: groupOf(kind), content: shop && !way ? `${name} (${shop})` : way && groupOf(kind) === '교통비' ? `${name} (${way[1]}→${way[2]})` : name, date, end, ...money };
 }
 
 // ---------------------------------------------------------------- 이용내역 표
@@ -161,7 +181,12 @@ function trips(rows, links = {}) {
   if (loose.length) out.push({ start: '', end: '', rows: loose, joined: [] });
   return out.map((t) => ({ ...t, key: t.start || 'none', sums: KINDS.map((k) => t.rows.reduce((s, r) => s + (r.kind === k ? r.amount || 0 : 0), 0)), total: t.rows.reduce((s, r) => s + (r.amount || 0), 0) }));
 }
-const api = { KINDS, parse, readTable, mergeTolls, sameRow, trips, kindOf };
+// 한 그림에 여러 건이 들었으면(쪽 나눔 글자로 나뉘어 온다) 건마다 읽어 시간 순서로
+function parseAll(text, today) {
+  const all = String(text || '').split('\f').map((t) => parse(t, today)), good = all.filter((r) => r.amount);
+  return all.length === 1 || !good.length ? all.slice(0, 1) : good.map((r, i) => [r, i]).sort(([a, i], [b, j]) => (a.date + a.time).localeCompare(b.date + b.time) || i - j).map(([r]) => r);
+}
+const api = { KINDS, parse, parseAll, readTable, mergeTolls, sameRow, trips, kindOf };
 if (typeof window !== 'undefined') window.Receipts = api;
 if (typeof module !== 'undefined') module.exports = api;
 })();

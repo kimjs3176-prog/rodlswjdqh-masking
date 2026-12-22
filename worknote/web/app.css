@@ -548,20 +548,12 @@ body.inking { overflow: hidden; }
 /* ---------- 사무 도구 */
 .office-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px 34px; align-items: start; }
 .office-two > section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.office-in { display: grid; gap: 10px; }
-.office-in textarea { resize: vertical; min-height: 160px; }
-.office-in .check-line { justify-self: start; }
 .office-out { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
 .office-out p { margin: 0; }
 .office-head { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .office-head .grow { flex: 1; }
 .office-text { margin: 0; padding: 12px 14px; font: inherit; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto;
   background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
-.office-issues { list-style: none; margin: 0; padding: 0; }
-.office-issues li { padding: 9px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.office-kind { display: inline-block; margin-right: 8px; padding: 0 7px; border-radius: 6px; background: var(--sunk); color: var(--sub); font-size: 12.5px; font-weight: 600; }
-.office-issues del { color: var(--sub); }
-.office-more summary { cursor: pointer; color: var(--sub); font-size: 13px; }
 .office-why { margin: 0; color: var(--sub); font-size: 13px; }
 .office-found { font-weight: 600; }
 .office-warn { margin: 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--danger) 9%, var(--surface)); font-size: 13.5px; }
@@ -580,7 +572,6 @@ body.inking { overflow: hidden; }
 @media (max-width: 640px) {
   .office .tool-tabs { gap: 16px; } .office .tool-tab { font-size: 15px; white-space: nowrap; padding-top: 10px; }
   .office .btn, .office .chip { min-height: 40px; }
-  .office-in textarea { height: 190px; }
   .office-money { grid-template-columns: minmax(0, 1fr) auto; } .office-money > .sub { grid-column: 1 / -1; font-size: 13px; margin-bottom: -10px; }
 }
 
@@ -624,12 +615,15 @@ body.inking { overflow: hidden; }
 .cost-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 14px; }
 .cost-group { display: grid; gap: 6px; }
 .cost-group h2, .receipt h2 { font-size: 15.5px; margin: 0; }
-.cost-row { display: grid; grid-template-columns: minmax(110px, 1.5fr) minmax(96px, 1.1fr) 68px 68px 76px minmax(92px, 1fr) minmax(80px, 1fr) 34px; gap: 6px; align-items: center; }
+.cost-row { display: grid; grid-template-columns: minmax(110px, 1.7fr) 46px minmax(96px, 1.1fr) 60px 60px 66px minmax(92px, 1fr) minmax(80px, 1fr) 34px; gap: 6px; align-items: center; }
 .cost-row .input { padding: 6px 8px; min-width: 0; width: 100%; }
 .cost-row .btn, .receipt-acts .btn { padding: 4px 8px; }
 .cost-cell > span { display: none; }
 .cost-heads { font-size: 12px; color: var(--sub); }
-.cost-heads span:nth-child(n+2):nth-child(-n+6) { text-align: right; }
+.cost-row .unit { text-align: center; }
+.cost-wages { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.cost-wages .grow { flex: 1 1 260px; font-size: 13px; }
+.cost-heads span:nth-child(n+3):nth-child(-n+7) { text-align: right; }
 .cost-amount { text-align: right; font-variant-numeric: tabular-nums; }
 .cost-group .linkish { justify-self: start; }
 .cost-line { display: flex; gap: 10px; align-items: center; padding: 5px 0; }
@@ -686,3 +680,16 @@ body.inking { overflow: hidden; }
   .cost-line { flex-wrap: wrap; }
   .receipt-row { grid-template-columns: 1fr 1fr; }
 }
+
+/* 파일 찾기: 끌어서 옮기기 */
+.file[draggable="true"] { cursor: grab; user-select: none; }
+.file[draggable="true"] .btn { cursor: pointer; }
+.drag-label { position: fixed; top: -100px; left: 0; max-width: 320px; padding: 7px 12px; border-radius: 9px; background: var(--ink); color: var(--bg); font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop-tray { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; padding: 14px 24px 18px; background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -12px 32px rgba(23, 32, 46, .14); }
+.drop-tray > .sub { margin-left: 10px; }
+.drop-spots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin-top: 10px; }
+.drop-spot { display: grid; gap: 2px; padding: 12px 14px; border: 2px dashed var(--line); border-radius: 12px; min-width: 0; }
+.drop-spot * { pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop-spot .sub, .drop-spot .path { font-size: 12.5px; color: var(--sub); }
+.drop-spot.over { border-color: var(--pen); border-style: solid; background: var(--pen-soft); }
+body:has(.drop-tray) #toasts { visibility: hidden; }

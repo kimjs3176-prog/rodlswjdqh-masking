@@ -15,7 +15,7 @@ openpyxl = pytest.importorskip("openpyxl")
 Image = pytest.importorskip("PIL.Image")
 pymupdf = pytest.importorskip("pymupdf")
 
-from worknote import receipts, sheets
+from worknote import receipts, sheets, tolls
 from worknote.server import make_server
 from worknote.store import Store
 
@@ -46,8 +46,10 @@ def _cells(data):
 
 def test_cost_sheet_has_formulas_and_keeps_typed_text_as_text():
     cells = _cells(sheets.cost_sheet(COST))
-    assert "=ROUNDDOWN(ROUND(B9*C9*D9*E9/100,4),0)" in cells or any(str(v).startswith("=ROUNDDOWN(ROUND(B") for v in cells)
-    assert cells["=1+1"].data_type == "s" and cells["=HYPERLINK(1)"].data_type == "s"        # 적은 글이 수식으로 돌지 않는다
+    assert "=ROUNDDOWN(ROUND(C5*D5*E5*F5,4),0)" in cells
+    half = {**COST, "groups": [{**COST["groups"][0], "half": True}, COST["groups"][1]]}
+    assert "=ROUNDDOWN(ROUND(C5*D5*E5*F5/50%,4),0)" in _cells(sheets.cost_sheet(half))
+    assert cells["=1+1 산출내역서"].data_type == "s" and cells["  =HYPERLINK(1)"].data_type == "s"        # 적은 글이 수식으로 돌지 않는다
     with pytest.raises(ValueError):
         sheets.cost_sheet({**COST, "cut": 7})
 
@@ -95,6 +97,52 @@ def test_reads_a_photo_in_its_own_process():
     f = r.state()[0]
     assert (f["state"], f["error"]) == ("done", "") and "12,300" in f["text"]
     r.close()
+
+
+def _toll_picture(*slips):
+    """점 글꼴 숫자를 그대로 찍은 하이패스 영수증 모양: 칸마다 (일시, 공급가액, 부가세)."""
+    img = Image.new("L", (1 + 219 * len(slips), 310), 255)
+
+    def stamp(x, y, text, shapes):
+        for ch in text:
+            if ch in shapes:
+                for j, line in enumerate(shapes[ch].split()):
+                    for i, dot in enumerate(line):
+                        if dot == "#":
+                            img.putpixel((x + i, y + j), 0)
+            x += {" ": 14, ",": 2}.get(ch, 5)
+
+    for n in range(len(slips) + 1):
+        img.paste(0, (219 * n, 0, 219 * n + 1, 310))
+    for n, (when, supply, vat) in enumerate(slips):
+        x = 219 * n + 40
+        for k in range(12):
+            img.paste(0, (x, 10 + k * 8, x + 60, 12 + k * 8))
+        stamp(x, 120, when, tolls._DIGITS)
+        stamp(x, 180, supply, tolls._SMALL)
+        stamp(x + 100, 180, vat, tolls._SMALL)
+    return img
+
+
+def test_reads_toll_slips_dot_by_dot(monkeypatch):
+    img = _toll_picture(("2026 10 21 17 46", "4,100", "0"), ("2026 10 21 13 35", "909", "91"), ("2026 13 40 13 35", "1,900", "12"))
+    parts = tolls.cells(img)
+    assert len(parts) == 3 and all(tolls.crisp(p) for p in parts)
+    assert [tolls.facts(p) for p in parts] == [("2026년 10월 21일 17:46", 4100), ("2026년 10월 21일 13:35", 1000), ("", 0)]      # 없는 날짜와 안 맞는 부가세는 내놓지 않는다
+    assert tolls.cells(Image.new("L", (800, 600), 255)) != [] and len(tolls.cells(Image.new("L", (800, 600), 255))) == 1
+    # 글자 인식이 틀린 날짜와 금액은 점으로 읽은 값에 밀리고, 이름은 많이 나온 것을 쓴다
+    said = iter(["하미패스는\n한국도로공사 가가영업소\n입구영업소: aS\n2028년12월08일\n1종 47,100원(카드)", "하이패스는\n한국도로공사 가가명업소\n입 구영업소 : 나나", "한국도로공사 다다영업소\n입구영업소: 나나"])
+    text = tolls.read(parts[0], lambda _: next(said))
+    assert text.splitlines()[:5] == ["하이패스 통행료 영수증", "입구영업소: 나나", "출구영업소: 가가", "통행일시 2026년 10월 21일 17:46", "영수금액 4,100원"]
+    assert "2028" not in text and "47,100" not in text
+    # 점으로 못 읽는 금액은 두 번 넘게 같게 읽혔을 때만
+    assert tolls.money("1종 2,800원(카드)\n공급가액: 2,800 원 부가세:0원") == [2800, 2800] and tolls.money("1종 5원(카드)") == []
+
+
+def test_unread_digit_never_becomes_a_smaller_amount():
+    img = _toll_picture(("2026 10 21 17 46", "4,100", "0"))
+    img.paste(0, (40 - 5, 180, 40, 188))                    # 앞에 못 읽는 숫자가 붙어 있다
+    assert tolls.facts(img)[1] == 0
 
 
 def test_table_files():
