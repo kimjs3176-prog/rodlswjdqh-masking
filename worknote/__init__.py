@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """업무수첩 — 메모·연락처·회의록·쪽지·파일찾기를 한 창에 모은 로컬 프로그램 (외부 전송 없음)."""
 
-__version__ = "1.7.0"
+__version__ = "1.8.0"
