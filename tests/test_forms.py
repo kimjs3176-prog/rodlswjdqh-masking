@@ -185,7 +185,7 @@ def test_api_save_all_and_errors(web, tmp_path):
     assert status == 200 and r["saved"] == len(files) and r["failed"] == []
     assert web("form_save_all", {"files": files, "folder": str(tmp_path / "없음")})[0] == 400
     assert web("form_copy", {"file": "../forms.json"})[0] == 400
-    (tmp_path / "막힘").write_text("파일")
+    (tmp_path / "막힘").write_bytes(b"file")
     web.store.set_setting("form_folder", str(tmp_path / "막힘" / "안"))
     status, r = web("form_copy", {"file": files[0]})
     assert status == 400 and "저장 폴더" in r["error"]
