@@ -1039,6 +1039,7 @@ function meetingsPage(id) {
           h('button', { class: 'btn', type: 'button', title: '적은 글과 손글씨를 안건·결정 사항·할 일로 나눕니다', onclick: () => openOrganize(m) }, '정리하기'),
           h('button', { class: 'btn ghost', type: 'button', onclick: async () => { await flushAll(); copy((await api('meeting_text', { id: m.id })).text, '회의록을'); } }, '글로 복사'),
           h('button', { class: 'btn ghost', type: 'button', title: '인쇄하거나, 인쇄 창에서 ‘PDF로 저장’을 고르면 PDF 파일이 됩니다', onclick: () => printMeeting(m) }, '인쇄·PDF'),
+          MOBILE ? null : h('button', { class: 'btn ghost', type: 'button', title: '회의록 서식에 채운 한글(hwpx) 문서를 만들어 엽니다', onclick: (e) => meetingDoc(m, e.currentTarget) }, '한글로 저장'),
           h('button', { class: 'btn ghost', type: 'button', title: '이름·장소·참석자를 옮기고, 끝내지 못한 할 일을 넘겨 새 회의록을 만듭니다', onclick: () => nextMeeting(m) }, '다음 회의 만들기'),
           h('button', { class: 'btn ghost danger', type: 'button', onclick: () => remove('meetings', m, '회의록을') }, '삭제')),
         h('input', { class: 'title-input', placeholder: '회의 이름', value: m.title, 'aria-label': '회의 이름', oninput: (e) => { edit('meetings', m, { title: e.target.value }); draw(); } }),
@@ -1078,6 +1079,14 @@ async function nextMeeting(m) {
   toast(left ? `새 회의록을 만들고 끝내지 못한 할 일 ${left}개를 넘겼습니다` : '새 회의록을 만들었습니다');
 }
 
+async function meetingDoc(m, button) {
+  button.disabled = true;
+  try {
+    await flushAll();
+    const r = await api('meeting_hwpx', { id: m.id });
+    toast(r.opened ? '한글 문서로 저장했습니다. 부서와 작성자·확인자는 한글에서 적으세요' : '한글 문서로 저장했습니다. 여는 프로그램이 없어 열지 못했습니다', '폴더 열기', () => api('reveal', { path: r.path }).catch((e) => toast(e.message)), 8000);
+  } catch (e) { toast(e.message, null, null, 6000); } finally { button.disabled = false; }
+}
 async function printMeeting(m) {                 // 인쇄용 종이 한 장을 따로 만들어 인쇄한다 (화면의 입력 칸은 인쇄하지 않는다)
   await flushAll();
   const inked = inkPagesOf(m.id) ? (await loadInk(m.id)).pages.filter((p) => p.length) : [];

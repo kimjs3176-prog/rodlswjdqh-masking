@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, doctools, dragout, duplicates, filesearch, forms, mirror, moving, organize, preview, receipts, remind, sheets, updates
+from . import __version__, company, doctools, dragout, duplicates, filesearch, forms, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone, now
 
 WEB = Path(__file__).parent / "web"
@@ -699,14 +699,27 @@ class Api:
             raise ApiError("없는 서식입니다.") from None
         except OSError as e:
             raise ApiError(f"저장하지 못했습니다. 저장 폴더를 확인해 주세요. ({folder}) {e.strerror or ''}".strip()) from None
-        opened = False
-        if body.get("open"):
-            try:
-                self.opener(path)
-                opened = True
-            except OSError:                     # 한글이 없는 PC: 사본은 남았으니 화면이 그렇게 알린다
-                pass
-        return {"path": path, "opened": opened}
+        return {"path": path, "opened": bool(body.get("open")) and self._open_new(path)}
+
+    def _open_new(self, path: str) -> bool:
+        try:
+            self.opener(path)
+            return True
+        except OSError:                         # 한글이 없는 PC: 파일은 남았으니 화면이 그렇게 알린다
+            return False
+
+    def do_meeting_hwpx(self, body):
+        """회의록을 한글 문서로 만들어 서식 저장 폴더에 두고 연다."""
+        with self.lock:
+            meeting, actions = self.store.get("meetings", int(body["id"])), self.store.actions(int(body["id"]))
+        if meeting is None:
+            raise ApiError("없는 회의록입니다.")
+        folder = self._form_folder()
+        try:
+            path = str(forms.save_new(minutes.make(meeting, actions), folder, minutes.file_name(meeting)))
+        except OSError as e:
+            raise ApiError(f"저장하지 못했습니다. 저장 폴더를 확인해 주세요. ({folder}) {e.strerror or ''}".strip()) from None
+        return {"path": path, "opened": self._open_new(path)}
 
     def do_form_save_all(self, body):
         folder = str(body.get("folder") or "")
