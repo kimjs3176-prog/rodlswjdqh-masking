@@ -115,6 +115,66 @@ function renameFile(row, f, done) {
   input.setSelectionRange(0, f.name.length - ext.length);      // 확장자는 빼고 골라 둔다
 }
 
+// 여러 파일의 이름을 한꺼번에
+function renameMany(fs, done) {
+  const how = { base: '', find: '', to: '', before: '', after: '', number: '', start: '1' };
+  const list = h('div', { class: 'rename-list', tabindex: '0', 'aria-label': '바뀔 이름' }), note = h('p', { class: 'sub', 'aria-live': 'polite' });
+  const go = h('button', { class: 'btn primary', type: 'submit' }, '바꾸기');
+  let plan = [];
+  const draw = () => {
+    plan = Renames.plan(fs, how);
+    const will = plan.filter((x) => !x.same && !x.why).length, bad = plan.filter((x) => x.why).length;
+    fill(list, ...plan.slice(0, 200).map((x) => h('div', { class: `rename-row ${x.why ? 'bad' : x.same ? 'same' : ''}` }, h('span', { title: x.file.name }, x.file.name), h('span', { 'aria-hidden': 'true' }, '→'), h('span', { title: x.name }, x.name, x.why ? h('small', null, x.why) : null))));
+    note.textContent = [bad ? `${bad}개는 쓸 수 없는 이름이라 바꿀 수 없습니다. 고쳐 주세요` : will ? `${will}개의 이름이 바뀝니다. 확장자는 그대로입니다` : '위 칸을 채우면 바뀔 이름을 여기서 보여 줍니다', plan.length > 200 ? '앞의 200개만 보입니다' : ''].filter(Boolean).join(' · ');
+    go.disabled = !will || !!bad;
+    go.textContent = will ? `${will}개 바꾸기` : '바꾸기';
+  };
+  const text = (k, label, placeholder = '') => h('label', { class: 'rename-field' }, h('span', null, label), h('input', { class: 'input', type: 'text', placeholder, spellcheck: 'false', autocomplete: 'off', oninput: (e) => { how[k] = e.target.value; draw(); } }));
+  const start = h('input', { class: 'input mb', type: 'number', min: 0, step: 1, value: how.start, 'aria-label': '시작 번호', oninput: (e) => { how.start = e.target.value; draw(); } });
+  const number = h('select', { class: 'input', 'aria-label': '번호 붙이기', onchange: (e) => { how.number = e.target.value; draw(); } }, [['', '붙이지 않음'], ['before', '앞에'], ['after', '뒤에']].map(([v, t]) => h('option', { value: v }, t)));
+  openScrim(h('form', { class: 'dialog wide rename-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '이름 한꺼번에 바꾸기', onsubmit: async (e) => {
+    e.preventDefault();
+    if (go.disabled) return;
+    const todo = Renames.steps(plan);
+    closeScrim();
+    const made = [], stuck = [], now = new Map(fs.map((f) => [f.path, f.path]));
+    const turn = async (first, name) => {          // 지금 이름에서 name 으로. 바뀌면 되돌릴 수 있게 적어 둔다
+      const from = now.get(first), r = await api('rename', { path: from, name });
+      if (r.taken) throw new Error(`‘${name}’ 은 이미 있는 이름입니다`);
+      now.set(first, r.path);
+      made.push([first, baseName(from)]);
+    };
+    const jam = new Set();
+    await eachWithCount(todo, '이름을 바꾸는 중', async (s) => {
+      if (jam.has(s.file.path)) return;
+      try { await turn(s.file.path, s.name); } catch (err) { stuck.push(`${s.file.name}: ${err.message}`); jam.add(s.file.path); }
+    });
+    for (const s of todo) if (!s.last && jam.has(s.file.path) && now.get(s.file.path) !== s.file.path) await turn(s.file.path, s.file.name).catch(() => {});      // 잠시 붙인 이름으로 남지 않게
+    const changed = () => fs.map((f) => [f, now.get(f.path)]).filter(([f, p]) => p !== f.path);
+    const first = changed().map(([f, p]) => [f.path, p]);
+    for (const [a, b] of first) await repath(a, b);
+    if (first.length) {
+      done(first);
+      toast(`파일 ${first.length}개의 이름을 바꿨습니다`, '되돌리기', async () => {
+        let bad = '';
+        await eachWithCount(made.slice().reverse(), '되돌리는 중', async ([path, name]) => {
+          try { const r = await api('rename', { path: now.get(path), name }); if (r.taken) bad = `‘${name}’ 이름의 파일이 생겨 되돌리지 못한 것이 있습니다`; else now.set(path, r.path); } catch (err) { bad = err.message; }
+        });
+        const back = first.filter(([a, b]) => now.get(a) !== b).map(([a, b]) => [b, now.get(a)]);
+        for (const [a, b] of back) await repath(a, b);
+        done(back);
+        toast(bad || `파일 ${back.length}개의 이름을 되돌렸습니다`, null, null, bad ? 7000 : 0);
+      }, 10000);
+    }
+    if (stuck.length) toast(stuck.length === 1 ? stuck[0] : `${stuck.length}개는 바꾸지 못했습니다. ${stuck[0]}`, null, null, 8000);
+  } }, h('h2', null, `파일 ${fs.length}개의 이름 바꾸기`),
+  h('div', { class: 'rename-fields' }, text('find', '찾을 글자', '예: (초안)'), text('to', '바꿀 글자', '비우면 지웁니다'), text('before', '앞에 붙이기'), text('after', '뒤에 붙이기'), text('base', '통째로 새 이름', '예: 붙임 → 붙임_01, 붙임_02'),
+    h('div', { class: 'rename-field' }, h('span', null, '번호'), h('div', { class: 'checks' }, number, start, '부터'))),
+  list, note, h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'), go)));
+  draw();
+  $('.rename-dialog input').focus();
+}
+
 // ---------------------------------------------------------------- 오른쪽 단추 메뉴
 function fileMenu(x, y, items, home) {
   $('.file-menu')?.close();

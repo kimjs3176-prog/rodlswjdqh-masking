@@ -358,7 +358,19 @@ function twins(list) {
     values: Object.fromEntries([...FIELDS.filter((k) => all[k] !== keep[k]).map((k) => [k, all[k]]), ...(rest.some((c) => c.favorite) && !keep.favorite ? [['favorite', 1]] : [])]) }));
 }
 
-const api = { FIELDS, parse, samePerson, fill, twins };
+// '김가람 과장, 총무팀 이나래' 처럼 적은 참석자에 맞는 연락처. 이름이 같은 사람이 여럿이고 소속으로도 가릴 수 없으면 엉뚱한 사람일 수 있어 뺀다
+function named(list, text) {
+  const out = [];
+  for (const part of String(text || '').split(/[,，/·;\n]+/)) {
+    const words = part.replace(/[()[\]]/g, ' ').split(/\s+/).filter(Boolean).map((w) => w.replace(/님$/, ''));
+    let found = list.filter((c) => c.name.trim() && words.includes(c.name.replace(/\s/g, '')));
+    if (found.length > 1) found = found.filter((c) => words.some((w) => w.length > 1 && [c.org, c.dept].some((x) => x && x.includes(w))));
+    if (found.length === 1 && !out.includes(found[0])) out.push(found[0]);
+  }
+  return out;
+}
+
+const api = { FIELDS, parse, samePerson, fill, twins, named };
 if (typeof window !== 'undefined') window.People = api;
 if (typeof module !== 'undefined') module.exports = api;
 })();

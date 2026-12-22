@@ -791,7 +791,7 @@ function contactsPage(id) {
   split({
     title: '연락처', addLabel: '새 연락처', view, placeholder: '이름·소속·전화번호·첫소리(ㅎㄱㄷ)', empty: '아직 연락처가 없습니다',
     onAdd: async () => { view.q = ''; go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); },
-    chips: () => [mergeChip(), h('button', { class: 'chip', type: 'button', title: '명함, 메일 서명, 메신저 글, 엑셀 표를 그대로 붙여 넣으면 나눠 담습니다', onclick: () => pasteContacts() }, '붙여넣기로 추가'),
+    chips: () => [mergeChip(), mailChip(view.q.trim() ? visible() : [], (n) => `찾은 ${n}명 메일 주소 복사`, 2), h('button', { class: 'chip', type: 'button', title: '명함, 메일 서명, 메신저 글, 엑셀 표를 그대로 붙여 넣으면 나눠 담습니다', onclick: () => pasteContacts() }, '붙여넣기로 추가'),
       MOBILE ? null : h('button', { class: 'chip', type: 'button', title: '엑셀 CSV, 휴대전화·아웃룩·구글에서 내보낸 vCard(.vcf)', onclick: () => picker.click() }, '가져오기'),
       h('button', { class: 'chip', type: 'button', title: '엑셀에서 바로 열립니다', onclick: () => download('contacts.csv') }, '엑셀로 내보내기'),
       h('button', { class: 'chip', type: 'button', title: '휴대전화·아웃룩·구글 주소록에 넣을 수 있는 vCard(.vcf)', onclick: () => download('contacts.vcf') }, '휴대폰 주소록으로 내보내기'), picker],
@@ -833,6 +833,12 @@ function contactsPage(id) {
   });
 }
 
+// 여러 사람의 메일 주소를 받는 사람 칸에 붙여 넣기 좋게 (아웃룩·웹메일 모두 ; 로 나눈 주소를 받는다)
+function mailChip(people, label, least = 1) {
+  const list = [...new Set(people.map((c) => c.email.trim()).filter((m) => /^[^\s@;,]+@[^\s@;,]+$/.test(m)))], none = people.filter((c) => !c.email.trim()).length;
+  return list.length < least ? null : h('button', { class: 'chip', type: 'button', 'data-mails': list.length, title: `메일의 받는 사람 칸에 붙여 넣으세요${none ? `. ${none}명은 메일 주소가 없습니다` : ''}`,
+    onclick: () => copy(list.join('; '), `${list.length}명의 메일 주소를${none ? ` (${none}명은 주소 없음)` : ''}`) }, label(list.length));
+}
 function mergeChip() {                           // 여러 번 가져와 같은 사람이 겹쳤을 때만 나온다
   const n = People.twins(S.contacts).reduce((sum, g) => sum + g.rest.length, 0);
   return n ? h('button', { class: 'chip', id: 'merge', type: 'button', title: '같은 사람으로 보이는 연락처를 하나로 합칩니다', onclick: () => mergeContacts() }, `겹치는 연락처 ${n}개`) : null;
@@ -1039,6 +1045,8 @@ function meetingsPage(id) {
         } finally { adder.disabled = false; adder.focus(); }
         drawTodo(); draw();
       } });
+      const mails = h('div', { class: 'attendee-mails' }), drawMails = () => fill(mails, mailChip(People.named(S.contacts, m.attendees), (n) => `참석자 ${n}명 메일 주소 복사`));
+      drawMails();
       const local = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(m.date) ? m.date.slice(0, 16).replace(' ', 'T') : '';
       return h('div', { class: 'sheet' },
         sheetBar(
@@ -1053,8 +1061,8 @@ function meetingsPage(id) {
           field('일시', h('input', { type: 'datetime-local', value: local, oninput: (e) => { edit('meetings', m, { date: e.target.value.replace('T', ' ') }); draw(); } })),
           field('장소', h('input', { type: 'text', value: m.place, oninput: (e) => edit('meetings', m, { place: e.target.value }) })),
           field('참석자', h('input', { type: 'text', value: m.attendees, placeholder: '쉼표로 나눠 적기 (연락처의 이름을 골라 넣을 수 있습니다)', list: 'attendee-picks', autocomplete: 'off',
-            oninput: (e) => { edit('meetings', m, { attendees: e.target.value }); attendeePicks(e.target.value); }, onfocus: (e) => attendeePicks(e.target.value) }), 'wide')),
-        h('datalist', { id: 'attendee-picks' }), peopleList(),
+            oninput: (e) => { edit('meetings', m, { attendees: e.target.value }); attendeePicks(e.target.value); drawMails(); }, onfocus: (e) => attendeePicks(e.target.value) }), 'wide')),
+        h('datalist', { id: 'attendee-picks' }), peopleList(), mails,
         h('div', { class: 'section-label' }, '손글씨 메모'), inkStrip(m),
         area('agenda', '안건', '무엇을 이야기하나요'), area('content', '회의 내용', '오간 이야기'), area('decisions', '결정 사항', '정해진 것'),
         h('div', { class: 'section-label' }, '할 일'), todo, adder);
@@ -1294,6 +1302,13 @@ function filesPage() {
     list.querySelector(`.file[data-path="${CSS.escape(path)}"]`)?.focus();
     instant();
   };
+  const renamedMany = (pairs) => {                // [[전 경로, 새 경로]]
+    const to = new Map(pairs), open = to.get(view.preview);
+    for (const x of new Set([...view.hits, ...view.deep])) if (to.has(x.path)) { const p = to.get(x.path); Object.assign(x, { path: p, name: asFile(p).name }); }
+    for (const [a, b] of pairs) if (picked.delete(a)) picked.add(b);
+    if (open) closePreview();
+    if (list.isConnected) { draw(); instant(); }
+  };
   // 고르기: 누르면 하나, Ctrl 은 더하고 빼기, Shift 는 이어서
   const chosen = () => { const seen = new Set(); return (view.shown || []).filter((x) => picked.has(x.path) && !seen.has(x.path) && seen.add(x.path)); };
   function pick(f, e = {}) {
@@ -1311,7 +1326,7 @@ function filesPage() {
     const fs = together(f), one = fs.length === 1;
     fileMenu(x, y, [
       one ? { label: '열기', key: 'Enter', run: () => open(f) } : null, one ? { label: '폴더에서 보기', run: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) } : null, one ? null : undefined,
-      one ? { label: '이름 바꾸기', key: 'F2', run: () => renameFile(box, f, renamed) } : undefined,
+      one ? { label: '이름 바꾸기', key: 'F2', run: () => renameFile(box, f, renamed) } : { label: '이름 한꺼번에 바꾸기', key: 'F2', run: () => renameMany(fs, renamedMany) },
       { label: '다른 폴더로 옮기기', run: () => moveFile(fs, left) }, { label: '잘라내기', key: 'Ctrl+X', run: () => toClipboard(fs, left) }, { label: '복사', key: 'Ctrl+C', run: () => toClipboard(fs, left, true) },
       { label: '경로 복사', run: () => copy(fs.map((x) => x.path).join('\n'), '경로를') }, null,
       one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, one && fits('shrink', f.name) ? { label: '용량 줄이기', run: () => sendToTool('shrink', f.path) } : undefined, fs.every((x) => fits('bind', x.name)) ? { label: one ? 'PDF 합치기·나누기' : 'PDF로 합치기', run: () => sendToTool('bind', fs.map((x) => x.path)) } : undefined,
@@ -1337,7 +1352,7 @@ function filesPage() {
         if (e.target !== e.currentTarget) return;
         const key = e.key.toLowerCase();
         if (e.key === 'Escape' && !view.preview && picked.size) { picked.clear(); mark(); return; }
-        if (e.key === 'F2') { e.preventDefault(); pick(f); renameFile(box, f, renamed); return; }
+        if (e.key === 'F2') { e.preventDefault(); if (picked.size > 1 && picked.has(f.path)) renameMany(chosen(), renamedMany); else { pick(f); renameFile(box, f, renamed); } return; }
         if (e.key === 'Delete') { e.preventDefault(); trashFile(together(f), left); return; }
         if (e.ctrlKey && key === 'a') { e.preventDefault(); (view.shown || []).forEach((x) => picked.add(x.path)); mark(); return; }
         if (e.ctrlKey && (key === 'x' || key === 'c')) { e.preventDefault(); toClipboard(together(f), left, key === 'c'); return; }
@@ -1460,7 +1475,7 @@ function filesPage() {
     picks.hidden = fs.length < 2;
     if (fs.length < 2) return;
     fill(picks, h('strong', null, `${fs.length.toLocaleString()}개 고름`), h('span', { class: 'sub grow' }, fs.every((f) => f.size != null) ? size(fs.reduce((s, f) => s + f.size, 0)) : ''),
-      h('button', { class: 'btn', type: 'button', onclick: () => moveFile(chosen(), left) }, '옮기기'), h('button', { class: 'btn', type: 'button', onclick: () => toClipboard(chosen(), left) }, '잘라내기'),
+      h('button', { class: 'btn', type: 'button', onclick: () => moveFile(chosen(), left) }, '옮기기'), h('button', { class: 'btn', type: 'button', onclick: () => renameMany(chosen(), renamedMany) }, '이름 바꾸기'), h('button', { class: 'btn', type: 'button', onclick: () => toClipboard(chosen(), left) }, '잘라내기'),
       h('button', { class: 'btn danger', type: 'button', onclick: () => trashFile(chosen(), left) }, '휴지통으로'), h('button', { class: 'btn ghost', type: 'button', onclick: () => { picked.clear(); mark(); } }, '고르기 풀기'));
   }
   function showPreview(f) {

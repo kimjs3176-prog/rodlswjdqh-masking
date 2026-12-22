@@ -87,3 +87,12 @@ test("겹치는 연락처를 묶는다", () => {
   assert.equal(P.twins(many).length, 3000);
   assert.ok(Date.now() - t < 2000, `${Date.now() - t}ms`);
 });
+
+test("참석자에 맞는 연락처 (같은 이름이면 소속으로)", () => {
+  const list = [["김가람", "한빛상사", "총무팀"], ["김가람", "대한물산", "영업팀"], ["이나래", "", ""], ["박 다온", "", ""], ["", "", ""]].map(([name, org, dept], id) => ({ id, name, org, dept }));
+  const ids = (t) => P.named(list, t).map((c) => c.id);
+  assert.deepEqual(ids("이나래 과장, 박다온님, 최마루"), [2, 3]);
+  assert.deepEqual(ids("김가람"), []);
+  assert.deepEqual(ids("김가람(영업팀), 이나래; 이나래"), [1, 2]);
+  assert.deepEqual(ids(""), []);
+});

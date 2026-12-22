@@ -843,3 +843,13 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .bind-made > div { flex: 1; min-width: 0; overflow-wrap: anywhere; } .bind-made p { margin: 2px 0 0; }
 .bind-move { cursor: grab; } .bind-move.moving { opacity: .45; }
 .bind-move.to-before { box-shadow: inset 0 3px 0 var(--pen); } .bind-move.to-after { box-shadow: inset 0 -3px 0 var(--pen); }
+
+/* ---- 파일 찾기: 여러 파일 이름 한꺼번에 바꾸기 */
+.rename-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+.rename-field { display: grid; gap: 4px; min-width: 0; } .rename-field > span { font-size: 12.5px; color: var(--sub); } .rename-field select.input { width: auto; } .rename-field .checks { flex-wrap: nowrap; align-items: center; }
+.rename-list { max-height: min(300px, 34vh); overflow: auto; margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.rename-row { display: grid; grid-template-columns: 1fr 20px 1fr; gap: 6px; padding: 7px 12px; font-size: 13.5px; } .rename-row + .rename-row { border-top: 1px solid var(--line); }
+.rename-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .rename-row > :first-child, .rename-row > :nth-child(2) { color: var(--sub); } .rename-row > :last-child { font-weight: 650; }
+.rename-row.same > :last-child { font-weight: 400; color: var(--faint); } .rename-row.bad > :last-child { color: var(--danger); } .rename-row small { display: block; font-weight: 400; }
+
+.attendee-mails:empty { display: none; } .attendee-mails { margin: 8px 0 0; }
