@@ -87,3 +87,58 @@ def test_pdf(tmp_path, partial):
         text = out[0].get_text()
     assert gone(text) and all(k in text for k in KEEP) and "정산" in text
     assert text.count("총무팀") == 5 and r.counts == {"name": 5} and r.remaining == 0
+
+
+def sheet(tmp_path, rows, merge=()):
+    wb = Workbook()
+    ws = wb.active
+    for r in rows:
+        ws.append(r)
+    for m in merge:
+        ws.merge_cells(m)
+    wb.save(tmp_path / "a.xlsx")
+    r = mask_file(tmp_path / "a.xlsx", tmp_path / "o.xlsx", OPTS)
+    assert r.remaining == 0
+    return [[c.value for c in row] for row in load_workbook(tmp_path / "o.xlsx").active.iter_rows()]
+
+
+def test_form_labels_are_not_taken_for_names(tmp_path):
+    """'성명' 아래에 다른 이름표가 이어지는 양식: 이름표는 그대로, 그 옆의 이름은 가린다."""
+    rows = [["성명", "김가람"], ["신청인", "이나래"], ["양도인", "최마루"], ["현주소", "다온동"], ["연구비", "천원"], ["신청일", "1.2"]]
+    assert sheet(tmp_path, rows) == [["성명", "***"], ["신청인", "***"], ["양도인", "***"], *rows[3:]]
+
+
+def test_label_on_the_left_wins_over_the_column(tmp_path):
+    assert sheet(tmp_path, [["신청인", "주소"], ["성명", "이나래"]])[1] == ["성명", "***"]
+
+
+def test_names_ending_like_departments_and_dressed_names(tmp_path):
+    names = ["김은실", "박진국", "태가람", "1. 김가람", "김가람(남)", "김가람, 이나래", "이나래 과장", None, "최마루"]
+    out = [r[0] for r in sheet(tmp_path, [["성명", "부서"], *[[n, 1] if n else [None, None] for n in names]])]
+    assert out == ["성명", "***", "***", "***", "1. ***", "***(남)", "***, ***", "*** 과장", None, "***"]
+
+
+def test_other_heads_and_merged_head(tmp_path):
+    for head in ("신청자", "참석자명", "강사명", "성명/직위", "직원명", "성명(한글)"):
+        assert sheet(tmp_path, [[head], ["김가람"]])[1] == ["***"], head
+    assert sheet(tmp_path, [["성명", None, "부서"], [1, "김가람", "총무팀"]], ["A1:B1"])[1] == [1, "***", "총무팀"]
+    assert sheet(tmp_path, [["담당자"], ["신청일"], ["기준일"], ["공급자"], ["강서구"], ["전산"], ["김가람"]]) == [["담당자"], ["신청일"], ["기준일"], ["공급자"], ["강서구"], ["전산"], ["***"]]
+
+
+def test_pdf_list_going_on_to_the_next_page_and_form(tmp_path):
+    doc = fitz.open()
+    for rows in ([["성명", "부서"], ["김가람", "총무팀"]], [["이나래", "총무팀"], ["최마루", "총무팀"]]):
+        page = doc.new_page()
+        for y, row in enumerate(rows):
+            for x, text in enumerate(row):
+                page.insert_text((60 + x * 110, 100 + y * 24), text, fontname="korea", fontsize=11)
+    page = doc.new_page()
+    for y, row in enumerate([["성명", "김가람"], ["현주소", "가온동"], ["하는 일", "나래원"]]):
+        for x, text in enumerate(row):
+            page.insert_text((60 + x * 110, 100 + y * 24), text, fontname="korea", fontsize=11)
+    doc.save(tmp_path / "a.pdf")
+    r = mask_file(tmp_path / "a.pdf", tmp_path / "o.pdf", OPTS)
+    with fitz.open(tmp_path / "o.pdf") as out:
+        text = "".join(p.get_text() for p in out)
+    assert not any(n in text for n in ("김가람", "이나래", "최마루")) and all(k in text for k in ("가온동", "나래원", "총무팀"))
+    assert r.counts == {"name": 4} and r.remaining == 0

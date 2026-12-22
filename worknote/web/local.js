@@ -118,11 +118,13 @@
   }
   async function untrash(uid) {
     const kept = D.trash[uid] || fail('지운 항목 목록에 없는 것입니다. 이미 되살렸거나 보관 기간이 지났습니다.');
+    const g = D.gone[uid]?.deleted, later = g ? now(new Date(new Date(g.replace(' ', 'T')).getTime() + 1000)) : '';      // 지운 기기의 시계가 빨라도 다시 지워지지 않게
+    const stamp = !/^\d{4}-/.test(later) || later < now() ? now() : later;
     const back = [];                             // [표, 새로 넣을 항목]
     const prepare = (t, row, changed) => {
       const here = D[t].find((r) => r.uid === row.uid);
       if (here) return here;                     // 이미 돌아와 있으면 그대로 둔다
-      const { id, ...rest } = { ...row, ...changed, updated: now() };
+      const { id, ...rest } = { ...row, ...changed, updated: stamp };
       back.push([t, rest]);
       return rest;
     };
@@ -376,6 +378,15 @@
       const here = D.inks[mid], gone = D.gone[`ink:${find('meetings', mid).uid}`];
       if (here == null && gone && when <= gone.deleted) continue;             // 이쪽에서 지운 손글씨
       if (here == null || when > D.inkStamps[mid]) { await setInk(mid, ink, when); if (here != null && here !== ink) updated++; }
+    }
+    // 4) 저쪽에서 돌아온 항목은 휴지통에서 뺀다. 회의록이면 저쪽에 없던 할 일과 손글씨를 이쪽 휴지통에서 채운다
+    for (const kept of Object.values(D.trash)) {
+      const here = D[kept.table].find((r) => r.uid === kept.uid);
+      if (!here) continue;
+      for (const a of kept.actions || []) if (!D.actions.some((x) => x.uid === a.uid) && !D.gone[a.uid]) await add('actions', Object.fromEntries(SCHEMA.actions.map((c) => [c, c === 'meeting_id' ? here.id : a[c] ?? (INT.has(c) ? 0 : '')])), a);
+      if (kept.ink && !D.inks[here.id] && !D.gone[`ink:${here.uid}`]) await setInk(here.id, kept.ink.data, kept.ink.updated);
+      await tx(['trash'], (s) => s('trash').delete(kept.uid));
+      delete D.trash[kept.uid];
     }
     return { added, updated, deleted };
   }

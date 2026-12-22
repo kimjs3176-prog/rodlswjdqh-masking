@@ -80,3 +80,37 @@ def test_trash_stays_on_this_device_and_survives_merging(tmp_path, monkeypatch):
     finally:
         a.close()
         b.close()
+
+
+def test_meeting_back_from_other_device_keeps_our_tasks(tmp_path, monkeypatch):
+    clock = ["2026-12-01 09:00:00"]
+    monkeypatch.setattr("worknote.store.now", lambda: clock[0])
+    monkeypatch.setattr("worknote.store.Store._expire_trash", lambda self: None)
+    a, b = Store(tmp_path / "a.db"), Store(tmp_path / "b.db")
+    try:
+        m = a.add("meetings", title="함께 보는 회의")
+        uid = a.get("meetings", m)["uid"]
+        b.merge_data(a.export_data())
+        b.add("actions", meeting_id=b.all("meetings")[0]["id"], task="저쪽에서 더한 일")
+        b.set_ink(b.all("meetings")[0]["id"], INK)
+        clock[0] = "2026-12-02 09:00:00"
+        a.delete("meetings", m)
+        b.merge_data(a.export_data())
+        assert b.all("meetings") == [] and b.trash()[0]["actions"] == 1
+        clock[0] = "2026-12-03 09:00:00"
+        a.untrash(uid)
+        b.merge_data(a.export_data())
+        (back,) = b.all("meetings")
+        assert [t["task"] for t in b.actions(back["id"])] == ["저쪽에서 더한 일"] and b.ink(back["id"]) == INK and b.trash() == []
+    finally:
+        a.close()
+        b.close()
+
+
+def test_restore_survives_a_fast_clock_on_the_other_device(store, monkeypatch):
+    n = store.add("notes", body="되살릴 것")
+    uid = store.get("notes", n)["uid"]
+    gone = {"app": "worknote", "tables": {}, "gone": [{"uid": uid, "table": "notes", "deleted": "2999-01-01 09:00:00"}]}
+    assert store.merge_data(gone)["deleted"] == 1
+    store.untrash(uid)
+    assert store.merge_data(gone)["deleted"] == 0 and len(store.all("notes")) == 1

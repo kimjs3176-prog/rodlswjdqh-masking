@@ -65,6 +65,14 @@ def now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _after(stamp: str) -> str:
+    """그때보다 1초 뒤."""
+    try:
+        return f"{datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S') + timedelta(seconds=1):%Y-%m-%d %H:%M:%S}"
+    except (ValueError, OverflowError):
+        return ""
+
+
 def chosung(text: str) -> str:
     """한글 글자를 첫소리로 바꾼다 (홍길동 → ㅎㄱㄷ). 다른 글자는 그대로."""
     out = []
@@ -266,12 +274,15 @@ class Store:
         if r is None:
             raise ValueError("지운 항목 목록에 없는 것입니다. 이미 되살렸거나 보관 기간이 지났습니다.")
         table, data = r["tbl"], json.loads(r["data"])
+        # 지운 기기의 시계가 빨라도 다시 지워지지 않게, 지운 때보다는 늦게 고친 것으로 한다
+        buried = self.db.execute("SELECT deleted FROM gone WHERE uid = ?", [uid]).fetchone()
+        stamp = max(now(), _after(buried["deleted"]) if buried else "")
 
         def put(table, row, **changed):
             here = self.db.execute(f"SELECT id FROM {table} WHERE uid = ?", [row["uid"]]).fetchone()
             if here is not None:                        # 이미 돌아와 있으면 그대로 둔다
                 return here["id"]
-            row = {k: v for k, v in {**row, **changed, "updated": now()}.items() if k in (*SCHEMA[table], "created", "updated", "uid")}
+            row = {k: v for k, v in {**row, **changed, "updated": stamp}.items() if k in (*SCHEMA[table], "created", "updated", "uid")}
             self.db.execute("DELETE FROM gone WHERE uid = ?", [row["uid"]])
             return self.db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", [*row.values()]).lastrowid
 
@@ -288,6 +299,21 @@ class Store:
                                 [new_id, data["ink"]["data"], data["ink"]["updated"]])
             self.db.execute("DELETE FROM trash WHERE uid = ?", [uid])
         return table, new_id
+
+    def _settle_trash(self) -> None:
+        """합치면서 저쪽에서 돌아온 항목은 휴지통에서 뺀다. 회의록이면 저쪽에 없던 할 일과 손글씨를 이쪽 휴지통에서 채운다."""
+        for r in self.db.execute("SELECT * FROM trash").fetchall():
+            here = self.db.execute(f"SELECT id FROM {r['tbl']} WHERE uid = ?", [r["uid"]]).fetchone()
+            if here is None:
+                continue
+            data = json.loads(r["data"])
+            for a in data.get("actions") or []:
+                if not any(self.db.execute(q, [a["uid"]]).fetchone() for q in ("SELECT 1 FROM actions WHERE uid = ?", "SELECT 1 FROM gone WHERE uid = ?")):
+                    a = {k: v for k, v in {**a, "meeting_id": here["id"]}.items() if k in (*SCHEMA["actions"], "created", "updated", "uid")}
+                    self.db.execute(f"INSERT INTO actions ({', '.join(a)}) VALUES ({', '.join('?' * len(a))})", [*a.values()])
+            if data.get("ink") and not self.db.execute("SELECT 1 FROM gone WHERE uid = ?", ["ink:" + r["uid"]]).fetchone():
+                self.db.execute("INSERT OR IGNORE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)", [here["id"], data["ink"]["data"], data["ink"]["updated"]])
+            self.db.execute("DELETE FROM trash WHERE uid = ?", [r["uid"]])
 
     def empty_trash(self, uid: str = "") -> None:
         """휴지통에서 하나를(uid 가 없으면 모두) 완전히 지운다."""
@@ -749,6 +775,7 @@ class Store:
                     self.db.execute("INSERT OR REPLACE INTO inks (meeting_id, data, updated) VALUES (?, ?, ?)", [mid, ink, when])
                     self.db.execute("DELETE FROM gone WHERE uid = ?", [key])
                     updated += here is not None and here["data"] != ink
+            self._settle_trash()
         return {"added": added, "updated": updated, "deleted": deleted}
 
     # ------------------------------------------------------------ 백업

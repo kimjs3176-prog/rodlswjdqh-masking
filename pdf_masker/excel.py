@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect
-from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_prev, mask_text
+from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_pieces, mask_text
 
 SUFFIXES = (".xlsx", ".xlsm")
 
@@ -41,8 +41,8 @@ def _load_values(path: Path):
     return openpyxl.load_workbook(path, data_only=True)
 
 
-def _find(text: str, opts: MaskOptions, prev: str | None = None):
-    return detect(text, opts, prev)
+def _find(text: str, opts: MaskOptions, prev: str | None = None, column: str | None = None):
+    return detect(text, opts, prev, column)
 
 
 def _formatted(digits: str, number_format: str | None) -> str | None:
@@ -67,11 +67,12 @@ _LONG_FULL = re.compile(r".{0,8}(?:계좌|카드|면허)\s?번호.{0,10}")
 _BLANK_WORD = re.compile(r"\s*(?:없음|해당\s?없음|미상|미기재|비공개|미제출|N/?A|[^\w\s]+)\s*", re.I)
 
 
+_HEADS = set("연락처 전화 전화번호 휴대폰 휴대전화 이메일 소속 직위 직급 부서 부서명 금액 수량 단가 품명 품목 규격 항목 내용 구분 장소 사유 기간 일자 날짜 번호 연번 순번 비고 성별 나이".split())
+
+
 def _known_label(text: str) -> bool:
     """다른 표의 머리글로 보이는 글 (연락처, 금액, 비고 등)."""
-    from .patterns import _NOT_COLUMN_NAMES, _NOT_NAMES
-
-    return re.sub(r"\s", "", text) in _NOT_NAMES | _NOT_COLUMN_NAMES
+    return re.sub(r"\s", "", text) in _HEADS
 
 
 def _valid_rrn_sum(digits: str) -> bool:
@@ -137,9 +138,9 @@ class _Walker:
         self.values = values                  # 수식의 저장된 결과를 읽기 위한 같은 문서
         self.formulas = 0
 
-    def text(self, value: str, sheet_no: int, where: str, prev: str | None = None) -> str:
+    def text(self, value: str, sheet_no: int, where: str, prev: str | None = None, column: str | None = None) -> str:
         """글자에서 개인정보를 찾아 기록하고, 가린 글자를 돌려준다."""
-        matches = _find(value, self.opts, prev)
+        matches = _find(value, self.opts, prev, column)
         for m in matches:
             self.result.findings.append(Finding(sheet_no, m.kind, _preview(m.text), where))
         return mask_text(value, matches, self.opts.partial) if matches else value
@@ -171,12 +172,20 @@ class _Walker:
                 )
 
             self.heads = {}
+            self.wide = {r.start_cell.coordinate: r.max_col - r.min_col + 1 for r in ws.merged_cells.ranges if r.max_col > r.min_col}      # 옆으로 합친 칸의 폭
+            self.latest = None                     # 이 줄에서 바로 앞에 본 머리글 (열, 종류)
             self.columns: dict[int, str] = {}      # 열 번호 → 성명·생년월일·주소
             self.shown = self.values[name] if self.values is not None and name in self.values.sheetnames else None
+            blank = 0
             for row in ws.iter_rows():
+                self.latest = None
                 if all(c.value is None for c in row):
-                    self.heads.clear()
-                    self.columns.clear()             # 빈 줄이 나오면 표가 끝난 것이다
+                    self.heads.clear()               # 빈 줄이 나오면 표가 끝난 것이다
+                    blank += 1
+                    if blank > 1:                    # 이름 목록은 사이에 한 줄을 비우는 일이 있다
+                        self.columns.clear()
+                else:
+                    blank = 0
                 self.pieces(row, no, name)
                 for cell in row:
                     self.cell(cell, no, f"{name}!{cell.coordinate}")
@@ -389,19 +398,24 @@ class _Walker:
             prev = _left_text(cell)
             if cell.data_type != "f" and self.birth(cell):
                 prev = "생년월일"
-            elif cell.data_type != "f":
-                prev = column_prev(self.columns.get(cell.column), value) or prev
-            new = self.text(value, no, where, prev)
+            column = self.columns.get(cell.column) if cell.data_type != "f" else None
+            new = self.text(value, no, where, prev, column)
             if self.apply and new != value:
                 cell.value = new
             if cell.data_type != "f":
                 name = value.strip()
                 kind = column_kind(name)
                 if kind:
-                    self.columns[cell.column] = kind
-                elif len(name) > 20 or (name and not _BLANK_WORD.fullmatch(name) and column_prev(self.columns.get(cell.column), value) is None
-                                        and self.columns.get(cell.column) in ("name", "person") and _known_label(name)):
-                    self.columns.pop(cell.column, None)
+                    self.latest = (cell.column, kind)
+                    for col in range(cell.column, cell.column + self.wide.get(cell.coordinate, 1)):
+                        self.columns[col] = kind
+                else:
+                    if self.latest and name:
+                        if "*" in name or next(column_pieces(self.latest[1], name), None):      # '성명 | 홍길동': 열 머리글이 아니라 양식의 이름표
+                            self.columns.pop(self.latest[0], None)
+                        self.latest = None
+                    if column in ("name", "person") and _known_label(name):
+                        self.columns.pop(cell.column, None)
                 if len(name) <= 20 and (_BIRTH_LABEL_ONLY.match(name) or _PHONE.search(name)
                                         or any(rx.fullmatch(name) for rx in (_AMOUNT, _RRN_FULL, _LONG_FULL))):
                     self.heads[cell.column] = (name.replace("\n", " "), cell.row)

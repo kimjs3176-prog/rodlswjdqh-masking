@@ -522,7 +522,7 @@ function homeSoon() {                            // 체크한 일을 잠깐 보�
   homeTimer = setTimeout(function tick() {
     if (route().page !== 'home') return;
     const at = document.activeElement;
-    if (at && at.type !== 'checkbox' && at.closest?.('.todo-row')) { homeTimer = setTimeout(tick, 700); return; }
+    if (at && at.type !== 'checkbox' && (at.closest?.('.todo-row') || (at.closest?.('.day-list form') && at.value.trim()))) { homeTimer = setTimeout(tick, 700); return; }
     homePage();
   }, 350);
 }
@@ -609,7 +609,7 @@ function doneTasks() {                           // 직접 적은 일 중 끝낸
     S.actions = S.actions.filter((a) => !done.includes(a));
     render();
     toast(`끝낸 일 ${done.length}개를 지웠습니다`, '되돌리기', async () => {
-      for (const a of done) await bringBack(a.uid);
+      for (const a of done) await bringBack(a.uid).catch(() => create('actions', valuesOf(a)));      // 빈 할 일은 휴지통에 없다
       render();
     });
   };
