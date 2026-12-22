@@ -2,7 +2,7 @@
 // 사무 도구의 '산출내역서' 화면. 셈은 costs.js, 엑셀은 PC 프로그램(worknote/sheets.py), 화면 도구(h, copy, setting 등)는 app.js 의 것을 쓴다.
 'use strict';
 
-const COST = { model: null, goal: '', keep: false, said: '' };
+const COST = { model: null, panel: null, goal: '', keep: false, said: '' };
 let costTimer = null;
 const comma = (v) => (/^\d[\d,]*$/.test(String(v)) ? Number(String(v).replace(/,/g, '')).toLocaleString('ko-KR') : String(v));
 const wonText = (n) => `${n.toLocaleString('ko-KR')}원`;
@@ -36,7 +36,9 @@ function loadCost() {
 function costPanel(panel) {
   COST.model ||= loadCost();
   const m = COST.model, T = Costs.TYPES[m.type], shown = {};
-  const again = () => costPanel(panel);
+  COST.panel = panel;
+  const again = () => { if (COST.panel.isConnected) costPanel(COST.panel); };      // 다른 화면에 다녀온 뒤 되돌려도 지금 보이는 자리에 그린다
+  const undo = (said, old) => toast(said, '되돌리기', () => { COST.model = old; COST.said = ''; saveCost(); again(); });
   const changed = () => { saveCost(); paint(); };
   const text = (key, label, hint) => h('label', { class: 'field' }, h('span', null, label), h('input', { type: 'text', value: m[key], placeholder: hint || '', oninput: (e) => { m[key] = e.target.value; saveCost(); } }));
   const cell = (r, key, label, cls = 'num', hint) => h('label', { class: 'cost-cell' }, h('span', { 'aria-hidden': 'true' }, label), h('input', { class: `input ${cls}`, type: 'text', inputmode: cls === 'num' ? 'decimal' : null, value: key === 'unit' ? comma(r[key]) : r[key] ?? '', placeholder: hint || '', 'aria-label': label,
@@ -70,7 +72,7 @@ function costPanel(panel) {
     COST.model = r.model;
     COST.said = `총액 ${wonText(r.result.grand)}으로 채웠습니다.${r.left ? ` 단수 정리 때문에 ${wonText(r.left)}이 남습니다.` : ''} ${T.wages && m.half && !COST.keep ? `인건비는 ${Costs.WAGES.year}년 기준단가에 참여율로 맞추고, ` : ''}경비는 세목마다 흔한 비중으로 나눈 어림값입니다. 견적과 견줘 고치세요.${r.notes.map((x) => ` ${x}`).join('')}`;
     saveCost(); again();
-    toast('총액에 맞춰 채웠습니다', '되돌리기', () => { COST.model = JSON.parse(before); COST.said = ''; saveCost(); if (panel.isConnected) again(); });
+    undo('총액에 맞춰 채웠습니다', JSON.parse(before));
   };
   const excel = h('button', { class: 'btn primary', type: 'button', onclick: () => {
     const c = Costs.calc(m);
@@ -81,13 +83,13 @@ function costPanel(panel) {
 
   fill(panel, h('div', { class: 'cost' },
     h('div', { class: 'cost-top' },
-      pick('용역 종류', m.type, Object.entries(Costs.TYPES).map(([k, t]) => [k, t.name]), (v) => { COST.model = { ...Costs.blank(v), title: m.title, period: m.period, dept: m.dept, vat: m.vat }; COST.said = ''; }),
+      pick('용역 종류', m.type, Object.entries(Costs.TYPES).map(([k, t]) => [k, t.name]), (v) => { COST.model = { ...Costs.blank(v), title: m.title, period: m.period, dept: m.dept, vat: m.vat }; COST.said = ''; if (JSON.stringify(m.rows) !== JSON.stringify(Costs.blank(m.type).rows)) undo(`${Costs.TYPES[v].name} 양식으로 바꿨습니다`, m); }),
       m.type === 'service' ? pick('일반관리비 상한', m.service, Costs.SERVICES.map(([name, max], i) => [i, `${name} ${max}%`]), (v) => { m.service = +v; delete m.rates.admin; }) : null,
       pick('버리는 때', m.last ? 1 : 0, [[0, '부가세를 더하기 전'], [1, '부가세까지 더한 뒤']], (v) => { m.last = v === '1'; }),
       pick('단수 정리', m.cut, Costs.CUTS.map((c) => [c, c === 1 ? '안 함' : `${c.toLocaleString('ko-KR')}원 미만 버림`]), (v) => { m.cut = +v; }),
       h('label', { class: 'check-line' }, h('input', { type: 'checkbox', checked: m.vat, onchange: (e) => { m.vat = e.target.checked; changed(); } }), '부가가치세 10%'),
       h('span', { class: 'grow' }),
-      h('button', { class: 'btn ghost', type: 'button', onclick: () => { const old = m; COST.model = Costs.blank(m.type); COST.said = ''; saveCost(); again(); toast('새로 시작합니다', '되돌리기', () => { COST.model = old; saveCost(); if (panel.isConnected) again(); }); } }, '새로 쓰기')),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => { const old = m; COST.model = Costs.blank(m.type); COST.said = ''; saveCost(); again(); undo('새로 시작합니다', old); } }, '새로 쓰기')),
     h('div', { class: 'cost-info' }, text('title', '용역명'), text('period', '용역 기간', '예: 계약일부터 6개월'), text('dept', '요청 부서')),
     h('div', { class: 'cost-fit' }, h('strong', null, '총액에 맞춰 채우기'), goal, h('button', { class: 'btn', type: 'button', onclick: fit }, '채우기'),
       h('label', { class: 'check-line' }, h('input', { type: 'checkbox', checked: COST.keep, onchange: (e) => { COST.keep = e.target.checked; } }), '적어 둔 인건비는 그대로'),
@@ -98,7 +100,7 @@ function costPanel(panel) {
         for (const r of m.rows.labor) { const v = Costs.wageOf(r.name); if (v) { r.unit = String(v); delete r.auto; n++; } }
         if (!n) { toast('세목에 책임연구원·연구원·연구보조원·보조원 가운데 하나를 적어 주세요'); return; }
         m.half = true; saveCost(); again();
-        toast(`${Costs.WAGES.year}년 기준단가를 넣었습니다`, '되돌리기', () => { COST.model = JSON.parse(before); saveCost(); if (panel.isConnected) again(); });
+        undo(`${Costs.WAGES.year}년 기준단가를 넣었습니다`, JSON.parse(before));
       } }, `${Costs.WAGES.year}년 기준단가 넣기`),
       h('label', { class: 'check-line' }, h('input', { type: 'checkbox', checked: m.half, onchange: (e) => { m.half = e.target.checked; saveCost(); again(); } }), '단가가 참여율 50% 기준'),
       h('span', { class: 'sub grow' }, m.half ? '학술연구용역 기준단가는 참여율 50%일 때의 값입니다. 참여율 50%면 단가 그대로, 100%면 두 배로 셈합니다.' : '단가에 참여율을 그대로 곱합니다. 공표된 기준단가를 넣었다면 켜 주세요. 꺼 두면 인건비가 절반으로 나옵니다.')) : null,

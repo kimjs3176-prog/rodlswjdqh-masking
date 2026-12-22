@@ -352,12 +352,14 @@ class Index:
     def _build(self, folders, progress: Progress, publish_as_it_goes: bool) -> None:
         # 처음 만들 때는 훑는 대로 찾을 수 있게 바로 내놓고, 다시 만들 때는 다 만든 뒤 바꿔 끼운다
         entries, dirs = (self.entries, self.dirs) if publish_as_it_goes else ([], [])
-        last = None
+        last, at = None, 0
         for name, folder, size, mtime, _ in walk(folders, progress=progress):
             if folder != last:
-                dirs.append(folder)
+                with self._lock:                # 그사이 파일을 옮기면 moved() 도 같은 목록에 폴더를 더한다
+                    dirs.append(folder)
+                    at = len(dirs) - 1
                 last = folder
-            entries.append((_norm(name), name, len(dirs) - 1, size, mtime, os.path.splitext(name)[1].lower()))
+            entries.append((_norm(name), name, at, size, mtime, os.path.splitext(name)[1].lower()))
         with self._lock:
             if progress is not self.progress:
                 return                          # 그사이 다른 폴더로 새로 시작했다

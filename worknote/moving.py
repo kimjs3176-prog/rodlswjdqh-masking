@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -83,6 +84,18 @@ def rename_file(path: str, name: str) -> str:
     return dest
 
 
+def _remove(path: str) -> None:
+    """지운다. 윈도우는 읽기 전용 파일을 지우지 못하므로 그 표시를 먼저 푼다."""
+    mode = os.stat(path).st_mode
+    if not mode & stat.S_IWRITE:
+        os.chmod(path, mode | stat.S_IWRITE)
+    try:
+        os.remove(path)
+    except OSError:
+        os.chmod(path, mode)
+        raise
+
+
 def _across(path: str, dest: str) -> None:
     """복사가 온전히 끝난 뒤에만 원래 파일을 지운다. 지우지 못하면 사본을 거두어 둘로 늘지 않게 한다."""
     part = os.path.join(os.path.dirname(dest), f".{secrets.token_hex(6)}.part")
@@ -92,9 +105,9 @@ def _across(path: str, dest: str) -> None:
             raise OSError("복사가 끝까지 되지 않아 옮기지 않았습니다")
         os.rename(part, dest)
         try:
-            os.remove(path)
+            _remove(path)
         except OSError:
-            os.remove(dest)
+            _remove(dest)
             raise
     finally:
         if os.path.exists(part):

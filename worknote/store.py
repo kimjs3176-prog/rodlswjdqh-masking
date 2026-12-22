@@ -81,9 +81,12 @@ def format_phone(text: str) -> str:
     d = re.sub(r"\D", "", raw)
     if d.startswith("050"):
         return raw
+    groups = re.findall(r"\d+", raw)
+    if len(groups) > 1 and len(groups[-1]) < 4:         # 뒤에 내선이 붙은 번호
+        return raw
     if d.startswith("02") and len(d) in (9, 10):
         return f"02-{d[2:-4]}-{d[-4:]}"
-    if d.startswith("0") and len(d) in (10, 11):
+    if d.startswith("0") and not d.startswith("02") and len(d) in (10, 11):
         return f"{d[:3]}-{d[3:-4]}-{d[-4:]}"
     if d.startswith("1") and len(d) == 8:
         return f"{d[:4]}-{d[4:]}"
@@ -398,6 +401,8 @@ class Store:
 
         rows = [["이름", "소속", "부서", "직위", "휴대전화", "사무실 전화", "이메일", "메모"]]
         card: dict[str, str] | None = None
+        tels: list[tuple[str, str]] = []
+        mails: list[str] = []
         for line in lines:
             if ":" not in line:
                 continue
@@ -407,8 +412,9 @@ class Store:
             name = name.split(".")[-1].upper()               # item1.TEL 같은 묶음 이름
             kinds = ",".join(params).upper()
             if name == "BEGIN":
-                card = {}
+                card, tels, mails = {}, [], []
             elif name == "END" and card is not None:
+                Store._place_numbers(card, tels, mails)
                 if not card.get("fn"):
                     card["fn"] = card.get("n", "")
                 rows.append([card.get(k, "") for k in ("fn", "org", "dept", "title", "cell", "work", "email", "note")])
@@ -426,18 +432,35 @@ class Store:
             elif name == "TITLE":
                 card["title"] = unesc(value).strip()
             elif name == "TEL":
-                key = "cell" if "CELL" in kinds or ("WORK" not in kinds and re.sub(r"\D", "", value).startswith(("010", "8210"))) else "work"
-                if key in card:
-                    key = "work" if key == "cell" else "cell"
                 number = value.strip()
                 if re.match(r"\+82[\s\-]?", number):                 # 휴대전화에서 내보낸 +82 10-… → 010-…
                     number = "0" + re.sub(r"^\+82[\s\-]?0?", "", number)
-                card.setdefault(key, number)
+                if number:
+                    kind = ("fax" if "FAX" in kinds else "cell" if "CELL" in kinds or ("WORK" not in kinds and re.sub(r"\D", "", number).startswith("010"))
+                            else "work" if "WORK" in kinds else "home" if "HOME" in kinds else "tel")
+                    tels.append((kind, number))
             elif name == "EMAIL":
-                card.setdefault("email", value.strip())
+                if value.strip():
+                    mails.append(value.strip())
             elif name == "NOTE":
                 card["note"] = unesc(value).strip()
         return rows
+
+    @staticmethod
+    def _place_numbers(card: dict[str, str], tels: list[tuple[str, str]], mails: list[str]) -> None:
+        """번호를 종류대로 휴대전화와 사무실 전화에 넣는다. 자리가 없는 번호와 메일은 버리지 않고 메모에 적는다."""
+        left = list(tels)
+        for slot, kinds in (("cell", ("cell",)), ("work", ("work",)), ("work", ("tel", "home", "cell")), ("cell", ("tel", "work", "home"))):
+            pick = next((t for kind in kinds for t in left if t[0] == kind), None)
+            if slot not in card and pick:
+                card[slot] = pick[1]
+                left.remove(pick)
+        if mails:
+            card["email"] = mails[0]
+        names = {"fax": "팩스", "home": "집", "cell": "휴대전화"}
+        extra = [f"{names.get(kind, '전화')}: {number}" for kind, number in left] + [f"메일: {m}" for m in mails[1:]]
+        if extra:
+            card["note"] = "\n".join(filter(None, [card.get("note", ""), *extra]))
 
     def import_contacts(self, source: str | Path | bytes) -> tuple[int, int]:
         """CSV 나 vCard(.vcf) 파일(경로나 내용)에서 연락처를 가져온다. (새로 넣은 수, 이미 있어 건너뛴 수)를 돌려준다."""
@@ -465,7 +488,14 @@ class Store:
         header = [names.get(h.replace(" ", "").casefold()) for h in rows[0]]
         if "name" not in header:
             raise ValueError("첫 줄에 '이름' 열이 있어야 합니다. (이름, 소속, 부서, 직위, 휴대전화, 사무실 전화, 이메일, 메모)")
-        seen = {(r["name"], r["mobile"], r["email"]) for r in self.all("contacts")}
+        titles = [h.replace(" ", "") for h in rows[0]]
+        family = titles.index("성") if "성" in titles and "이름" in titles else None      # 성과 이름이 다른 열인 주소록
+
+        def ident(r) -> tuple:                      # 휴대전화도 메일도 없으면 이름만으로 같은 사람이라고 보지 않는다
+            who = (r.get("name", ""), r.get("mobile", ""), r.get("email", ""))
+            return who if who[1] or who[2] else (*who, r.get("phone", ""), r.get("org", ""), r.get("dept", ""))
+
+        seen = {ident(r) for r in self.all("contacts")}
         added = skipped = 0
         stamp = now()
         with self.db:                               # 한 번에 넣는다: 빠르고, 중간에 멈춰도 반만 들어가지 않는다
@@ -474,16 +504,18 @@ class Store:
                 for key, cell in zip(header, row):
                     if key and not values.get(key):     # 같은 뜻의 열이 둘이면(전화, 사무실 전화) 먼저 채워진 값을 쓴다
                         values[key] = cell.strip()
-                if not values.get("name"):
+                if family is not None and family < len(row) and values.get("name") and not values["name"].startswith(row[family].strip() or "\0"):
+                    values["name"] = row[family].strip() + values["name"]
+                if not any(values.get(k) for k in ("name", "mobile", "phone", "email")):      # 이름이 없어도 번호나 메일이 있으면 버리지 않는다
                     continue
                 for key in ("mobile", "phone"):
                     if values.get(key):
                         values[key] = format_phone(values[key])
-                ident = (values["name"], values.get("mobile", ""), values.get("email", ""))
-                if ident in seen:
+                who = ident(values)
+                if who in seen:
                     skipped += 1
                     continue
-                seen.add(ident)
+                seen.add(who)
                 cols = [*values, "created", "updated", "uid"]
                 self.db.execute(f"INSERT INTO contacts ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                                 [*values.values(), stamp, stamp, new_uid()])
@@ -671,6 +703,7 @@ class Store:
         if target.exists():
             return None
         part = target.with_suffix(".part")
+        part.unlink(missing_ok=True)                # 쓰다 만 것이 남아 있으면 그 위에 쓰지 못한다
         self.backup(part)
         part.replace(target)
         for old in sorted(folder.glob("worknote_????????.db"))[:-keep]:

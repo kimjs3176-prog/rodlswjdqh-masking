@@ -56,6 +56,18 @@ def test_once_a_day_and_never_writes(home, tmp_path, monkeypatch):
     assert remind.run(show, date(2026, 12, 24)) == 0
 
 
+def test_failed_notice_is_tried_again(home, tmp_path):
+    home.add("actions", meeting_id=0, task="오늘 일", due="2026-12-22")
+    assert remind.run(lambda *text: "fail", TUE) == 0 and remind.run(lambda *text: "gone", TUE) == 1
+
+
+def test_data_on_a_server_share():
+    from pathlib import PureWindowsPath
+
+    assert remind._uri(PureWindowsPath(r"\\server\users$\김\worknote.db")).startswith("file:////server/users%24/")
+    assert remind._uri(PureWindowsPath(r"C:\Users\a b\worknote.db")) == "file:///C:/Users/a%20b/worknote.db?mode=ro"
+
+
 def test_two_at_the_same_moment(home):
     """켤 때와 정한 시각의 것이 한꺼번에 불려도 알림은 하나."""
     import threading

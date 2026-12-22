@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -30,11 +31,17 @@ _ISO = re.compile(r"\d{4}-\d\d-\d\d")
 
 # ---------------------------------------------------------------- 무엇을 알릴지
 
+def _uri(db: Path) -> str:
+    """읽기만 하는 주소. 자료 폴더가 회사 서버(\\\\server\\share)에 있어도 열리게 서버 이름은 경로에 넣는다."""
+    path = Path(db).as_posix()
+    return f"file://{'' if path.startswith('/') else '/'}{urllib.parse.quote(path, safe='/:')}?mode=ro"
+
+
 def pending(db: Path, today: date) -> dict[str, list[str]]:
     """기한이 지난 일, 오늘까지인 일, 다음 날까지인 일. 금요일과 토요일에는 월요일까지 본다."""
     soon = today + timedelta(days={4: 3, 5: 2}.get(today.weekday(), 1))
     out: dict[str, list[str]] = {"late": [], "today": [], "soon": []}
-    link = sqlite3.connect(f"{Path(db).resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+    link = sqlite3.connect(_uri(db), uri=True, timeout=5)
     try:
         for task, due in link.execute("SELECT task, due FROM actions WHERE done = 0 AND trim(task) <> '' ORDER BY due, id"):
             if _ISO.fullmatch(due or "") and due <= soon.isoformat():
@@ -94,7 +101,11 @@ def run(show=None, today: date | None = None) -> int:
         return 0
     if text is None or not _claim(folder, today):
         return 0
-    if (show or notify)(*text) == "click":
+    end = (show or notify)(*text)
+    if end == "fail":                       # 띄우지 못했으면 다음 차례에 다시 해 본다
+        (folder / f"reminded-{today.isoformat()}").unlink(missing_ok=True)
+        return 0
+    if end == "click":
         open_app()
     return 1
 

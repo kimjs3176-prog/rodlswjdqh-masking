@@ -100,22 +100,31 @@ def acquire_lock(folder: Path):
     return handle
 
 
+def _is_broken(e: sqlite3.Error) -> bool:
+    """자료 파일이 정말 망가졌는지. 디스크가 찼거나, 읽기 전용이거나, 다른 프로그램이 잡고 있는 것은 망가진 것이 아니다."""
+    return (getattr(e, "sqlite_errorcode", 0) or 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
 def open_store(folder: Path) -> tuple[Store, str]:
-    """자료를 연다. 파일이 망가졌으면 옆으로 치워 두고 가장 새 자동 백업으로 되돌린다. (자료, 화면에 알릴 말)"""
+    """자료를 연다. 멀쩡한 파일을 열지 못하는 형편이면(디스크 가득 참 등) 손대지 않고 오류를 그대로 낸다. 파일이 망가졌으면 옆으로 치워 두고 가장 새 자동 백업으로 되돌린다. (자료, 화면에 알릴 말)"""
     path = folder / "worknote.db"
     store = None
     try:
         store = Store(path)
         if store.db.execute("PRAGMA quick_check").fetchone()[0] == "ok":
             return store, ""
-    except sqlite3.DatabaseError:
-        pass
+    except sqlite3.DatabaseError as e:
+        if not _is_broken(e):
+            if store is not None:
+                store.close()
+            raise
     if store is not None:
         store.close()
     aside = folder / f"worknote_망가짐_{datetime.now():%Y%m%d_%H%M%S}.db"
     path.replace(aside)
-    for leftover in ("worknote.db-journal", "worknote.db-wal", "worknote.db-shm"):
-        (folder / leftover).unlink(missing_ok=True)
+    for tail in ("-journal", "-wal", "-shm"):   # 치워 둔 파일을 나중에 살려 볼 수 있게 딸린 파일도 함께 둔다
+        if (folder / f"worknote.db{tail}").exists():
+            (folder / f"worknote.db{tail}").replace(folder / f"{aside.name}{tail}")
     store = Store(path)
     for backup in store.backups():
         if not backup["auto"]:
@@ -158,7 +167,12 @@ def run() -> int:
             time.sleep(0.25)
         tell("서무비서가 이미 켜져 있는데 응답하지 않습니다.\n잠시 뒤 다시 실행해 주세요. 계속 그러면 PC 를 다시 시작해 주세요.")
         return 0
-    store, notice = open_store(folder)
+    try:
+        store, notice = open_store(folder)
+    except (sqlite3.Error, OSError) as e:
+        tell("자료 파일을 열지 못해 켜지 않았습니다. 자료는 그대로 있습니다.\n디스크에 빈 자리가 있는지, 백업·동기화 프로그램이 파일을 쓰는 중인지 확인하고 다시 실행해 주세요.\n\n"
+             f"{folder / 'worknote.db'}\n({e})")
+        return 1
     if updates.cleanup_old() and not notice:                # 지난 업데이트에서 남은 옛 exe
         notice = f"서무비서 {__version__} 으로 업데이트했습니다."
 

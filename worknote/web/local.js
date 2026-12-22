@@ -132,9 +132,10 @@
     const raw = text.trim();
     if (!/^[\d\s\-.()]+$/.test(raw)) return raw;
     const d = raw.replace(/\D/g, '');
-    if (d.startsWith('050')) return raw;
+    const groups = raw.match(/\d+/g) || [];
+    if (d.startsWith('050') || (groups.length > 1 && groups.at(-1).length < 4)) return raw;      // 뒤에 내선이 붙은 번호도 그대로
     if (d.startsWith('02') && (d.length === 9 || d.length === 10)) return `02-${d.slice(2, -4)}-${d.slice(-4)}`;
-    if (d.startsWith('0') && (d.length === 10 || d.length === 11)) return `${d.slice(0, 3)}-${d.slice(3, -4)}-${d.slice(-4)}`;
+    if (d.startsWith('0') && !d.startsWith('02') && (d.length === 10 || d.length === 11)) return `${d.slice(0, 3)}-${d.slice(3, -4)}-${d.slice(-4)}`;
     if (d.startsWith('1') && d.length === 8) return `${d.slice(0, 4)}-${d.slice(4)}`;
     return raw;
   }
@@ -333,7 +334,12 @@
   // 아직 PC 로 보내지 않은 것이 언제부터 있는지 적어 둔다 (첫 화면의 보관 알림에 쓴다). PC 에서 받아 합친 것은 세지 않는다
   let lastEdit = '';
   async function setSetting(key, value) { D.settings[key] = value; await tx(['settings'], (s) => s('settings').put({ key, value })); }
-  async function touched() { lastEdit = now(); if (!D.settings.unsent_since) await setSetting('unsent_since', lastEdit); }
+  // 다른 탭에서 고쳤으면 이 탭으로 돌아올 때 새로 읽는다
+  const line = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('worknote');
+  let stale = false;
+  if (line) line.onmessage = () => { stale = true; };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && stale) location.reload(); });
+  async function touched() { line?.postMessage(1); lastEdit = now(); if (!D.settings.unsent_since) await setSetting('unsent_since', lastEdit); }
 
   // ---------------------------------------------------------------- 기능 (server.py 의 do_* 와 같은 이름)
   const H = {
@@ -346,8 +352,13 @@
     async add(b) { const rec = await add(table(b), b.values); await touched(); return copyOf(rec); },
     async update(b) {
       const t = table(b), rec = find(t, +b.id) || fail('이미 지워진 항목입니다.');
-      Object.assign(rec, clean(t, b.values, true), { updated: now() });
-      await put(t, rec);
+      const values = { ...clean(t, b.values, true), updated: now() };
+      let there = true;
+      await tx([t], (s) => {                     // 다른 탭에서 고친 것을 덮지 않게, 저장된 것을 다시 읽어 고친 칸만 바꾼다
+        const old = s(t).get(rec.id);
+        old.onsuccess = () => { if (old.result) s(t).put(Object.assign(rec, old.result, values)); else there = false; };
+      });
+      if (!there) fail('다른 탭에서 지운 항목입니다.');
       await touched();
       return copyOf(rec);
     },
