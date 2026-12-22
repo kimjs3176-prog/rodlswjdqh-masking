@@ -837,7 +837,7 @@ function contactsPage(id) {
 function mailChip(people, label, least = 1) {
   const list = [...new Set(people.map((c) => c.email.trim()).filter((m) => /^[^\s@;,]+@[^\s@;,]+$/.test(m)))], none = people.filter((c) => !c.email.trim()).length;
   return list.length < least ? null : h('button', { class: 'chip', type: 'button', 'data-mails': list.length, title: `메일의 받는 사람 칸에 붙여 넣으세요${none ? `. ${none}명은 메일 주소가 없습니다` : ''}`,
-    onclick: () => copy(list.join('; '), `${list.length}명의 메일 주소를${none ? ` (${none}명은 주소 없음)` : ''}`) }, label(list.length));
+    onclick: () => copy(list.join('; '), `${none ? `주소가 없는 ${none}명을 빼고 ` : ''}${list.length}명의 메일 주소를`) }, label(list.length));
 }
 function mergeChip() {                           // 여러 번 가져와 같은 사람이 겹쳤을 때만 나온다
   const n = People.twins(S.contacts).reduce((sum, g) => sum + g.rest.length, 0);
