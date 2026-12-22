@@ -16,7 +16,7 @@ from typing import Iterable
 import pymupdf as fitz
 
 from . import ocr
-from .patterns import MANUAL_KIND, column_kind, column_pieces, find_pii, goes_on, is_filled, kind_label, looks_unsure, mask_text, starts_table
+from .patterns import MANUAL_KIND, column_kind, column_pieces, find_pii, goes_on, is_filled, kind_label, looks_unsure, Match, mask_text, starts_table
 
 MAX_OCR_PASSES = 3
 SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx", ".docx", ".docm", ".pptx", ".pptm")
@@ -31,6 +31,7 @@ class MaskOptions:
     color: tuple[float, float, float] = (0, 0, 0)
     clear_metadata: bool = True              # 작성자 등 문서 속성 삭제
     ocr: bool = True                         # 스캔(이미지) 쪽을 글자 인식으로 처리
+    guess: bool = False                      # True: '성명' 열에서 이름인지 알 수 없는 칸도 가림
     exceptions: list[str] = field(default_factory=list)  # 가리지 않을 값 (기관 대표번호 등)
 
 
@@ -96,18 +97,28 @@ def detect(text: str, opts: "MaskOptions", prev: str | None = None, column: str 
         for m in find_pii(piece, opts.kinds, (), (), opts.exceptions, label):
             if not any(m.start + at < o.end and o.start < m.end + at for o in matches):
                 matches.append(replace(m, start=m.start + at, end=m.end + at, mask_start=m.mask_start + at, mask_end=m.mask_end + at))
+    if opts.guess:
+        for start, piece in list(_unsure(opts, column, text, matches)):
+            matches.append(Match("name", start, start + len(piece), start + 1, start + len(piece), piece))
     return matches
 
 
-def note_unsure(result: MaskResult, opts: "MaskOptions", kind: str | None, text: str, where: str, matches=()) -> None:
-    """'성명' 열의 칸에서 이름일지도 모르는데 가리지 않은 것을 적어 둔다. 한 칸에 여럿이면 하나씩 본다."""
+def _unsure(opts: "MaskOptions", kind: str | None, text: str, matches):
+    """'성명' 열의 칸에서 이름일지도 모르는데 찾지 못한 글 (시작 자리, 글). 한 칸에 여럿이면 하나씩 본다."""
     if kind != "name" or not (opts.kinds is None or "name" in opts.kinds) or len(text) > 200:
         return
     for m in re.finditer(r"[^,，/·;&\n]+", text):
         if any(x.kind in ("name", MANUAL_KIND) and x.start < m.end() and m.start() < x.end for x in matches):
             continue
-        rest = "".join(" " if any(x.start <= at < x.end for x in matches) else text[at] for at in range(m.start(), m.end())).strip()
-        if looks_unsure(kind, rest) and rest not in (opts.exceptions or ()):
+        rest = "".join(" " if any(x.start <= at < x.end for x in matches) else text[at] for at in range(m.start(), m.end()))
+        if looks_unsure(kind, rest.strip()) and rest.strip() not in (opts.exceptions or ()):
+            yield m.start() + len(rest) - len(rest.lstrip()), rest.strip()
+
+
+def note_unsure(result: MaskResult, opts: "MaskOptions", kind: str | None, text: str, where: str, matches=()) -> None:
+    """'성명' 열의 칸에서 이름일지도 모르는데 가리지 않은 것을 적어 둔다."""
+    if not opts.guess:
+        for _, rest in _unsure(opts, kind, text, matches):
             result.unsure.append((where, rest[:2 if len(rest) > 3 else 1] + "*" * min(6, len(rest) - (2 if len(rest) > 3 else 1))))
 
 
@@ -115,7 +126,7 @@ def _tell_unsure(result: MaskResult) -> MaskResult:
     if result.unsure:
         shown = ", ".join(f"{where} ‘{text}’" for where, text in result.unsure[:5])
         rest = f" 외 {len(result.unsure) - 5}곳" if len(result.unsure) > 5 else ""
-        result.notes.append(f"‘성명’ 열에 이름인지 알 수 없어 그대로 둔 칸이 {len(result.unsure)}곳 있습니다. 이름이면 ‘더 가릴 말’에 적고 다시 해 주세요: {shown}{rest}")
+        result.notes.append(f"‘성명’ 열에 이름인지 알 수 없어 그대로 둔 칸이 {len(result.unsure)}곳 있습니다. 이름이면 ‘더 가릴 말’에 적거나 ‘이름인지 알 수 없는 칸도 가리기’를 켜고 다시 해 주세요: {shown}{rest}")
     return result
 
 
@@ -261,15 +272,17 @@ def _columns(blocks: list, carry: list | None = None, forms: list | None = None,
                 break                      # 표가 끝나고 본문이 이어진다
             if named:
                 found.setdefault(i, {})[start] = kind
+                if passed is not None:
+                    passed.append((kind, part, i, start))       # 한 칸에 여럿이면 그중에도 있을 수 있다
                 near = True
                 if passed is not None:
-                    passed += [x[:2] for x in odd]              # 이름과 이름 사이에 낀 것만. 표 아래의 글은 아니다
+                    passed += [x[:4] for x in odd]              # 이름과 이름 사이에 낀 것만. 표 아래의 글은 아니다
                 odd = []
             else:
-                odd.append((kind, part, in_row(box)))
+                odd.append((kind, part, i, start, in_row(box)))
             bottom = box.y1
         if passed is not None and (near or not before):
-            passed += [x[:2] for x in odd if x[2]]      # 옆 칸에도 글이 있으면 표의 줄이다
+            passed += [x[:4] for x in odd if x[4]]      # 옆 칸에도 글이 있으면 표의 줄이다
         if done:
             if near and lowest - bottom < 6 * tall:
                 ended.append((kind, head))
@@ -304,7 +317,11 @@ def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = N
     blocks = list(_page_lines(page, textpage))
     texts = [b[0] for b in blocks]
     bounds = [_bbox(b[1]) for b in blocks]
+    passed = [] if passed is None else passed
     columns = _columns(blocks, carry, forms, passed)
+    if opts.guess:
+        for kind, _, i, start in passed:
+            columns.setdefault(i, {}).setdefault(start, kind)
     for i, (text, boxes, lines) in enumerate(blocks):
         prev = _left_neighbor(texts, bounds, i) if "\n" not in text else None
         matches = detect(text, opts, prev)
@@ -394,8 +411,8 @@ def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
                     hits.append((m, rects))
             has_text = True
 
-    for kind, text in passed:
-        note_unsure(result, opts, kind, text, f"{number}쪽")
+    for kind, text, _, _ in passed:
+        note_unsure(result, opts, kind, text, f"{number}쪽", detect(text, opts, None, kind))
     result.form_labels += [(page.number, r) for r in forms[known:]]
     if not has_text and page.get_image_info():
         result.image_only_pages.append(number)
@@ -683,6 +700,7 @@ def mask_pdf(
         _doc_extras(doc, opts, result, apply=True)
 
         overrides = overrides or {}
+        sure = replace(opts, guess=False)      # 이름을 지운 표는 짐작이 달라지므로, 다시 볼 때는 짐작하지 않는다
         # 꺼 둔 레이어·잘라 낸 영역 밖의 글도 찾아 지운다 (저장 전에 쪽 영역은 되돌림)
         state = _reveal(doc)
         for page in doc:
@@ -694,7 +712,7 @@ def mask_pdf(
             # 스캔 쪽은 가린 뒤 다시 인식해서, 처음에 놓친 것이 보이면 또 가린다
             for attempt in range(MAX_OCR_PASSES):
                 scratch = result if attempt == 0 else MaskResult(source=src, output=None)
-                hits = [h for h in _scan_page(page, opts, scratch) if not _all_covered(h[1], rects)]
+                hits = [h for h in _scan_page(page, opts if attempt == 0 else sure, scratch) if not _all_covered(h[1], rects)]
                 is_ocr = page.number + 1 in result.ocr_pages
                 if attempt == 0:
                     # 사람이 뺀 곳은 이미 처리된 자리로 본다 (가리지 않고 재검사에서도 세지 않음).
@@ -726,7 +744,7 @@ def mask_pdf(
             if is_ocr and not clean:
                 scratch = MaskResult(source=src, output=None)
                 result.remaining += sum(
-                    not _all_covered(r, rects) for _, r in _scan_page(page, opts, scratch)
+                    not _all_covered(r, rects) for _, r in _scan_page(page, sure, scratch)
                 )
 
         _restore(doc, state)
@@ -798,7 +816,12 @@ def _count_remaining(path: Path, opts: MaskOptions, done: dict[int, list[fitz.Re
         left = _doc_extras(doc, opts, scratch, apply=False) + len(scratch.findings)
         _reveal(doc)  # 가릴 때와 같은 좌표·같은 범위로 검사
         for page in doc:
-            for m, r in _scan_page(page, opts, scratch):
+            hits = _scan_page(page, replace(opts, guess=False), scratch)
+            if opts.guess:                     # 이름을 지운 표는 짐작이 달라진다. 처음에 찾았던 값이 남았을 때만 센다
+                known = {(m.start, m.text) for m, _ in hits}
+                hits += [(m, r) for m, r in _hits(page, opts) if m.kind == "name" and (m.start, m.text) not in known
+                         and _squeeze(m.text) in before.get(page.number, ())]
+            for m, r in hits:
                 if _all_covered(r, spared.get(page.number, [])):
                     continue
                 # 일부만 가리면 남긴 글자끼리 이어져 또 찾힌다 ('홍길동' → '홍동'). 원래 값 그대로인 것만 덜 지워진 것이다

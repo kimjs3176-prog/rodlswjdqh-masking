@@ -1890,13 +1890,13 @@ function maskPanel(panel) {
       const saved = own.moved ? own : { ...r.previous, ...Object.fromEntries(Object.entries(own).filter(([, v]) => v !== '')) };
       view.kinds = r.kinds;
       view.on = new Set(Array.isArray(saved.kinds) ? saved.kinds.filter((k) => r.kinds.some(([c]) => c === k)) : r.kinds.filter((k) => k[2]).map((k) => k[0]));
-      Object.assign(view, { partial: !!saved.partial, meta: saved.clear_metadata !== false, ocr: saved.ocr !== false,
+      Object.assign(view, { partial: !!saved.partial, guess: !!saved.guess, meta: saved.clear_metadata !== false, ocr: saved.ocr !== false,
         keywords: saved.keywords || '', exceptions: saved.exceptions || '', outDir: saved.out_dir || '' });
       if (panel.isConnected) maskPanel(panel);
     }).catch((e) => fill(panel, h('p', { class: 'sub' }, e.message)));
     return;
   }
-  const save = () => setting('mask_options', JSON.stringify({ kinds: [...view.on], partial: view.partial, clear_metadata: view.meta, ocr: view.ocr,
+  const save = () => setting('mask_options', JSON.stringify({ kinds: [...view.on], partial: view.partial, guess: view.guess, clear_metadata: view.meta, ocr: view.ocr,
     keywords: view.keywords, exceptions: view.exceptions, out_dir: view.outDir, moved: true })).catch(() => {});
   const words = (text) => text.split(/[,\n]/).map((w) => w.trim()).filter(Boolean);
 
@@ -1918,6 +1918,7 @@ function maskPanel(panel) {
     h('div', { class: 'line' }, h('span', null, '두고 볼 값'), text('exceptions', '가리지 않을 값', '가리지 않을 값 (예: 기관 대표번호 02-1234-5678)')),
     h('div', { class: 'line' }, h('span', null, '방법'), h('div', { class: 'checks' },
       check('partial', '일부만 가리기 (주민번호 뒷자리 등)', '알아볼 수 있게 앞부분은 남기고 나머지만 가립니다'),
+      check('guess', '이름인지 알 수 없는 칸도 가리기 (외국인 이름 등)', '표의 ‘성명’ 열에서 이름인지 확실하지 않아 결과에 알리기만 하던 칸도 가립니다. 이름이 아닌 말도 가려질 수 있습니다'),
       check('meta', '작성자 같은 문서 정보도 지우기', '파일 속성의 작성자·마지막 저장한 사람 등을 지웁니다'),
       check('ocr', '스캔한 쪽은 글자 인식으로 찾기', '그림으로만 된 쪽(스캔)의 글자를 인식해서 찾습니다. 시간이 더 걸립니다'))),
     h('div', { class: 'line' }, h('span', null, '저장 위치'), outLine));
@@ -1936,7 +1937,7 @@ function maskPanel(panel) {
 
   function start(tool, targets) {
     if (!view.on.size && !words(view.keywords).length) { toast('가릴 항목을 하나 이상 고르거나 더 가릴 말을 적어 주세요'); return; }
-    const options = { kinds: [...view.on], keywords: words(view.keywords), exceptions: words(view.exceptions), partial: view.partial, clear_metadata: view.meta, ocr: view.ocr, out_dir: view.outDir };
+    const options = { kinds: [...view.on], keywords: words(view.keywords), exceptions: words(view.exceptions), partial: view.partial, guess: view.guess, clear_metadata: view.meta, ocr: view.ocr, out_dir: view.outDir };
     runDocJob(view, tool, options, (r) => {
       const done = r.items.filter((i) => i.status === '완료');
       for (const f of view.files) if (f.picks && f.result?.stamp && f.result.stamp !== f.picks.stamp) f.picks = null;     // 파일이 바뀌어 고른 자리가 맞지 않는다
@@ -1951,7 +1952,7 @@ function maskPanel(panel) {
     }, targets);
   }
 
-  const needsLook = (r) => r.remaining > 0 || r.image_only_pages.length > 0 || !!r.ocr_error || r.ocr_pages.length > 0;
+  const needsLook = (r) => r.remaining > 0 || r.unsure > 0 || r.image_only_pages.length > 0 || !!r.ocr_error || r.ocr_pages.length > 0;
   const lookNotes = (r) => [
     r.remaining ? `다시 검사했더니 ${r.remaining}건이 남아 있습니다. 결과 파일을 꼭 확인하세요.` : '',
     r.image_only_pages.length ? `글자 정보가 없는 쪽(스캔 그림): ${r.image_only_pages.join(', ')}쪽 — 찾지 못했을 수 있으니 직접 확인하세요.` : '',
@@ -1962,7 +1963,7 @@ function maskPanel(panel) {
     const r = f.result;
     const status = f.status === '처리 중' ? f.message
       : f.status === '완료' ? (r.scanned ? (r.total ? `${r.total}건 찾음 (아직 가리지 않음)` : '찾은 개인정보가 없습니다') : (r.total ? `${r.total}건 가림` : '가릴 것이 없어 정리만 했습니다'))
-          + (r.remaining ? ` · ${r.remaining}건 남음` : needsLook(r) ? ' · 확인 필요' : '') + (r.scanned ? picksText(f) : r.skipped ? ` · 뺀 ${r.skipped}곳은 가리지 않음` : '')
+          + (r.remaining ? ` · ${r.remaining}건 남음` : '') + (r.unsure ? ` · 이름인지 알 수 없는 칸 ${r.unsure}곳은 그대로 둠` : !r.remaining && needsLook(r) ? ' · 확인 필요' : '') + (r.scanned ? picksText(f) : r.skipped ? ` · 뺀 ${r.skipped}곳은 가리지 않음` : '')
         : f.status === '오류' ? f.error : f.status;
     const counts = r ? r.counts.slice(0, 3).map(([k, n]) => `${k} ${n}`).join(' · ') + (r.counts.length > 3 ? ` 외 ${r.counts.length - 3}종` : '') : '';
     const open = view.open === f.path;

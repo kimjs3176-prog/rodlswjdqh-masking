@@ -397,3 +397,42 @@ def test_list_goes_on_after_blank_rows_and_a_wide_note(tmp_path):
     with fitz.open(tmp_path / "o.pdf") as out:
         text = out[0].get_text()
     assert "새로 참여한" in text and not any(n in text for n in ("김가람", "이나래", "박다온"))
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_guess_masks_unsure_cells(tmp_path, partial):
+    opts = MaskOptions(ocr=False, guess=True, partial=partial)
+    rows = [["연번", "성명", "부서"], ["1", "김가람", "총무"], ["2", "Nguyen Van An", "총무"], ["3", "바트바야르", "총무"], ["4", "공석", "총무"], ["5", "이나래, 쩐반득", "총무"], ["6", "박다온", "총무"]]
+    wb = Workbook()
+    for row in rows:
+        wb.active.append(row)
+    wb.save(tmp_path / "a.xlsx")
+    doc = fitz.open()
+    page = doc.new_page()
+    for y, row in enumerate(rows):
+        for x, t in enumerate(row):
+            page.insert_text((60 + x * 200, 60 + y * 24), t, fontname="korea", fontsize=11)
+    doc.save(tmp_path / "a.pdf")
+    for ext in ("xlsx", "pdf"):
+        r = mask_file(tmp_path / f"a.{ext}", tmp_path / f"o.{ext}", opts)
+        assert r.remaining == 0 and not r.unsure and not any("알 수 없어" in n for n in r.notes)
+        if ext == "pdf":
+            with fitz.open(tmp_path / "o.pdf") as out:
+                text = out[0].get_text()
+        else:
+            text = "\n".join(str(c.value) for row in load_workbook(tmp_path / "o.xlsx").active.iter_rows() for c in row)
+        assert "공석" in text and text.count("총무") == 6
+        assert not any(n in text for n in ("가람", "guyen", "바야르", "나래", "반득", "다온")), text
+        assert not partial or "바" in text
+        r = mask_file(tmp_path / f"a.{ext}", tmp_path / f"p.{ext}", MaskOptions(ocr=False, partial=partial))
+        assert len(r.unsure) == 3 and any("알 수 없는 칸도 가리기" in n for n in r.notes)
+
+
+def test_guess_does_not_count_row_labels_as_left(tmp_path):
+    doc = fitz.open()
+    page = doc.new_page()
+    for y, row in enumerate([["성명", "부서"], ["최마루", "총무팀"], ["방법", "온라인"], ["동행자", "인다빈"]]):
+        for x, t in enumerate(row):
+            page.insert_text((60 + x * 110, 60 + y * 24), t, fontname="korea", fontsize=11)
+    doc.save(tmp_path / "a.pdf")
+    assert mask_file(tmp_path / "a.pdf", tmp_path / "o.pdf", MaskOptions(ocr=False, guess=True)).remaining == 0

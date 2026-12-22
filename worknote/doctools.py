@@ -192,7 +192,7 @@ def mask_options(options: dict):
     kinds = options.get("kinds")
     kinds = None if kinds is None else [k for k in kinds if k in KINDS]
     return MaskOptions(kinds=kinds, keywords=words("keywords"), exceptions=words("exceptions"),
-                       partial=bool(options.get("partial")), clear_metadata=options.get("clear_metadata", True) is not False,
+                       partial=bool(options.get("partial")), guess=bool(options.get("guess")), clear_metadata=options.get("clear_metadata", True) is not False,
                        ocr=options.get("ocr", True) is not False)
 
 
@@ -223,7 +223,7 @@ def _mask_dict(result, scanned: bool) -> dict:
         "findings": [{"where": f.where or (f"{f.page}쪽" if f.page else ""), "kind": kind_label(f.kind), "value": f.preview}
                      for f in result.findings[:MAX_FINDINGS]],
         "ocr_pages": list(result.ocr_pages), "image_only_pages": list(result.image_only_pages),
-        "ocr_error": result.ocr_error, "notes": list(result.notes), "remaining": result.remaining, "skipped": result.skipped,
+        "ocr_error": result.ocr_error, "notes": list(result.notes), "remaining": result.remaining, "unsure": len(result.unsure), "skipped": result.skipped,
     }
 
 
