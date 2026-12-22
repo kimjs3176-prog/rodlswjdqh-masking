@@ -56,6 +56,29 @@ jobs:
           $p = Start-Process -FilePath dist\WorkNote.exe -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "한글 경로 selftest 실패 (exit $($p.ExitCode))" }
 
+      - name: 업데이트 뒤 다시 켜지는지 확인 (옛 버전이 켤 때, 새 버전이 켤 때)
+        shell: pwsh
+        run: |
+          foreach ($flag in "--selftest-old-update", "--selftest-update") {
+            $dir = Join-Path $env:RUNNER_TEMP "update$flag"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $env:WORKNOTE_HOME = $dir
+            $env:PDF_MASKER_HOME = Join-Path $dir "pm"
+            Start-Process -FilePath dist\WorkNote.exe -ArgumentList $flag -Wait:$false
+            $mark = Join-Path $dir "running.json"
+            for ($i = 0; $i -lt 120 -and -not (Test-Path $mark); $i++) { Start-Sleep -Milliseconds 500 }
+            if (-not (Test-Path $mark)) { throw "$flag : 다시 켜지지 않음" }
+            Start-Sleep -Seconds 6
+            $info = Get-Content $mark -Raw | ConvertFrom-Json
+            $base = "http://127.0.0.1:$($info.port)"
+            foreach ($path in "/?t=$($info.token)", "/app.js", "/fonts/PretendardVariable.woff2") {
+              $r = Invoke-WebRequest "$base$path" -TimeoutSec 15 -UseBasicParsing
+              if ($r.StatusCode -ne 200 -or $r.RawContentLength -lt 1000) { throw "$flag : $path 를 읽지 못함" }
+            }
+            Write-Host "$flag : 정상"
+            Stop-Process -Id $info.pid -Force
+          }
+
       - name: 체크섬 만들기
         shell: pwsh
         run: |

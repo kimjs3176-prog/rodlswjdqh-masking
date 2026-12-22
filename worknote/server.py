@@ -595,7 +595,11 @@ class Handler(BaseHTTPRequestHandler):
             if not self._allowed(token):
                 return self._send(403, "업무수첩 프로그램을 실행해서 열어 주세요.".encode(), MIME[".txt"])
             self.api.alive()
-            page = (WEB / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", self.api.token)
+            try:
+                page = (WEB / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", self.api.token)
+            except OSError:                             # 임시 폴더가 지워졌다: 빈 화면 대신 할 일을 알리고, 다시 켤 수 있게 끝낸다
+                self.api.bye_at = time.monotonic()
+                return self._send(500, "업무수첩의 화면 파일을 읽지 못했습니다. 이 창을 닫고 10초 뒤에 업무수첩을 다시 실행해 주세요. 적어 둔 자료는 그대로 있습니다.".encode(), MIME[".txt"])
             return self._send(200, page.encode("utf-8"), MIME[".html"], {
                 "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"})
         if url.path.startswith("/download/"):

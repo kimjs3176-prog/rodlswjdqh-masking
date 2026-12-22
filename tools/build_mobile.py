@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from worknote import __version__  # noqa: E402
 
 ICONS = ["icon-32.png", "icon-192.png", "icon-512.png", "apple-touch-icon.png"]      # tools/make_icons.py 가 그린 것
-FILES = ["app.css", "app.js", "vault.js", "ink.js", "local.js", *ICONS, "fonts/PretendardVariable.woff2", "fonts/OFL.txt"]
+FILES = ["app.css", "app.js", "vault.js", "ink.js", "office.js", "officepage.js", "local.js", *ICONS, "fonts/PretendardVariable.woff2", "fonts/OFL.txt"]
 BG = "#F2F3EE"
 
 CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; "

@@ -1,7 +1,45 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """업무수첩을 exe 로 묶을 때의 시작점. 더블클릭하면 창이 열린다."""
 
+import os
+import subprocess
 import sys
+
+
+def clean_env() -> dict:
+    """묶인 exe 가 자기 자신을 다시 켤 때 쓸 환경.
+
+    PyInstaller 는 exe 가 켠 같은 exe 를 '딸린 프로세스'로 보고 풀어 둔 임시 폴더(_MEI…)를 함께 쓰게 한다.
+    앞 프로그램이 끝나며 그 폴더를 지우면 화면 파일이 사라지므로, 물려받은 표시를 떼고 새로 풀게 한다.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI_", "_MEIPASS"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
+def restart_clean() -> bool:
+    """1.9.0 까지의 업데이트가 켠 프로그램이면(앞 프로그램의 임시 폴더를 물려받았다) 곧바로 깨끗하게 다시 켠다.
+
+    임시 폴더가 지워지는 중일 수 있으므로 다른 모듈을 불러오기 전에 부른다.
+    """
+    if not getattr(sys, "frozen", False) or "--after-update" not in sys.argv or "--clean" in sys.argv:
+        return False
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen([sys.executable, "--after-update", "--clean"], cwd=os.path.dirname(sys.executable), env=clean_env(), close_fds=True, creationflags=flags)
+    except OSError:
+        return False
+    return True
+
+
+def play_old() -> int:
+    """빌드 검증용: 1.9.0 까지의 방식 그대로 자기를 다시 켜고 끝난다. 다시 켜진 프로그램의 화면이 나와야 한다."""
+    import time
+
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen([sys.executable, "--after-update"], cwd=os.path.dirname(sys.executable), close_fds=True, creationflags=flags)
+    time.sleep(3)
+    return 0
 
 
 def selftest() -> int:
@@ -158,7 +196,7 @@ def selftest() -> int:
         try:
             with urllib.request.urlopen(f"{base}/?t={api.token}", timeout=10) as r:
                 page = r.read().decode("utf-8")
-            for name in ("app.js", "app.css", "fonts/PretendardVariable.woff2"):
+            for name in ("app.js", "office.js", "officepage.js", "app.css", "fonts/PretendardVariable.woff2"):
                 with urllib.request.urlopen(f"{base}/{name}", timeout=10) as r:
                     if len(r.read()) < 1000:
                         return 6
@@ -175,6 +213,17 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
+    if restart_clean():
+        sys.exit(0)
+    if "--selftest-old-update" in sys.argv:
+        sys.exit(play_old())
+    if "--selftest-update" in sys.argv:
+        from pathlib import Path
+
+        from worknote.updates import launch
+
+        launch(Path(sys.executable))
+        sys.exit(0)
     if "--selftest" in sys.argv:
         sys.exit(selftest())
     from worknote.app import run

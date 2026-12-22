@@ -1,6 +1,7 @@
 """업무수첩(worknote)의 저장·찾기 시험. 창은 띄우지 않는다."""
 
 import os
+import re
 import shutil
 import threading
 import time
@@ -1582,6 +1583,22 @@ def test_mobile_build(tmp_path):
     assert all((out / f).is_file() for f in cached if f != "./") and __version__ in sw
 
 
+def test_office_tools():
+    """사무 도구: 셈법 시험(node)과, 공개 저장소에 특정 기관 이름이 섞이지 않았는지."""
+    root = Path(__file__).resolve().parent.parent
+    index = (root / "worknote" / "web" / "index.html").read_text("utf-8")
+    assert index.index("office.js") < index.index("officepage.js") < index.index('"app.js"')
+    for path in (root / "worknote" / "web" / "office.js", root / "worknote" / "web" / "officepage.js", root / "tests" / "js" / "office.test.mjs"):
+        assert not re.search(r"koat|농업기술진흥|농진원|서무비서", path.read_text("utf-8"), re.I), path.name
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 가 없어 셈법 시험은 건너뜁니다")
+    done = subprocess.run([node, "--test", "tests/js/office.test.mjs"], cwd=root, capture_output=True, timeout=300)
+    assert done.returncode == 0, done.stdout.decode("utf-8", "replace")[-4000:]
+
+
 def test_organize_does_not_mistake_numbers_or_headings():
     today = _date(2026, 12, 22)
     r = _organize.organize_text("결정:\n- 60% 집행\n할 일: 예산 1.5억 확보\n할 일: 담당자 회의 준비\n□ 초안 1.9까지 담당 김민수\n남은 이야기", today)
@@ -1815,3 +1832,38 @@ def test_app_icons():
     assert (root / "icon.ico").read_bytes()[:4] == b"\0\0\1\0"
     for name in ("icon-32.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"):
         assert (root / "web" / name).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_restart_after_update_does_not_inherit_the_old_temp_folder(tmp_path, monkeypatch):
+    """업데이트 뒤 새 exe 가 앞 프로그램의 임시 폴더(곧 지워진다)를 물려받으면 화면이 빈다."""
+    import worknote_app
+    from worknote import updates
+
+    calls = []
+    monkeypatch.setattr("subprocess.Popen", lambda args, **kw: calls.append((args, kw)))
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", "old")
+    monkeypatch.setenv("_PYI_ARCHIVE_FILE", "WorkNote.exe")
+    updates.launch(tmp_path / "WorkNote.exe")
+    monkeypatch.setattr("sys.argv", ["WorkNote.exe", "--after-update"])
+    assert worknote_app.restart_clean() is False                         # 파이썬으로 실행 중이면 그대로
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    assert worknote_app.restart_clean() is True                          # 옛 버전이 켰다: 깨끗하게 다시
+    for args, kw in calls:
+        assert args[1:] == ["--after-update", "--clean"]
+        assert kw["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1" and not [k for k in kw["env"] if k.startswith("_PYI_")]
+    assert len(calls) == 2
+    monkeypatch.setattr("sys.argv", ["WorkNote.exe", "--after-update", "--clean"])
+    assert worknote_app.restart_clean() is False and len(calls) == 2     # 끝없이 다시 켜지 않는다
+
+
+def test_missing_screen_files_are_explained(web, tmp_path, monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    from worknote import server as server_module
+
+    monkeypatch.setattr(server_module, "WEB", tmp_path / "지워진 폴더")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(f"{web.base}/?t={web.api.token}", timeout=5)
+    assert e.value.code == 500 and "다시 실행" in e.value.read().decode("utf-8")
+    assert web.api.bye_at is not None                                    # 곧 끝나서 다시 켤 수 있다
