@@ -17,7 +17,7 @@ import zlib
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect
-from .patterns import _KEEP, mask_text
+from .patterns import _KEEP, column_kind, column_prev, mask_text
 
 SUFFIX = ".hwpx"
 
@@ -68,6 +68,45 @@ def _mask_hwpx_attrs(xml: str, opts: MaskOptions, result: MaskResult, section: i
     return _HWPX_ATTRS.sub(fix, xml)
 
 
+_GRID = re.compile(r"<(/?)(?:[\w.\-]+:)?(tbl|tr|tc|cellAddr|gridSpan)\b([^>]*?)(/?)>")
+
+
+def _cell_places(xml: str) -> list[tuple[int, int, int]]:
+    """칸(<tc>)마다 (표 번호, 줄, 열). 한글은 칸에 적힌 주소를, 워드는 합친 칸의 폭을 따라 센다."""
+    places: list[list[int]] = []
+    tables: list[list[int]] = []          # [표 번호, 줄, 다음 열]
+    cells: list[list[int]] = []           # [places 의 자리, 폭]
+    count = 0
+    for m in _GRID.finditer(xml):
+        closing, name, attrs, empty = m.group(1) == "/", m.group(2), m.group(3), m.group(4) == "/"
+        if name == "tbl" and not empty:
+            if closing:
+                if tables:
+                    tables.pop()
+            else:
+                count += 1
+                tables.append([count, -1, 0])
+        elif name == "tr" and tables and not closing and not empty:
+            tables[-1][1] += 1
+            tables[-1][2] = 0
+        elif name == "tc" and tables and not empty:
+            if not closing:
+                places.append(tables[-1][:])
+                cells.append([len(places) - 1, 1])
+            elif cells:
+                _, span = cells.pop()
+                tables[-1][2] += span
+        elif name == "cellAddr" and cells:
+            col, row = re.search(r'colAddr="(\d+)"', attrs), re.search(r'rowAddr="(\d+)"', attrs)
+            if col and row:
+                places[cells[-1][0]][1:] = [int(row.group(1)), int(col.group(1))]
+        elif name == "gridSpan" and cells:
+            span = re.search(r'val="(\d+)"', attrs)
+            if span:
+                cells[-1][1] = int(span.group(1))
+    return [tuple(p) for p in places]
+
+
 def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, where: str,
               text_tags: tuple[str, ...] = ("t",)) -> str:
     """XML 글에서 개인정보를 찾아 기록하고, 가린 XML 을 돌려준다.
@@ -87,9 +126,26 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
         else:
             look(chars, set())
 
+    places = _cell_places(xml) if "tbl" in xml else []
+    seen_cells = 0
+    cell: list[tuple[int, int, int]] = []                  # 지금 들어 있는 칸 (표 안의 표를 위한 스택)
+    heads: dict[tuple[int, int], tuple[str, int]] = {}     # (표, 열) → (성명·생년월일·주소, 머리글이 있는 줄)
+
+    def under(text: str) -> str | None:
+        """'성명' 같은 머리글이 있는 열의 칸이면 그 이름표."""
+        if not cell or not text.strip():
+            return None
+        table, row, col = cell[-1]
+        kind = column_kind(text)
+        if kind:
+            heads[table, col] = (kind, row)
+            return None
+        kind, line = heads.get((table, col), (None, 0))
+        return column_prev(kind, text) if row > line else None
+
     def look(chars, known: set) -> set:
         text = "".join(c[0] for c in chars)
-        for m in detect(text, opts, prev[0]):
+        for m in detect(text, opts, under(text) or prev[0]):
             place = tuple(c[1] for c in chars[m.start:m.end])
             if place in known:
                 continue
@@ -124,6 +180,13 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
         if tag is None or raw.startswith(("<?", "<!")):
             continue
         closing, name, empty = tag.group(1) == "/", tag.group(2), tag.group(3) == "/"
+        if name == "tc" and not empty and places:
+            if closing:
+                if cell:
+                    cell.pop()
+            else:
+                cell.append(places[min(seen_cells, len(places) - 1)])
+                seen_cells += 1
         if name == "p" and not empty:
             if closing:
                 if paragraphs:

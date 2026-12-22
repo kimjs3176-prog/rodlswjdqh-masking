@@ -16,7 +16,7 @@ from typing import Iterable
 import pymupdf as fitz
 
 from . import ocr
-from .patterns import MANUAL_KIND, find_pii, kind_label, mask_text
+from .patterns import MANUAL_KIND, column_kind, column_prev, find_pii, kind_label, mask_text
 
 MAX_OCR_PASSES = 3
 SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx", ".docx", ".docm", ".pptx", ".pptm")
@@ -163,6 +163,37 @@ def _redact(page: fitz.Page, rects: list[fitz.Rect], color) -> None:
         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS, text=fitz.PDF_REDACT_TEXT_NONE)
 
 
+def _columns(blocks: list) -> dict[int, dict[int, str]]:
+    """표에서 '성명'·'생년월일' 머리글 아래로 이어진 줄: {글 덩어리 번호: {줄 시작 자리: 이름표}}.
+
+    머리글과 자리가 가로로 겹치고, 사이가 너무 벌어지지 않은 것만 잇는다.
+    """
+    lines = []
+    for i, (text, boxes, _) in enumerate(blocks):
+        start = 0
+        for part in text.split("\n"):
+            box = _bbox(boxes[start:start + len(part)])
+            if part.strip() and box is not None:
+                lines.append((i, start, part, box, column_kind(part)))
+            start += len(part) + 1
+    found: dict[int, dict[int, str]] = {}
+    for _, _, _, head, kind in [x for x in lines if x[4]]:
+        bottom, tall = head.y1, head.height
+        below = sorted((x for x in lines if x[3].y0 >= head.y1 - 1
+                        and min(x[3].x1, head.x1 + tall) - max(x[3].x0, head.x0 - tall) > 0.5 * min(x[3].width, head.width)),
+                       key=lambda x: x[3].y0)
+        for i, start, part, box, other in below:
+            if other or box.y0 - bottom > 5 * tall:
+                break                      # 다른 표의 머리글이거나 멀리 떨어진 글
+            label = column_prev(kind, part)
+            if label is None and kind == "name" and len(part.strip()) > 12:
+                break                      # 표가 끝나고 본문이 이어진다
+            if label:
+                found.setdefault(i, {})[start] = label
+            bottom = box.y1
+    return found
+
+
 def _bbox(boxes) -> fitz.Rect | None:
     r = fitz.Rect()
     for b in boxes:
@@ -180,9 +211,17 @@ def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = N
     blocks = list(_page_lines(page, textpage))
     texts = [b[0] for b in blocks]
     bounds = [_bbox(b[1]) for b in blocks]
+    columns = _columns(blocks)
     for i, (text, boxes, lines) in enumerate(blocks):
         prev = _left_neighbor(texts, bounds, i) if "\n" not in text else None
-        for m in detect(text, opts, prev):
+        matches = detect(text, opts, prev)
+        for start, label in columns.get(i, {}).items():
+            part = text[start:].split("\n", 1)[0]
+            for m in detect(part, opts, label):
+                if not any(m.start + start < o.end and o.start < m.end + start for o in matches):
+                    matches.append(replace(m, start=m.start + start, end=m.end + start,
+                                           mask_start=m.mask_start + start, mask_end=m.mask_end + start))
+        for m in matches:
             s, e = (m.mask_start, m.mask_end) if opts.partial else (m.start, m.end)
             segments: list[fitz.Rect] = []
             current, current_line = None, None

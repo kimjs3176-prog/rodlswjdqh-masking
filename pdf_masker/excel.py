@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect
-from .patterns import _BIRTH_LABEL_ONLY, HY, mask_text
+from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_prev, mask_text
 
 SUFFIXES = (".xlsx", ".xlsm")
 
@@ -65,6 +65,13 @@ _PHONE_FULL = re.compile(r"[가-힣\s]{0,5}(?:전화|연락처|휴대폰|휴대�
 _RRN_FULL = re.compile(r".{0,6}(?:주민\s?(?:등록)?\s?번호|외국인\s?등록\s?번호).{0,10}")
 _LONG_FULL = re.compile(r".{0,8}(?:계좌|카드|면허)\s?번호.{0,10}")
 _BLANK_WORD = re.compile(r"\s*(?:없음|해당\s?없음|미상|미기재|비공개|미제출|N/?A|[^\w\s]+)\s*", re.I)
+
+
+def _known_label(text: str) -> bool:
+    """다른 표의 머리글로 보이는 글 (연락처, 금액, 비고 등)."""
+    from .patterns import _NOT_COLUMN_NAMES, _NOT_NAMES
+
+    return re.sub(r"\s", "", text) in _NOT_NAMES | _NOT_COLUMN_NAMES
 
 
 def _valid_rrn_sum(digits: str) -> bool:
@@ -164,10 +171,12 @@ class _Walker:
                 )
 
             self.heads = {}
+            self.columns: dict[int, str] = {}      # 열 번호 → 성명·생년월일·주소
             self.shown = self.values[name] if self.values is not None and name in self.values.sheetnames else None
             for row in ws.iter_rows():
                 if all(c.value is None for c in row):
-                    self.heads.clear()             # 빈 줄이 나오면 표가 끝난 것이다
+                    self.heads.clear()
+                    self.columns.clear()             # 빈 줄이 나오면 표가 끝난 것이다
                 self.pieces(row, no, name)
                 for cell in row:
                     self.cell(cell, no, f"{name}!{cell.coordinate}")
@@ -380,11 +389,19 @@ class _Walker:
             prev = _left_text(cell)
             if cell.data_type != "f" and self.birth(cell):
                 prev = "생년월일"
+            elif cell.data_type != "f":
+                prev = column_prev(self.columns.get(cell.column), value) or prev
             new = self.text(value, no, where, prev)
             if self.apply and new != value:
                 cell.value = new
             if cell.data_type != "f":
                 name = value.strip()
+                kind = column_kind(name)
+                if kind:
+                    self.columns[cell.column] = kind
+                elif len(name) > 20 or (name and not _BLANK_WORD.fullmatch(name) and column_prev(self.columns.get(cell.column), value) is None
+                                        and self.columns.get(cell.column) == "name" and _known_label(name)):
+                    self.columns.pop(cell.column, None)
                 if len(name) <= 20 and (_BIRTH_LABEL_ONLY.match(name) or _PHONE.search(name)
                                         or any(rx.fullmatch(name) for rx in (_AMOUNT, _RRN_FULL, _LONG_FULL))):
                     self.heads[cell.column] = (name.replace("\n", " "), cell.row)

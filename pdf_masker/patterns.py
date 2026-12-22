@@ -115,7 +115,7 @@ _NAME = re.compile(
     r"(?P<m>[가-힣]{2,4}|[가-힣](?: [가-힣]){2,3})(?![가-힣])"
 )
 _LABEL_ONLY = re.compile(rf"^\s*{_NAME_LABEL}(?:\s*{_NAME_LABEL})*\s*[:：]?\s*$")
-_NAME_ONLY = re.compile(rf"^\s*(?:{_TITLE}\s+)?(?P<m>[가-힣]{{2,4}})\s*$")
+_NAME_ONLY = re.compile(rf"^\s*(?:{_TITLE}\s+)?(?P<m>[가-힣]{{2,4}}|[가-힣](?: {{1,3}}[가-힣]){{1,3}})\s*(?:{_TITLE}\s*)?$")
 
 # ---- 주소: 시·도 + 시·군·구 + 도로명/동 + 번지 ----
 _SIDO = (
@@ -185,6 +185,45 @@ def _birth_part(m: re.Match) -> tuple[int, int] | None:
                 return None
             return m.start(name), m.end(name)
     return None
+
+
+# ---- 표의 열 머리글: '성명' 열 아래에 이어진 이름, '생년월일' 열 아래의 날짜 ----
+# 바로 옆에 이름표가 있을 때보다 틀리기 쉬우므로, 이름은 흔한 성으로 시작하고 부서 이름처럼 끝나지 않는 것만 본다
+_SURNAMES = set("김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구나민진지엄채원천방공현함변염여추도석선설마길연위표명기반왕금옥육인맹제모탁국어은편용")
+_LONG_SURNAMES = ("남궁", "황보", "제갈", "사공", "선우", "독고", "서문")
+_NOT_COLUMN_NAMES = set("""
+주민번호 우편번호 고객번호 전자우편 최종학력 지원분야 정규직 계약직 임시직 전임 신규 기존 유료 무료 이상 이하 전체 공통 공석 미정 변동 유지
+지급 지원 신입 경력직 남자 여자 남성 여성 유무 여부 가능 불가 정상 완료 진행 진행중 예정 이용 이용자 고객 손님 원장 선택 필수 인원 인원수 정원 현원 명칭 품명 규격
+서울 인천 강원 전북 전남 제주 고양 안양 성남 하남 원주 안산 안성 여주 천안 공주 전주 남원 나주 여수 경기 구미 안동 문경 진주 양산
+한국 미국 중국 국내 국외 해외 오전 오후 주간 야간 연차 반차 조퇴 지각 이월 정산 이체 현금 전액 신용 신용카드 이전 이후 현재 양호 우수 
+""".split())
+_NOT_NAME_ENDS = tuple("팀과실국처부") + ("센터", "본부", "학교", "은행", "회사", "지사", "지점", "대학", "병원", "사업", "번호", "일자", "현황")
+
+
+def column_kind(head: str) -> str | None:
+    """열 머리글이 무엇을 가리키는지: name, birth, address 또는 None."""
+    head = head.strip()
+    if len(head) > 20:
+        return None
+    if _BIRTH_LABEL_ONLY.match(head):
+        return "birth"
+    if _ADDRESS_LABEL_ONLY.match(head):
+        return "address"
+    return "name" if _LABEL_ONLY.match(re.sub(r"\s*[(\[][^)\]]*[)\]]\s*$", "", head)) else None
+
+
+def column_prev(kind: str | None, text: str) -> str | None:
+    """그 열에 있는 글을 어떤 이름표 뒤에 온 것으로 볼지. 해당하지 않으면 None."""
+    if kind == "birth":
+        return "생년월일" if _BIRTH_ONLY.match(text) else None
+    if kind == "address":
+        return "주소"
+    if kind != "name":
+        return None
+    m = _NAME_ONLY.match(text) or re.fullmatch(r"\s*(?P<m>[가-힣](?: {1,3}[가-힣]){1,2})\s*", text)
+    name = m.group("m").replace(" ", "") if m else ""
+    known = name[:2] in _LONG_SURNAMES or (name[:1] in _SURNAMES and len(name) <= 3)
+    return "성명" if known and name not in _NOT_NAMES and name not in _NOT_COLUMN_NAMES and not name.endswith(_NOT_NAME_ENDS) else None
 
 
 # ---- 차량번호: 12가3456, 123가4567, 서울12가3456 ----
@@ -387,7 +426,7 @@ def find_pii(
             # 표에서 '성명' 칸 다음 칸에 이름만 있는 경우
             if prev is not None and _LABEL_ONLY.match(prev):
                 m = _NAME_ONLY.match(text)
-                if m and m.group("m") not in _NOT_NAMES:
+                if m and re.sub(r"\s", "", m.group("m")) not in _NOT_NAMES:
                     add(kind, m.start("m"), m.end("m"), *_name_mask_range(m.start("m"), m.end("m")))
             continue
         if kind == "address":
