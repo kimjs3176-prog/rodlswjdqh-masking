@@ -64,3 +64,23 @@ PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브�
 | 구성 요소 | 용도 | 저작권자 | 라이선스 | 전문 | 소스 |
 |---|---|---|---|---|---|
 | Pretendard 1.3.9 | 화면 글꼴 (`worknote/web/fonts`) | Kil Hyung-jin | SIL Open Font License 1.1 | [worknote/web/fonts/OFL.txt](worknote/web/fonts/OFL.txt) | https://github.com/orioncactus/pretendard |
+
+### 업무수첩의 한글 서식 (`worknote/form_files/`)
+
+서식 보관함의 한글(hwpx) 서식은 아래 공개 저장소의 서식 틀을 바탕으로, 내용을 일반 공공기관용 자리표시(○○)로 새로 채우고 색과 정렬을 고친 것입니다.
+공문(기안문)과 회신 공문은 직접 만들었습니다. 어느 서식이 어느 틀에서 왔는지는 `worknote/form_files/forms.json` 과 서식 미리보기 아래에 적혀 있습니다.
+"HWPX"는 한글과컴퓨터의 문서 형식이며, 이 프로그램은 한글과컴퓨터와 관계가 없습니다.
+
+| 서식 틀 | 쓴 곳과 고친 것 | 저작권자 | 라이선스 | 전문 | 소스 |
+|---|---|---|---|---|---|
+| school-gongmun-plugin | 보고서·회의록·보도자료·신청서 계열의 틀(색 제목 띠, 장 띠, 번호 상자) | © 2026 school-gongmun contributors | MIT | [licenses/forms/school-gongmun-plugin.txt](licenses/forms/school-gongmun-plugin.txt) | https://github.com/seungyeon980808-pixel/school-gongmun-plugin |
+| hwpx-reporter | 검토 보고서의 틀 | © 2026 Eum-Jium, SeungJun Lee (@tmdwnsdl) | MIT | [licenses/forms/hwpx-reporter.txt](licenses/forms/hwpx-reporter.txt) | https://github.com/Eum-Jium/hwpx-reporter |
+| gongyong-hwpx | 현안 보고서의 틀 (로고 그림을 빼고 고침) | © 2026 gongyong-hwpx contributors | MIT | [licenses/forms/gongyong-hwpx.txt](licenses/forms/gongyong-hwpx.txt) | https://github.com/Good-Intention/gongyong-hwpx |
+| hwpx-kit | 사업 계획서의 틀 (내용을 새로 채우고 색을 고침) | © 2026 6aneffy | Apache-2.0 | [licenses/forms/hwpx-kit.txt](licenses/forms/hwpx-kit.txt) | https://github.com/6aneffy/hwpx-kit |
+| hwpx-skills | 시스템 구축 계획서·지적사항 조치 계획의 틀 (로고 그림을 빼고 고침) | © 2026 redasdm | MIT | [licenses/forms/hwpx-skills.txt](licenses/forms/hwpx-skills.txt) | https://github.com/redasdm/hwpx-skills |
+| hwpx_new | 행사 운영 계획의 틀 | © 2026 ZZombie04 | MIT | [licenses/forms/hwpx_new.txt](licenses/forms/hwpx_new.txt) | https://github.com/ZZombie04/hwpx_new |
+| kist-aix-hwpx | 업무용 표 서식 모음 원본 | © 2026 Minsoo Kim | MIT | [licenses/forms/kist-aix-hwpx.txt](licenses/forms/kist-aix-hwpx.txt) | https://github.com/kist-aix/hwpx |
+| dooray-weekly | 주간 주요 업무 보고 원본 | © 2026 Jehyun Lee | MIT | [licenses/forms/dooray-weekly.txt](licenses/forms/dooray-weekly.txt) | https://github.com/jehyunlee/dooray-weekly |
+| hangeul-gosu | 사업 계획서(도식형)·추진 계획 보고·성과 보고서·행사 안내를 짠 엔진 (엔진은 넣지 않음, 그림·로고를 빼고 고침) | © 2026 유영재 (yoorrard) | MIT | [licenses/forms/hangeul-gosu.txt](licenses/forms/hangeul-gosu.txt) | https://github.com/yoorrard/hangeul-gosu |
+| gongmun | 업무협약 체결 계획의 틀 (제목 선을 남색으로 바꾸고 날짜 줄을 고침) | © 2026 JHyeok5 | Apache-2.0 | [licenses/forms/gongmun.txt](licenses/forms/gongmun.txt) | https://github.com/JHyeok5/gongmun |
+| python-hwpx-automation | 연간 추진계획의 틀 (머리말 글을 고치고 내용을 새로 채움) | © 2025-2026 airmang | Apache-2.0 | [licenses/forms/python-hwpx-automation.txt](licenses/forms/python-hwpx-automation.txt) | https://github.com/airmang/python-hwpx-automation |

@@ -6,9 +6,9 @@ name: 업무수첩 exe 빌드
 on:
   push:
     branches: [main]
-    paths: ["worknote/**", "worknote_app.py", "pdf_masker/**", "tools/build_notices.py", "tools/build_mobile.py", "tests/test_worknote.py", "tests/test_shrink.py", ".github/workflows/build-worknote.yml"]
+    paths: ["worknote/**", "worknote_app.py", "pdf_masker/**", "tools/build_notices.py", "tools/build_mobile.py", "tests/test_worknote.py", "tests/test_shrink.py", "tests/test_forms.py", "licenses/forms/**", ".github/workflows/build-worknote.yml"]
   pull_request:
-    paths: ["worknote/**", "worknote_app.py", "pdf_masker/**", "tools/build_notices.py", "tools/build_mobile.py", "tests/test_worknote.py", "tests/test_shrink.py", ".github/workflows/build-worknote.yml"]
+    paths: ["worknote/**", "worknote_app.py", "pdf_masker/**", "tools/build_notices.py", "tools/build_mobile.py", "tests/test_worknote.py", "tests/test_shrink.py", "tests/test_forms.py", "licenses/forms/**", ".github/workflows/build-worknote.yml"]
   workflow_dispatch:
 
 permissions:
@@ -32,13 +32,13 @@ jobs:
         run: pip install -r requirements.txt -r requirements-build.txt
 
       - name: 테스트
-        run: python -m pytest tests/test_worknote.py tests/test_shrink.py -q
+        run: python -m pytest tests/test_worknote.py tests/test_shrink.py tests/test_forms.py -q
 
       - name: 라이선스 고지 파일 만들기
         run: python tools/build_notices.py dist-notices/LICENSES.txt --worknote
 
       - name: exe 만들기
-        run: pyinstaller --onefile --windowed --name WorkNote --add-data "worknote/web;worknote/web" --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --add-data "dist-notices/LICENSES.txt;." --collect-submodules anthropic --exclude-module tkinter --exclude-module tkinterdnd2 --exclude-module pdf_masker.gui --exclude-module pytest --exclude-module _pytest --exclude-module setuptools --exclude-module pkg_resources worknote_app.py
+        run: pyinstaller --onefile --windowed --name WorkNote --add-data "worknote/web;worknote/web" --add-data "worknote/form_files;worknote/form_files" --add-data "pdf_masker/tessdata;pdf_masker/tessdata" --add-data "dist-notices/LICENSES.txt;." --collect-submodules anthropic --exclude-module tkinter --exclude-module tkinterdnd2 --exclude-module pdf_masker.gui --exclude-module pytest --exclude-module _pytest --exclude-module setuptools --exclude-module pkg_resources worknote_app.py
 
       - name: exe 동작 확인
         shell: pwsh
