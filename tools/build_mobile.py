@@ -109,7 +109,7 @@ def service_worker(files: list[str], stamp: str) -> str:
 const CACHE = 'worknote-{__version__}-{stamp}';
 const FILES = {json.dumps(files)};
 self.addEventListener('install', (e) => {{
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, {{ cache: 'reload' }})))).then(() => self.skipWaiting()));
 }});
 self.addEventListener('activate', (e) => {{
   e.waitUntil(caches.keys()

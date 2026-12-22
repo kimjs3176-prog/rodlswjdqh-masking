@@ -187,7 +187,7 @@ async function send(key, job) {
     if (savedLabel) savedLabel.textContent = '저장하지 못함 · 다시 시도하는 중';
   }
 }
-const flushAll = () => Promise.all([...new Set([...pending.keys(), ...sending.keys()])].map(flush));
+const flushAll = () => Promise.all([flushInk(), ...[...new Set([...pending.keys(), ...sending.keys()])].map(flush)]);
 
 async function create(table, values = {}) {
   const rec = await api('add', { table, values });
@@ -346,7 +346,7 @@ function homePage() {
     homePage();
     $('.capture textarea').focus();
   };
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); save(); } });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !MOBILE) { e.preventDefault(); save(); } });      // 휴대폰 자판의 Enter 는 줄바꿈
   const target = (key, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(V.capture === key), onclick: () => { V.capture = key; homePage(); $('.capture textarea').focus(); } }, label);
   const summary = tasks.length ? `남은 할 일 ${tasks.length}건${late ? `, 그중 ${late}건은 기한이 지났습니다` : ''}` : '남은 할 일이 없습니다';
 
@@ -488,7 +488,7 @@ function contactsPage(id) {
   split({
     title: '연락처', addLabel: '새 연락처', view, placeholder: '이름·소속·전화번호·첫소리(ㅎㄱㄷ)', empty: '아직 연락처가 없습니다',
     onAdd: async () => { view.q = ''; go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); },
-    chips: () => [h('button', { class: 'chip', type: 'button', title: '엑셀 CSV, 휴대전화·아웃룩·구글에서 내보낸 vCard(.vcf)', onclick: () => picker.click() }, '가져오기'),
+    chips: () => [MOBILE ? null : h('button', { class: 'chip', type: 'button', title: '엑셀 CSV, 휴대전화·아웃룩·구글에서 내보낸 vCard(.vcf)', onclick: () => picker.click() }, '가져오기'),
       h('button', { class: 'chip', type: 'button', title: '엑셀에서 바로 열립니다', onclick: () => download('contacts.csv') }, '엑셀로 내보내기'),
       h('button', { class: 'chip', type: 'button', title: '휴대전화·아웃룩·구글 주소록에 넣을 수 있는 vCard(.vcf)', onclick: () => download('contacts.vcf') }, '휴대폰 주소록으로 내보내기'), picker],
     items: () => {
@@ -1509,7 +1509,7 @@ async function restoreBackup() {                 // 자동으로 남긴 백업�
     const file = picker.files[0];
     if (file) confirm(file.name, async () => api('restore', null, await file.arrayBuffer()));
   } });
-  const label = (b) => `${b.auto ? '자동 백업' : '되살리기 전 자료'} · ${dayLabel(stampOf(b.mtime))} ${stampOf(b.mtime).slice(11)}`;
+  const label = (b) => `${b.auto ? '자동 백업' : b.name.startsWith('합치기') ? '합치기 전 자료' : '되살리기 전 자료'} · ${dayLabel(stampOf(b.mtime))} ${stampOf(b.mtime).slice(11)}`;
   box.replaceChildren(h('h2', null, '백업에서 되살리기'),
     h('p', { class: 'sub', style: 'margin:0' }, saved.length ? '되돌릴 때를 고르세요. 날마다 한 번 자동으로 남기는 백업과, 되살리기 직전에 남겨 둔 자료입니다.' : '아직 자동으로 남긴 백업이 없습니다. 내려받아 둔 백업 파일이 있으면 고르세요.'),
     saved.length ? h('div', { class: 'dirs' }, saved.map((b) => h('button', { type: 'button', onclick: () => confirm(label(b), () => api('restore_saved', { name: b.name })) }, label(b), h('small', { class: 'sub', style: 'float:right' }, size(b.size))))) : null,
@@ -1531,12 +1531,12 @@ function openTransfer() {                        // 휴대폰판 ↔ PC: 옮기�
       location.reload();
     } catch (e) { toast(e.message); }
   } });
-  const box = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${other}와 자료 주고받기` },
-    h('h2', null, `${other}와 자료 주고받기`),
+  const box = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${other}${MOBILE ? '와' : '과'} 자료 주고받기` },
+    h('h2', null, `${other}${MOBILE ? '와' : '과'} 자료 주고받기`),
     h('p', { class: 'sub', style: 'margin:0' }, `메모·연락처·회의록(손글씨 포함)·할 일·쪽지를 옮기기 파일(.json) 하나로 주고받습니다. 받은 쪽에서 ‘합치기’를 하면 새 항목은 더하고, 같은 항목은 더 늦게 고친 쪽을 남깁니다. 지운 것은 옮겨지지 않습니다.`),
     h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '보내기'), h('p', { class: 'sub' }, MOBILE ? '파일을 만들어 메일·메신저·USB 로 PC 에 보냅니다.' : '파일을 내려받아 휴대폰으로 보냅니다.')),
       h('button', { class: 'btn primary', type: 'button', onclick: () => download('move.json') }, '옮기기 파일 만들기')),
-    h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '받기'), h('p', { class: 'sub' }, `${other}에서 만든 옮기기 파일을 지금 자료에 합칩니다.${MOBILE ? '' : ' 합치기 전 자료는 오늘 날짜 자동 백업으로 남깁니다.'}`)),
+    h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '받기'), h('p', { class: 'sub' }, `${other}에서 만든 옮기기 파일을 지금 자료에 합칩니다.${MOBILE ? '' : ' 합치기 전 자료는 백업으로 따로 남깁니다.'}`)),
       h('button', { class: 'btn', type: 'button', onclick: () => picker.click() }, '받은 파일 합치기…')),
     h('p', { class: 'fine', style: 'margin:0' }, '옮기기 파일에는 회의 내용과 연락처가 그대로 들어 있습니다. 보낸 뒤에는 메신저·메일에서 지워 주세요. 설정과 AI 키는 들어가지 않습니다.'),
     h('div', { class: 'dialog-foot' }, picker, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기')));

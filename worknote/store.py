@@ -439,6 +439,7 @@ class Store:
         없는 항목은 더한다. 지운 것은 옮겨지지 않는다. 더한 수와 바꾼 수를 돌려준다."""
         if not isinstance(data, dict) or data.get("app") != "worknote" or not isinstance(data.get("tables"), dict):
             raise ValueError("업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.")
+        self.keep_copy("합치기 전")
         added = updated = 0
         ids: dict[str, dict[int, int]] = {t: {} for t in SCHEMA}
         newer: dict[int, bool] = {}                     # 회의록마다 받은 쪽이 더 새것인지 (손글씨를 바꿀지)
@@ -543,8 +544,18 @@ class Store:
             old.unlink(missing_ok=True)
         return target
 
+    def keep_copy(self, label: str) -> Path | None:
+        """자료를 크게 바꾸기 직전의 사본을 backups 에 '복원 전_날짜_시각.db' 처럼 남긴다."""
+        folder = self.backup_dir()
+        if folder is None or self.is_empty():
+            return None
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{label}_{datetime.now():%Y%m%d_%H%M%S}.db"
+        self.backup(target)
+        return target
+
     def backups(self) -> list[dict]:
-        """backups 폴더의 백업 파일들 (새것부터). 자동 백업과 '복원 전' 사본."""
+        """backups 폴더의 백업 파일들 (새것부터). 자동 백업과 '복원 전'·'합치기 전' 사본."""
         folder = self.backup_dir()
         if folder is None or not folder.is_dir():
             return []
@@ -579,10 +590,7 @@ class Store:
                     raise ValueError("백업 파일이 망가져 읽을 수 없습니다.")
                 if not {"notes", "contacts", "meetings"} <= tables:
                     raise ValueError("업무수첩 백업 파일(.db)이 아닙니다.")
-                folder = self.backup_dir()
-                if folder is not None and not self.is_empty():
-                    folder.mkdir(parents=True, exist_ok=True)
-                    self.backup(folder / f"복원 전_{datetime.now():%Y%m%d_%H%M%S}.db")
+                self.keep_copy("복원 전")
                 source.backup(self.db)
             finally:
                 source.close()

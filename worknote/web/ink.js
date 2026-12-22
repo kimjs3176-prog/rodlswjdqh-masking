@@ -23,10 +23,12 @@ async function loadInk(id) {
   return ink;
 }
 
-let inkTimer = null, inkSaving = Promise.resolve();
-function saveInkSoon(id) { clearTimeout(inkTimer); inkTimer = setTimeout(() => saveInk(id), 1200); }
+let inkTimer = null, inkDirty = null, inkSaving = Promise.resolve();
+const flushInk = () => (inkDirty != null ? saveInk(inkDirty) : inkSaving).catch(() => {});      // flushAll() 이 부른다 (실패는 saveInk 가 알린다)
+function saveInkSoon(id) { inkDirty = id; clearTimeout(inkTimer); inkTimer = setTimeout(() => saveInk(id), 1200); }
 function saveInk(id) {                           // 차례대로 보낸다 (옛 내용이 새 내용을 덮지 않게)
   clearTimeout(inkTimer);
+  if (inkDirty === id) inkDirty = null;
   const ink = INK.get(id);
   if (!ink) return inkSaving;
   const data = ink.pages.some((p) => p.length) ? JSON.stringify({ v: 1, pages: ink.pages }) : '';
@@ -35,7 +37,7 @@ function saveInk(id) {                           // 차례대로 보낸다 (옛 
     S.ink_pages = S.ink_pages || {};
     if (r.pages) S.ink_pages[id] = r.pages; else delete S.ink_pages[id];
   });
-  inkSaving.catch((e) => toast(`손글씨를 저장하지 못했습니다. ${e.message}`));
+  inkSaving.catch((e) => { inkDirty ??= id; toast(`손글씨를 저장하지 못했습니다. ${e.message}`); });      // 다음 저장 때 다시 보낸다
   return inkSaving;
 }
 
@@ -189,7 +191,7 @@ function openInkPad(m, start, onClose) {
   }
 
   // 펜·마우스·손가락. 펜을 한 번이라도 쓰면 손가락(손바닥) 닿음은 그리지 않는다
-  let penSeen = false, cur = null, erasing = null, last = null;
+  let penSeen = false, cur = null, erasing = null, last = null, active = null;      // active: 지금 그리는 포인터. 다른 손가락·손바닥의 움직임은 섞지 않는다
   const coalesced = (e) => { const list = e.getCoalescedEvents?.(); return list?.length ? list : [e]; };
   const pt = (e) => {
     const r = sheet.getBoundingClientRect();
@@ -219,6 +221,11 @@ function openInkPad(m, start, onClose) {
     if (e.pointerType === 'pen') penSeen = true;
     if (e.pointerType === 'touch' && penSeen) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (active) {
+      if (e.pointerType !== 'pen' || active.type === 'pen') return;
+      if (erasing) end(); else cur = null;       // 펜보다 먼저 닿은 손바닥이 그리던 획은 버린다
+    }
+    active = { id: e.pointerId, type: e.pointerType };
     e.preventDefault();
     try { sheet.setPointerCapture(e.pointerId); } catch { /* 이미 끝난 포인터 */ }
     const p = pt(e);
@@ -234,6 +241,7 @@ function openInkPad(m, start, onClose) {
     drawLive();
   });
   sheet.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== active?.id) return;
     if (erasing) {
       const before = erasing.length;
       for (const ev of coalesced(e)) eraseAt(pt(ev));
@@ -249,7 +257,9 @@ function openInkPad(m, start, onClose) {
     }
     drawLive();
   });
-  const end = () => {
+  const end = (e) => {
+    if (e && e.pointerId !== active?.id) return;
+    active = null;
     if (erasing) {
       if (erasing.length) { undo.push({ page: at, removed: erasing.reverse() }); redo.length = 0; changed(); }
       erasing = null;
@@ -297,11 +307,11 @@ function openInkPad(m, start, onClose) {
 function inkStrip(m) {
   const box = h('div', { class: 'ink-strip' });
   const fill = async () => {
-    const pages = inkPagesOf(m.id) ? (await loadInk(m.id)).pages.filter((p) => p.length) : [];
+    const pages = inkPagesOf(m.id) ? (await loadInk(m.id)).pages.map((pg, i) => [pg, i]).filter(([pg]) => pg.length) : [];
     if (!box.isConnected && pages.length) return;
     const open = async (i) => { await loadInk(m.id); openInkPad(m, i, render); };
     box.replaceChildren(
-      ...pages.map((pg, i) => h('button', { class: 'ink-thumb', type: 'button', title: `${i + 1}쪽 고치기`, onclick: () => open(i) },
+      ...pages.map(([pg, i]) => h('button', { class: 'ink-thumb', type: 'button', title: `${i + 1}쪽 고치기`, onclick: () => open(i) },
         pageCanvas(pg, 132, { dark: document.documentElement.dataset.theme === 'dark' }), h('span', null, `${i + 1}쪽`))),
       h('button', { class: 'ink-add', type: 'button', onclick: async () => {
         const ink = await loadInk(m.id);
@@ -393,7 +403,10 @@ async function openOrganize(m) {
       const agenda = kept('안건', r.agenda), decisions = kept('결정 사항', r.decisions), actions = kept('할 일', r.actions);
       if (agenda.length) values.agenda = join(m.agenda, agenda);
       if (decisions.length) values.decisions = join(m.decisions, decisions.map((d) => (/^[-•·]/.test(d) ? d : `- ${d}`)));
-      if (removeLines?.checked && r.content !== m.content.trim()) values.content = r.content;
+      if (removeLines?.checked) {                // 고른 것이 있던 줄만 뺀다
+        const gone = new Set(['agenda', 'decisions', 'actions'].flatMap((g, k) => r.lines[g].filter((_, i) => box.querySelector(`input[data-group="${['안건', '결정 사항', '할 일'][k]}"][data-i="${i}"]`)?.checked)));
+        if (gone.size) values.content = m.content.replace(/\r\n/g, '\n').split('\n').filter((_, n) => !gone.has(n)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+      }
       if (aiContent && contentMode.value !== 'skip' && aiContent.value.trim()) {
         values.content = contentMode.value === 'replace' ? aiContent.value.trim() : `${m.content.trim()}\n\n[정리한 내용]\n${aiContent.value.trim()}`;
       }

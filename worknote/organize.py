@@ -24,11 +24,13 @@ _AGENDA = re.compile(r"^(?:안건|의제)\s*\d*\s*[:：.\-)]\s*|^(?:안건|의�
 _DECISION = re.compile(r"^(?:(?:결정|결론|합의|확정)(?:\s*사항)?\s*[:：\-]\s*|(?:→|=>|⇒|✔|✓)\s*)")
 _ACTION = re.compile(r"^(?:(?:할\s*일|todo|to-do|조치(?:\s*사항)?|액션|과제)\s*[:：\-]\s*|(?:\[\s?\]|□|☐)\s*)", re.I)
 _OWNER = (re.compile(r"@\s*([가-힣A-Za-z]{2,10})"),
-          re.compile(r"담당(?:자)?\s*[:：]?\s*([가-힣A-Za-z]{2,10})"),
+          re.compile(r"담당(?:자)?\s*[:：]\s*([가-힣A-Za-z]{2,10})"),
+          re.compile(r"담당(?:자)?\s+([가-힣A-Za-z]{2,10})\s*(?=$|[,，)])"),
           re.compile(r"\(([가-힣]{2,4})\)"))
 _DUE = (re.compile(r"~?\s*(\d{4})[-./](\d{1,2})[-./](\d{1,2})\.?\s*(?:까지)?"),
         re.compile(r"~?\s*(\d{1,2})월\s*(\d{1,2})일\s*(?:까지)?"),
-        re.compile(r"~?\s*(?<![\d.])(\d{1,2})[/.](\d{1,2})(?![\d.])\s*(?:까지)?"))
+        re.compile(r"~?\s*(?<![\d./])(\d{1,2})/(\d{1,2})(?![\d./])\s*(?:까지)?"),
+        re.compile(r"~?\s*(?<![\d./])(\d{1,2})\.\s?(\d{1,2})\.?\s*까지"))      # '1.5억' 같은 소수와 헷갈리지 않게 '까지'가 있을 때만
 
 
 class OrganizeError(Exception):
@@ -67,28 +69,36 @@ def _tidy(text: str) -> str:
 
 
 def organize_text(text: str, today: date | None = None) -> dict:
-    """적은 글을 나눈다. 표시가 없는 줄은 회의 내용(content)에 그대로 둔다."""
+    """적은 글을 나눈다. 표시가 없는 줄은 회의 내용(content)에 그대로 둔다.
+
+    lines 는 안건·결정·할 일이 각각 몇째 줄에서 왔는지 (화면에서 고른 것만 내용에서 빼는 데 쓴다)."""
     today = today or date.today()
     agenda, decisions, actions, rest = [], [], [], []
-    for raw in (text or "").replace("\r\n", "\n").split("\n"):
+    lines: dict[str, list[int]] = {"agenda": [], "decisions": [], "actions": []}
+    for n, raw in enumerate((text or "").replace("\r\n", "\n").split("\n")):
         line = _BULLET.sub("", raw).strip()
         if not line:
             rest.append(raw.rstrip())
             continue
         if m := _AGENDA.match(line):
             agenda.append(line[m.end():].strip() or line)
-        elif m := _DECISION.match(line):
+            lines["agenda"].append(n)
+            continue
+        if (m := _DECISION.match(line)) and line[m.end():].strip():
             decisions.append(line[m.end():].strip())
-        elif m := _ACTION.match(line):
+            lines["decisions"].append(n)
+            continue
+        if m := _ACTION.match(line):
             due, task = _due(line[m.end():], today)
             owner, task = _owner(task)
             if _tidy(task):
                 actions.append({"task": _tidy(task), "owner": owner, "due": due})
-        else:
-            rest.append(raw.rstrip())
+                lines["actions"].append(n)
+                continue
+        rest.append(raw.rstrip())               # 표시가 없거나 '결정:' 처럼 제목만 있는 줄은 남긴다
     content = re.sub(r"\n{3,}", "\n\n", "\n".join(rest)).strip()
-    return {"agenda": [a for a in agenda if a], "content": content, "decisions": [d for d in decisions if d],
-            "actions": actions, "unclear": [], "source": "rules"}
+    return {"agenda": agenda, "content": content, "decisions": decisions,
+            "actions": actions, "lines": lines, "unclear": [], "source": "rules"}
 
 
 # ---------------------------------------------------------------- AI 로 정리 (Claude)

@@ -1512,6 +1512,7 @@ def test_export_and_merge_round_trip(tmp_path):
         assert b.merge_data(data) == {"added": 0, "updated": 0}      # 같은 파일을 또 합쳐도 그대로
         # 받은 쪽에서 고친 것이 더 새것이면 남는다, 보낸 쪽이 더 새것이면 바뀐다
         b.db.execute("UPDATE meetings SET place = '2층', updated = '2999-01-01 00:00:00' WHERE id = ?", [bm["id"]])
+        b.db.commit()
         assert b.merge_data(data)["updated"] == 0 and b.get("meetings", bm["id"])["place"] == "2층"
         back = json.loads(json.dumps(b.export_data()))
         assert a.merge_data(back) == {"added": 0, "updated": 1} and a.get("meetings", mid)["place"] == "2층"
@@ -1553,7 +1554,7 @@ def test_merge_over_http_backs_up_first(web, store, tmp_path, monkeypatch):
     status, r = web("merge", raw=b"\xef\xbb\xbf" + json.dumps(move, ensure_ascii=False).encode())
     assert status == 200 and r["result"] == {"added": 1, "updated": 0}
     folder = store.backup_dir()
-    assert folder is not None and any(folder.glob("worknote_*.db"))
+    assert folder is not None and len(list(folder.glob("합치기 전_*.db"))) == 1
     status, body, headers = get(f"{web.base}/download/move.json?t={web.api.token}")
     data = json.loads(body)
     assert status == 200 and {n["title"] for n in data["tables"]["notes"]} == {"원래 있던 메모", "휴대폰에서"}
@@ -1579,3 +1580,19 @@ def test_mobile_build(tmp_path):
     sw = (out / "sw.js").read_text("utf-8")
     cached = json.loads(sw.split("const FILES = ", 1)[1].split(";\n", 1)[0])
     assert all((out / f).is_file() for f in cached if f != "./") and __version__ in sw
+
+
+def test_organize_does_not_mistake_numbers_or_headings():
+    today = _date(2026, 12, 22)
+    r = _organize.organize_text("결정:\n- 60% 집행\n할 일: 예산 1.5억 확보\n할 일: 담당자 회의 준비\n□ 초안 1.9까지 담당 김민수\n남은 이야기", today)
+    assert r["actions"] == [{"task": "예산 1.5억 확보", "owner": "", "due": ""}, {"task": "담당자 회의 준비", "owner": "", "due": ""},
+                            {"task": "초안", "owner": "김민수", "due": "2027-01-09"}]
+    assert r["content"] == "결정:\n- 60% 집행\n남은 이야기" and r["decisions"] == []      # 제목만 있는 줄은 버리지 않는다
+    assert r["lines"] == {"agenda": [], "decisions": [], "actions": [2, 3, 4]}
+
+
+def test_merge_accepts_files_larger_than_other_uploads(web):
+    big = _move({"notes": [{"id": 1, "title": "큰 메모", "body": "가" * (7 * 1024 * 1024)}]})
+    raw = json.dumps(big, ensure_ascii=False).encode()
+    assert len(raw) > 20 * 1024 * 1024
+    assert web("merge", raw=raw)[1]["result"]["added"] == 1

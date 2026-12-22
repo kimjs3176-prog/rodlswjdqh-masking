@@ -19,7 +19,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Pages 를 아직 켜지 않았으면 실패로 두지 않고 알림만 남기고 건너뛴다. 켠 뒤 Actions 화면에서 이 작업을 직접 실행하면 올라간다.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.pages.outputs.ready }}
+    steps:
+      - id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          kind=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null) || kind=""
+          if [ "$kind" = "workflow" ]; then echo "ready=yes" >> "$GITHUB_OUTPUT"
+          else echo "ready=no" >> "$GITHUB_OUTPUT"; echo "::notice::Settings → Pages → Source 를 GitHub Actions 로 바꾼 뒤 이 작업을 다시 실행하세요."; fi
+
   build:
+    needs: check
+    if: needs.check.outputs.ready == 'yes'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

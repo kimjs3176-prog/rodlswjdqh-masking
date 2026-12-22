@@ -90,11 +90,11 @@
     if (actions.length) D.actions = D.actions.filter((a) => !actions.includes(a));
     if (t === 'meetings') delete D.inks[id];
   }
-  async function setInk(id, data) {
+  async function setInk(id, data, received) {     // received: 옮기기 파일에서 받은 것 (고친 때를 바꾸지 않는다. 바꾸면 PC 의 새 내용을 덮는다)
     await tx(['inks', 'meetings'], (s) => {
       if (data) s('inks').put({ meeting_id: id, data }); else s('inks').delete(id);
       const m = find('meetings', id);
-      if (data && m) { m.updated = now(); s('meetings').put(m); }
+      if (data && m && !received) { m.updated = now(); s('meetings').put(m); }
     });
     if (data) D.inks[id] = data; else delete D.inks[id];
   }
@@ -137,8 +137,8 @@
   const AGENDA = /^(?:안건|의제)\s*\d*\s*[:：.\-)]\s*|^(?:안건|의제)\s+\d+\s*/;
   const DECISION = /^(?:(?:결정|결론|합의|확정)(?:\s*사항)?\s*[:：\-]\s*|(?:→|=>|⇒|✔|✓)\s*)/;
   const ACTION = /^(?:(?:할\s*일|todo|to-do|조치(?:\s*사항)?|액션|과제)\s*[:：\-]\s*|(?:\[\s?\]|□|☐)\s*)/i;
-  const OWNERS = [/@\s*([가-힣A-Za-z]{2,10})/, /담당(?:자)?\s*[:：]?\s*([가-힣A-Za-z]{2,10})/, /\(([가-힣]{2,4})\)/];
-  const DUES = [/~?\s*(\d{4})[-./](\d{1,2})[-./](\d{1,2})\.?\s*(?:까지)?/, /~?\s*(\d{1,2})월\s*(\d{1,2})일\s*(?:까지)?/, /~?\s*(?<![\d.])(\d{1,2})[/.](\d{1,2})(?![\d.])\s*(?:까지)?/];
+  const OWNERS = [/@\s*([가-힣A-Za-z]{2,10})/, /담당(?:자)?\s*[:：]\s*([가-힣A-Za-z]{2,10})/, /담당(?:자)?\s+([가-힣A-Za-z]{2,10})\s*(?=$|[,，)])/, /\(([가-힣]{2,4})\)/];
+  const DUES = [/~?\s*(\d{4})[-./](\d{1,2})[-./](\d{1,2})\.?\s*(?:까지)?/, /~?\s*(\d{1,2})월\s*(\d{1,2})일\s*(?:까지)?/, /~?\s*(?<![\d./])(\d{1,2})\/(\d{1,2})(?![\d./])\s*(?:까지)?/, /~?\s*(?<![\d./])(\d{1,2})\.\s?(\d{1,2})\.?\s*까지/];
   const iso = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
   function due(text, today) {
     for (const [n, re] of DUES.entries()) {
@@ -160,19 +160,20 @@
   const tidy = (t) => t.replace(/[,，]\s*$|^\s*[,，:：\-]\s*/g, '').replace(/\s{2,}/g, ' ').trim();
   function organize(text) {
     const today = new Date();
-    const out = { agenda: [], content: '', decisions: [], actions: [], unclear: [], source: 'rules' };
+    const out = { agenda: [], content: '', decisions: [], actions: [], lines: { agenda: [], decisions: [], actions: [] }, unclear: [], source: 'rules' };
     const rest = [];
-    for (const raw of (text || '').replace(/\r\n/g, '\n').split('\n')) {
+    for (const [n, raw] of (text || '').replace(/\r\n/g, '\n').split('\n').entries()) {
       const line = raw.replace(BULLET, '').trim();
       let m;
-      if (!line) rest.push(raw.trimEnd());
-      else if ((m = line.match(AGENDA))) { const a = line.slice(m[0].length).trim() || line; if (a) out.agenda.push(a); }
-      else if ((m = line.match(DECISION))) { const d = line.slice(m[0].length).trim(); if (d) out.decisions.push(d); }
-      else if ((m = line.match(ACTION))) {
+      const take = (group, item) => { out[group].push(item); out.lines[group].push(n); };
+      if ((m = line.match(AGENDA))) { take('agenda', line.slice(m[0].length).trim() || line); continue; }
+      if ((m = line.match(DECISION)) && line.slice(m[0].length).trim()) { take('decisions', line.slice(m[0].length).trim()); continue; }
+      if ((m = line.match(ACTION))) {
         let [d, task] = due(line.slice(m[0].length), today);
         let o; [o, task] = owner(task);
-        if (tidy(task)) out.actions.push({ task: tidy(task), owner: o, due: d });
-      } else rest.push(raw.trimEnd());
+        if (tidy(task)) { take('actions', { task: tidy(task), owner: o, due: d }); continue; }
+      }
+      rest.push(raw.trimEnd());                  // 표시가 없거나 '결정:' 처럼 제목만 있는 줄은 남긴다
     }
     out.content = rest.join('\n').replace(/\n{3,}/g, '\n\n').trim();
     return out;
@@ -201,7 +202,7 @@
   // ---------------------------------------------------------------- 옮기기 파일 (PC 와 같은 모양, worknote/store.py merge_data 와 같은 규칙)
   const exportData = () => ({ app: 'worknote', v: 1, exported: now(), tables: Object.fromEntries(Object.keys(SCHEMA).map((t) => [t, D[t]])), inks: { ...D.inks } });
   async function merge(data) {
-    if (!data || data.app !== 'worknote' || typeof data.tables !== 'object') fail('업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.');
+    if (!data || data.app !== 'worknote' || !data.tables || typeof data.tables !== 'object') fail('업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.');
     let added = 0, updated = 0;
     const ids = Object.fromEntries(Object.keys(SCHEMA).map((t) => [t, new Map()]));
     const newer = new Map();
@@ -244,7 +245,7 @@
       const mid = ids.meetings.get(+their);
       if (!mid || typeof ink !== 'string' || !ink) continue;
       const here = D.inks[mid];
-      if (here == null || (newer.get(mid) && here !== ink)) { await setInk(mid, ink); if (here != null) updated++; }
+      if (here == null || (newer.get(mid) && here !== ink)) { await setInk(mid, ink, true); if (here != null) updated++; }
     }
     return { added, updated };
   }

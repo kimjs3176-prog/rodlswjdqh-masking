@@ -30,6 +30,7 @@ WEB = Path(__file__).parent / "web"
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".woff2": "font/woff2", ".svg": "image/svg+xml", ".txt": "text/plain; charset=utf-8"}
 MAX_BODY = 20 * 1024 * 1024
+MAX_MOVE = 200 * 1024 * 1024                  # 옮기기 파일은 손글씨까지 전부 들어 있어 더 크게 받는다
 RAW_BODY = {"import_contacts", "restore", "merge"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
 PERIOD_DAYS = {"today": 1, "week": 7, "month": 31, "year": 366}
 
@@ -228,8 +229,6 @@ class Api:
             raise ApiError("업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.") from None
         with self.lock:
             try:
-                if not self.store.is_empty():
-                    self.store.auto_backup()        # 합치기 전 자료를 오늘 백업으로 남겨 둔다 (이미 있으면 그대로)
                 return {"result": self.store.merge_data(data)}
             except ValueError as e:
                 raise ApiError(str(e)) from None
@@ -565,10 +564,11 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if not self._allowed(token) or not 0 <= length <= MAX_BODY:
+        limit = MAX_MOVE if url.path == "/api/merge" else MAX_BODY
+        if not self._allowed(token) or not 0 <= length <= limit:
             self.close_connection = True        # 본문을 읽지 않았으니 이 연결은 더 쓰지 않는다
-            if length > MAX_BODY:
-                return self._json({"error": "파일이 너무 큽니다. (20MB 까지)"}, 413)
+            if length > limit:
+                return self._json({"error": f"파일이 너무 큽니다. ({limit >> 20}MB 까지)"}, 413)
             return self._json({"error": "허용되지 않은 요청입니다."}, 403)
         raw = self.rfile.read(length)
         name = url.path.removeprefix("/api/")
