@@ -187,3 +187,30 @@ def test_rename_keeps_other_files_and_checks_the_name(two, tmp_path, monkeypatch
             api.do_drag({"paths": [str(store.path)]})
     finally:
         store.close()
+
+
+def test_answers_do_not_wait_for_the_network(tmp_path, monkeypatch):
+    """머리와 본문을 나눠 보내면 요청마다 40ms 쯤 헛기다린다. 이어 쓰는 연결에서 그러지 않는지."""
+    import http.client
+    import threading
+    import time
+
+    from worknote.server import make_server
+
+    monkeypatch.setenv("WORKNOTE_HOME", str(tmp_path))
+    store = Store(tmp_path / "w.db")
+    server, _ = make_server(store, token="t")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        link = http.client.HTTPConnection("127.0.0.1", server.server_port)
+        times = []
+        for _ in range(20):
+            start = time.perf_counter()
+            link.request("GET", "/app.css")
+            assert link.getresponse().read()
+            times.append(time.perf_counter() - start)
+        assert sorted(times)[10] < 0.03, times
+        assert server.RequestHandlerClass.disable_nagle_algorithm
+    finally:
+        server.shutdown()
+        store.close()

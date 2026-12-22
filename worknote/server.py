@@ -750,6 +750,7 @@ class Api:
 class Handler(BaseHTTPRequestHandler):
     api: Api
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True              # 머리와 본문을 나눠 보내도 기다리지 않게. 없으면 요청마다 40ms 쯤 늦는다
 
     def log_message(self, *_):                  # 창 없는 exe 에서는 적을 곳이 없다
         pass
