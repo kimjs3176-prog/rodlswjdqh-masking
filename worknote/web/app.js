@@ -130,14 +130,16 @@ const growing = (el) => { el.addEventListener('input', () => autosize(el)); requ
 // ====================================================================== 서버와 주고받기
 
 const WINDOW = Math.random().toString(36).slice(2);     // 창마다 다른 이름. 창이 둘일 때 하나를 닫아도 프로그램이 끝나지 않게 한다
+let keeping = 0;                                 // keepalive 로 보내는 중인 크기
 async function api(name, body, raw) {
   if (MOBILE) return window.LOCAL_API(name, body, raw);
   let response;
-  const payload = raw || JSON.stringify(body || {});
+  const payload = raw || JSON.stringify(body || {}), bytes = raw ? 0 : new Blob([payload]).size, keepalive = !raw && keeping + bytes < 60000;
+  if (keepalive) keeping += bytes;
   try {
     response = await fetch(`/api/${name}`, {
-      // keepalive 는 창을 닫는 순간에도 저장이 끝나게 해 주지만 64KB 까지만 보낼 수 있다. 긴 글·파일은 보통 방식으로 보낸다.
-      method: 'POST', keepalive: !raw && new Blob([payload]).size < 60000,
+      // keepalive 는 창을 닫는 순간에도 저장이 끝나게 해 주지만 함께 보내는 것을 모두 합쳐 64KB 까지만 된다. 넘치면 보통 방식으로 보낸다.
+      method: 'POST', keepalive,
       headers: { 'X-Token': TOKEN, 'X-Window': WINDOW, ...(raw ? {} : { 'Content-Type': 'application/json' }) },
       body: payload,
     });
@@ -145,7 +147,7 @@ async function api(name, body, raw) {
     offline(true);
     e.offline = true;
     throw e;
-  }
+  } finally { if (keepalive) keeping -= bytes; }
   offline(false);
   let data;
   try { data = await response.json(); } catch { throw new Error('처리하지 못했습니다.'); }

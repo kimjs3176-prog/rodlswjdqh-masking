@@ -70,18 +70,30 @@ def _keep(folder: Path, **values) -> None:
     (folder / "remind.json").write_text(json.dumps({**_state(folder), **values}, ensure_ascii=False), encoding="utf-8")
 
 
+def _claim(folder: Path, today: date) -> bool:
+    """오늘의 알림을 맡는다. 켤 때와 정한 시각의 것이 한꺼번에 불려도 하나만 맡게 파일을 새로 만드는 쪽이 이긴다."""
+    mine = folder / f"reminded-{today.isoformat()}"
+    try:
+        mine.touch(exist_ok=False)
+    except OSError:
+        return False
+    for old in folder.glob("reminded-*"):
+        if old != mine:
+            old.unlink(missing_ok=True)
+    return True
+
+
 def run(show=None, today: date | None = None) -> int:
     """`--remind` 로 켰을 때. 알림을 띄웠으면 1, 아니면 0."""
     folder, today = data_dir(), today or date.today()
-    if _state(folder).get("shown") == today.isoformat() or not (folder / "worknote.db").is_file():
+    if (folder / f"reminded-{today.isoformat()}").exists() or not (folder / "worknote.db").is_file():
         return 0
     try:
         text = message(pending(folder / "worknote.db", today), today)
     except sqlite3.Error:
         return 0
-    if text is None:
+    if text is None or not _claim(folder, today):
         return 0
-    _keep(folder, shown=today.isoformat())
     if (show or notify)(*text) == "click":
         open_app()
     return 1

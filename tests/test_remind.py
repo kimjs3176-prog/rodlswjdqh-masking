@@ -45,14 +45,32 @@ def test_once_a_day_and_never_writes(home, tmp_path, monkeypatch):
     said, opened = [], []
     monkeypatch.setattr(remind, "open_app", lambda: opened.append(1))
     show = lambda *text: said.append(text) or "click"
-    assert remind.run(show, TUE) == 0 and not (tmp_path / "remind.json").exists()          # 알릴 것이 없으면 알린 날로 치지 않는다
+    assert remind.run(show, TUE) == 0 and not list(tmp_path.glob("reminded-*"))          # 알릴 것이 없으면 알린 날로 치지 않는다
     home.add("actions", meeting_id=0, task="오늘 일", due="2026-12-22")
     before = (tmp_path / "worknote.db").read_bytes()
     assert remind.run(show, TUE) == 1 and remind.run(show, TUE) == 0 and len(said) == len(opened) == 1
     assert remind.run(show, date(2026, 12, 23)) == 1
     assert (tmp_path / "worknote.db").read_bytes() == before
+    assert [f.name for f in tmp_path.glob("reminded-*")] == ["reminded-2026-12-23"]
     (tmp_path / "worknote.db").write_bytes(b"broken" * 1000)
     assert remind.run(show, date(2026, 12, 24)) == 0
+
+
+def test_two_at_the_same_moment(home):
+    """켤 때와 정한 시각의 것이 한꺼번에 불려도 알림은 하나."""
+    import threading
+
+    home.add("actions", meeting_id=0, task="오늘 일", due="2026-12-22")
+    said, start = [], threading.Barrier(6)
+
+    def go():
+        start.wait()
+        remind.run(lambda *text: said.append(text) or "gone", TUE)
+
+    threads = [threading.Thread(target=go) for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(said) == 1
 
 
 def test_turning_on_and_off(home, monkeypatch):

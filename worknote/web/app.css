@@ -774,3 +774,5 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 /* 긴 이름이 목록을 옆으로 밀지 않게 */
 .list { grid-template-columns: minmax(0, 1fr); }
 .list > *, .list .item, .list .item > * { min-width: 0; }
+/* 연락처가 천 명이 넘어도 가볍게: 화면 밖의 줄은 그리지 않는다 */
+.list .item:not([aria-current]) { content-visibility: auto; contain-intrinsic-size: auto 60px; }
