@@ -10,6 +10,7 @@ let S = null;                                   // 받아 온 자료 전체
 const V = {                                     // 화면마다 기억할 것 (찾을 말, 고른 태그 등)
   notes: { q: '', tag: '' }, contacts: { q: '' }, meetings: { q: '' }, capture: 'notes', company: { text: '', result: null, running: false },
   files: { text: '', type: '모든 파일', period: '', content: false, sort: 'new', limit: 200, hits: [], deep: [], total: 0, counts: {}, indexed: 0, building: false, note: '', running: false, job: null },
+  forms: { q: '', group: '', open: null },
   tools: { tab: 'mask',
     mask: { files: [], kinds: null, running: false, job: null, open: null },
     shrink: { files: [], mode: 'standard', target: 10, skip: true, running: false, job: null, open: null } },
@@ -23,10 +24,11 @@ const ICONS = {
   stickies: '<path d="M5 5h14v9l-5 5H5z"/><path d="M19 14h-5v5"/>',
   company: '<path d="M5 20V5.500A1.500 1.500 0 0 1 6.500 4h7A1.500 1.500 0 0 1 15 5.500V20M15 10h3a1.500 1.500 0 0 1 1.500 1.500V20M3.500 20h17"/><path d="M8.500 8h3M8.500 11.500h3M8.500 15h3"/>',
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
+  forms: '<rect x="5" y="4" width="14" height="16" rx="1.500"/><path d="M8.500 8h7M8.500 11.500h7v5h-7zM12 11.500v5"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
-const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['company', '기업조회'], ['files', '파일 찾기'], ['tools', '문서 도구']]
-  .filter(([key]) => !MOBILE || !['company', 'files', 'tools'].includes(key));      // 기업조회·파일 찾기·문서 도구는 PC 에서만
+const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['company', '기업조회'], ['files', '파일 찾기'], ['forms', '서식'], ['tools', '문서 도구']]
+  .filter(([key]) => !MOBILE || !['company', 'files', 'forms', 'tools'].includes(key));      // 기업조회·파일 찾기·서식·문서 도구는 PC 에서만
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'lilac'];
 const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', lilac: '보라' };
 const TEMPLATES = [
@@ -268,8 +270,8 @@ const openTasks = () => S.actions.filter((a) => !a.done);
 
 function drawNav() {
   const { page } = route();
-  const counts = { home: openTasks().length, notes: S.notes.length, contacts: S.contacts.length, meetings: openTasks().filter((a) => a.meeting_id).length, stickies: S.stickies.length };
-  $('#nav').replaceChildren(...PAGES.map(([key, label]) => h('a', { href: `#/${key}`, 'aria-current': key === page ? 'page' : null, title: key === 'home' ? '숫자는 남은 할 일' : key === 'meetings' ? '숫자는 회의에서 정한 일 중 남은 것' : null },
+  const counts = { home: openTasks().length, notes: S.notes.length, contacts: S.contacts.length, meetings: openTasks().filter((a) => a.meeting_id).length, stickies: S.stickies.length, forms: S.forms?.new.length };
+  $('#nav').replaceChildren(...PAGES.map(([key, label]) => h('a', { href: `#/${key}`, 'aria-current': key === page ? 'page' : null, title: key === 'home' ? '숫자는 남은 할 일' : key === 'meetings' ? '숫자는 회의에서 정한 일 중 남은 것' : key === 'forms' && counts.forms ? '숫자는 새로 들어온 서식' : null },
     icon(key), h('span', { class: 'label' }, label), counts[key] ? h('span', { class: 'count' }, counts[key]) : null)));
 }
 function render() {
@@ -278,9 +280,10 @@ function render() {
   closeLayer();
   document.body.classList.remove('previewing');   // 다른 화면으로 가면 파일 찾기의 미리보기는 닫는다
   if (page !== 'files') V.files.preview = null;
+  if (page !== 'forms') V.forms.open = null;
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)[1]} · 업무수첩`;
-  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, stickies: stickiesPage, company: companyPage, files: filesPage, tools: toolsPage })[page](id);
+  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, stickies: stickiesPage, company: companyPage, files: filesPage, forms: formsPage, tools: toolsPage })[page](id);
 }
 
 // 목록 + 편집 화면의 틀
@@ -742,7 +745,7 @@ function companyPage() {
   const run = async () => {
     if (view.running) return;
     if (!view.text.trim()) { input.focus(); return; }
-    view.running = true; view.error = ''; companyPage();
+    view.running = true; view.error = ''; view.result = null; companyPage();   // 앞 회사의 결과를 새 결과로 잘못 보지 않게
     try { view.result = await api('company_lookup', { text: view.text }); } catch (e) { view.result = null; view.error = e.offline ? '프로그램과 연결이 끊겼습니다' : e.message; }
     view.running = false;
     if (route().page === 'company') companyPage();
@@ -1061,23 +1064,128 @@ function filesPage() {
 }
 const stampOf = (sec) => { const d = new Date(sec * 1000); return `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
-function pickFolder(done) {
-  const body = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '찾을 폴더 고르기' });
+function pickFolder(done, title = '찾을 폴더 고르기', action = '이 폴더에서 찾기') {
+  const body = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
   let seq = 0;
   const show = async (path) => {
     const mine = ++seq;
     let r;
     try { r = await api('dirs', { path }); } catch (e) { if (mine === seq) toast(e.message); return; }
     if (mine !== seq) return;
-    body.replaceChildren(h('h2', null, '찾을 폴더 고르기'), h('div', { class: 'path' }, r.path || '자주 쓰는 폴더와 드라이브'),
+    body.replaceChildren(h('h2', null, title), h('div', { class: 'path' }, r.path || '자주 쓰는 폴더와 드라이브'),
       h('div', { class: 'dirs' }, r.parent != null ? h('button', { type: 'button', onclick: () => show(r.parent) }, '‹ 위 폴더로') : null,
         r.dirs.length ? r.dirs.map((d) => h('button', { type: 'button', onclick: () => show(d.path) }, d.name)) : h('p', { class: 'sub', style: 'margin:8px 10px' }, '하위 폴더가 없습니다.')),
       h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'),
-        h('button', { class: 'btn primary', type: 'button', disabled: !r.path, onclick: () => { closeScrim(); done(r.path); } }, '이 폴더에서 찾기')));
+        h('button', { class: 'btn primary', type: 'button', disabled: !r.path, onclick: () => { closeScrim(); done(r.path); } }, action)));
     body.querySelector('button')?.focus();
   };
   openScrim(body);
   show('');
+}
+
+// ====================================================================== 서식 (공공기관용 한글 서식 보관함)
+
+const formText = (f) => [f.name, f.kind, f.title, f.desc, f.group, f.source.name].join(' ');
+const formImage = (f, page) => `/form?t=${TOKEN}&file=${encodeURIComponent(f.file)}&page=${page}`;
+
+function formsPage() {
+  const view = V.forms;
+  const all = S.forms.list;
+  const groups = [...new Set(all.map((f) => f.group))];
+  const shown = () => all.filter((f) => (!view.group || f.group === view.group) && matches(formText(f), view.q));
+  const grid = h('div', { class: 'forms' });
+  const status = h('p', { class: 'status', 'aria-live': 'polite' });
+  const chips = h('div', { class: 'chips' });
+  const pane = h('aside', { class: 'preview', 'aria-label': '서식 미리보기', hidden: true, tabindex: '-1' });
+  const saveAll = h('button', { class: 'btn', type: 'button', onclick: () => {
+    const files = shown().map((f) => f.file);
+    pickFolder(async (folder) => {
+      try {
+        const r = await api('form_save_all', { files, folder });
+        toast([`서식 ${r.saved}개를 저장했습니다`, r.skipped ? `이미 있는 ${r.skipped}개는 그대로 두었습니다` : '', r.failed.length ? `${r.failed.length}개는 저장하지 못했습니다` : ''].filter(Boolean).join(' · '),
+          '폴더 열기', () => api('open', { path: r.folder }).catch((e) => toast(e.message)));
+      } catch (e) { toast(e.message); }
+    }, '서식을 저장할 폴더 고르기', '이 폴더에 저장');
+  } });
+  const mark = () => { for (const el of grid.querySelectorAll('.form-card')) el.setAttribute('aria-current', String(el.dataset.file === view.open)); };
+
+  async function take(f, open) {                 // 사본을 만든다. 보관함의 원본은 그대로다
+    try {
+      const r = await api('form_copy', { file: f.file, open });
+      const name = r.path.split(/[\\/]/).pop();
+      toast(open && !r.opened ? `‘${name}’ 을 저장했지만 열지 못했습니다. 한글이 설치되어 있는지 확인해 주세요` : open ? `‘${name}’ 사본을 만들어 엽니다` : `‘${name}’ 을 저장했습니다`,
+        '폴더 열기', () => api('reveal', { path: r.path }).catch((e) => toast(e.message)));
+    } catch (e) { toast(e.message); }
+  }
+  function seen(f) {
+    if (!S.forms.new.includes(f.file)) return;
+    S.forms.new = S.forms.new.filter((x) => x !== f.file);
+    setting('seen_forms', JSON.stringify(all.map((x) => x.file).filter((x) => !S.forms.new.includes(x)))).catch(() => {});
+    drawNav();
+    grid.querySelector(`.form-card[data-file="${CSS.escape(f.file)}"] .new-tag`)?.remove();
+  }
+  function show(f) {
+    view.open = f.file;
+    seen(f);
+    mark();
+    pane.hidden = false;
+    document.body.classList.add('previewing');
+    const src = f.source;
+    pane.replaceChildren(
+      h('div', { class: 'preview-head form-head' },
+        h('div', { style: 'min-width:0' }, h('div', { class: 'n', title: f.name }, f.name), h('div', { class: 'p' }, `${f.group} · 한글(hwpx)`)),
+        h('button', { class: 'btn primary', type: 'button', title: '사본을 만들어 한글로 엽니다', onclick: () => take(f, true) }, '한글로 열기'),
+        h('button', { class: 'btn', type: 'button', title: '열지 않고 사본만 저장합니다', onclick: () => take(f, false) }, '저장'),
+        h('button', { class: 'btn ghost close', type: 'button', 'aria-label': '미리보기 닫기', title: '닫기 (Esc)', onclick: () => closePreview() }, '✕')),
+      h('div', { class: 'preview-body' },
+        h('p', { class: 'form-desc' }, f.desc),
+        f.previews.map((_, i) => h('figure', null, h('img', { class: 'preview-img', loading: 'lazy', width: 900, height: 1273, alt: `${f.name} ${i + 1}쪽`, src: formImage(f, i) }),
+          f.previews.length > 1 ? h('figcaption', null, `${i + 1} / ${f.previews.length}`) : null)),
+        f.guide ? [h('h3', { class: 'sheet-name' }, '작성 요령'), h('p', { class: 'preview-text form-guide' }, f.guide)] : null,
+        h('p', { class: 'fine form-source' }, '서식 틀 출처: ', src.url ? h('a', { href: src.url, target: '_blank', rel: 'noreferrer' }, src.name) : src.name, ` (${src.license})`)));
+  }
+  closePreview = () => {
+    if (!view.open || !pane.isConnected) return false;
+    const was = view.open;
+    view.open = null;
+    pane.hidden = true;
+    document.body.classList.remove('previewing');
+    mark();
+    grid.querySelector(`.form-card[data-file="${CSS.escape(was)}"]`)?.focus();
+    return true;
+  };
+  function draw() {
+    const found = shown();
+    chips.replaceChildren(...['', ...groups].map((g) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.group === g),
+      onclick: () => { view.group = g; draw(); chips.querySelector('[aria-pressed="true"]')?.focus(); } }, `${g || '전체'} ${all.filter((f) => (!g || f.group === g) && matches(formText(f), view.q)).length}`)));
+    status.textContent = `서식 ${found.length}개`;
+    saveAll.textContent = found.length === all.length ? '모두 저장' : `보이는 ${found.length}개 저장`;
+    saveAll.disabled = !found.length;
+    grid.replaceChildren(...(found.length ? found.map((f) => h('button', { class: 'form-card', type: 'button', 'data-file': f.file, onclick: () => show(f) },
+      h('span', { class: 'form-thumb' }, h('img', { loading: 'lazy', alt: '', src: formImage(f, 0) })),
+      h('span', { class: 'form-name' }, highlight(f.name, view.q), S.forms.new.includes(f.file) ? h('span', { class: 'new-tag' }, '새 서식') : null),
+      h('span', { class: 'form-sub' }, f.desc))) : [h('div', { class: 'empty' }, h('strong', null, '찾는 서식이 없습니다'), '다른 말로 찾거나 분류를 ‘전체’로 바꿔 보세요.')]));
+    mark();
+  }
+  const input = h('input', { class: 'input filter', type: 'search', placeholder: '서식 찾기 (예: 계획, 신청서, ㅎㅇㄹ)', 'aria-label': '서식 찾기', value: view.q,
+    oninput: (e) => { view.q = e.target.value; draw(); },
+    onkeydown: (e) => { if (e.key === 'Escape' && view.q) { e.stopPropagation(); view.q = ''; input.value = ''; draw(); } } });
+  const folder = h('button', { class: 'quiet', type: 'button', title: S.forms.folder, onclick: () => pickFolder(async (path) => {
+    await setting('form_folder', path);
+    S.forms.folder = path;
+    formsPage();
+  }, '사본을 둘 폴더 고르기', '이 폴더에 두기') }, '바꾸기');
+
+  main.replaceChildren(h('div', { class: 'page' },
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '서식')),
+      h('p', { class: 'sub', style: 'margin:6px 0 0' }, '공공기관용 한글(hwpx) 서식입니다. 사본을 만들어 쓰므로 원본은 바뀌지 않습니다.')), saveAll),
+    input, chips,
+    h('div', { class: 'form-bar' }, status, h('p', { class: 'status form-folder' }, `사본을 두는 곳: ${S.forms.folder} `, folder)),
+    grid, pane));
+  document.body.classList.remove('previewing');
+  draw();
+  const again = all.find((f) => f.file === view.open);
+  if (again) { show(again); grid.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' }); }
 }
 
 // ====================================================================== 문서 도구 (개인정보 가리기 · 한글 용량 줄이기)
@@ -1547,12 +1655,13 @@ function openPalette() {
     for (const a of S.actions) if (matches(`${a.task} ${a.owner}`, q)) out.push({ kind: '할 일', title: a.task, desc: [a.owner, a.done ? '완료' : ''].filter(Boolean).join(' · '), run: () => (a.meeting_id ? go('meetings', a.meeting_id) : go('home')) });
     for (const s of S.stickies) if (matches(s.body, q)) out.push({ kind: '쪽지', title: firstLine(s.body, '빈 쪽지'), run: () => go('stickies') });
     out.sort((x, y) => matches(y.title, q) - matches(x.title, q));      // 이름·제목에 맞는 것을 먼저 (나머지 순서는 그대로)
+    for (const f of S.forms?.list || []) if (matches(formText(f), q)) out.push({ kind: '서식', title: f.name, desc: f.desc, run: () => { Object.assign(V.forms, { q: '', group: '', open: f.file }); go('forms'); } });
     if (!MOBILE) out.push({ kind: '파일', title: `‘${q.trim()}’ 파일 찾기`, desc: '내 PC 에서', run: () => { Object.assign(V.files, { text: q.trim(), hits: [], deep: [], limit: 200 }); go('files'); } });
     return out.slice(0, 40);
   };
   let found = [], at = 0;
   const results = h('div', { class: 'results', role: 'listbox' });
-  const input = h('input', { type: 'text', placeholder: '메모·연락처·회의록·쪽지·파일을 한 번에 찾기', 'aria-label': '통합 검색' });
+  const input = h('input', { type: 'text', placeholder: MOBILE ? '메모·연락처·회의록·쪽지를 한 번에 찾기' : '메모·연락처·회의록·쪽지·서식·파일을 한 번에 찾기', 'aria-label': '통합 검색' });
   const close = closeScrim;
   const pick = (i) => { const item = found[i]; if (item) { close(); item.run(); } };
   const draw = () => {

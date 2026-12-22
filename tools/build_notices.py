@@ -77,6 +77,14 @@ def _dist_license(dist) -> tuple:
     return ("dist", "\n\n".join(texts) if texts else f"라이선스: {meta} (패키지에 전문이 없음 — 소스 배포본 참고)")
 
 
+def _form_sources() -> list[tuple[str, str]]:
+    """서식 틀의 이름과 저장소 주소. 라이선스 전문은 licenses/forms/<저장소 이름 또는 출처 이름>.txt."""
+    from worknote.forms import catalog, license_name
+
+    urls = {license_name(f): "/".join(f["source"]["url"].split("/")[:5]) for f in catalog() if f["source"]["url"]}
+    return sorted(urls.items())
+
+
 def worknote_notice() -> str:
     from pdf_masker.about import COPYRIGHT, REPO_URL
     from worknote import __version__
@@ -124,6 +132,9 @@ def main(out: Path, worknote: bool = False) -> None:
     if worknote:
         lines.append("- Pretendard 1.3.9 (화면 글꼴)  소스: https://github.com/orioncactus/pretendard")
         texts.append(("Pretendard 1.3.9", "../worknote/web/fonts/OFL.txt"))
+        for name, url in _form_sources():
+            lines.append(f"- {name} (한글 서식의 틀)  소스: {url}")
+            texts.append((f"{name} (한글 서식의 틀)", f"forms/{name}.txt"))
 
     for lic in sorted((ROOT / "licenses" / "mupdf").glob("*.txt")):
         lines.append(f"- {lic.stem} (MuPDF 에 포함)  소스: https://mupdf.com/downloads/archive/")

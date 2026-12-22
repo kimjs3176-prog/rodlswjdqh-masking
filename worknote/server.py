@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, doctools, filesearch, organize, preview, updates
+from . import __version__, company, doctools, filesearch, forms, organize, preview, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
@@ -89,11 +89,24 @@ class Api:
         data["pdf_ok"] = filesearch.PDF_OK
         data["data_path"] = str(self.store.path or "")
         data["backup_dir"] = str(self.store.backup_dir() or "")
+        data["forms"] = self._forms(data["settings"])
         data["notice"] = self.notice
         self.notice = ""
         with self.lock:
             data["ink_pages"] = self.store.ink_pages()                        # 한 번만 보여 준다
         return data
+
+    def _forms(self, settings: dict) -> dict:
+        """서식 목록과 사본을 둘 폴더. 처음 켤 때는 지금 있는 서식을 모두 본 것으로 치고, 그 뒤에 늘어난 것만 새 서식이다."""
+        if "seen_forms" not in settings:
+            settings["seen_forms"] = json.dumps([f["file"] for f in forms.catalog()], ensure_ascii=False)
+            with self.lock:
+                self.store.set_setting("seen_forms", settings["seen_forms"])
+        return {"list": forms.catalog(), "new": forms.new_files(settings["seen_forms"]), "folder": self._form_folder()}
+
+    def _form_folder(self) -> str:
+        with self.lock:
+            return self.store.get_setting("form_folder") or forms.default_folder()
 
     def _table(self, body) -> str:
         table = body.get("table")
@@ -418,6 +431,35 @@ class Api:
         self.jobs.stop()
         return {}
 
+    # ------------------------------------------------------------ 서식
+
+    def do_form_copy(self, body):
+        """서식의 사본을 저장 폴더에 만들고, open 이면 한글로 연다. 보관함의 원본은 그대로다."""
+        folder = self._form_folder()
+        try:
+            path = str(forms.make_copy(str(body.get("file") or ""), folder))
+        except KeyError:
+            raise ApiError("없는 서식입니다.") from None
+        except OSError as e:
+            raise ApiError(f"저장하지 못했습니다. 저장 폴더를 확인해 주세요. ({folder}) {e.strerror or ''}".strip()) from None
+        opened = False
+        if body.get("open"):
+            try:
+                self.opener(path)
+                opened = True
+            except OSError:                     # 한글이 없는 PC: 사본은 남았으니 화면이 그렇게 알린다
+                pass
+        return {"path": path, "opened": opened}
+
+    def do_form_save_all(self, body):
+        folder = str(body.get("folder") or "")
+        if not os.path.isdir(folder):
+            raise ApiError("폴더를 찾을 수 없습니다.")
+        try:
+            return {**forms.save_all([str(f) for f in body.get("files") or []], folder), "folder": folder}
+        except KeyError:
+            raise ApiError("없는 서식입니다.") from None
+
     # ------------------------------------------------------------ 새 버전 (업데이트)
 
     def do_update_check(self, _):
@@ -578,6 +620,14 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError):           # PreviewError 도 ValueError
                 return self._send(404, b"", MIME[".txt"])
             return self._send(200, data, mime)
+        if url.path == "/form":                         # 서식 미리보기 그림
+            if not self._allowed(token):
+                return self._send(403, b"", MIME[".txt"])
+            try:
+                data = forms.preview((query.get("file") or [""])[0], int((query.get("page") or ["0"])[0]))
+            except (KeyError, ValueError, OSError):
+                return self._send(404, b"", MIME[".txt"])
+            return self._send(200, data, "image/png")
         target = (WEB / url.path.lstrip("/")).resolve()
         if WEB.resolve() in target.parents and target.is_file() and target.suffix in MIME:
             return self._send(200, target.read_bytes(), MIME[target.suffix])
