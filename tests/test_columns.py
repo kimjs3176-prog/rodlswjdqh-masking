@@ -7,6 +7,7 @@ import pytest
 from openpyxl import Workbook, load_workbook
 
 from pdf_masker.masker import MaskOptions, mask_file
+from pdf_masker.patterns import column_kind
 
 OPTS = MaskOptions(ocr=False)
 NAMES = ["김가람", "이나래", "박 다 온", "남궁라온", "최마"]
@@ -191,3 +192,52 @@ def test_pdf_new_table_on_the_next_page(tmp_path):
     with fitz.open(tmp_path / "o.pdf") as out:
         text = "".join(p.get_text() for p in out)
     assert "김가람" not in text and "우산" in text and "연필" in text
+
+
+HEADS = ["팀원 이름", "직위/이름", "아동 이름", "구성원 이름", "연구원 성함", "① 이름", "1. 이름", "No. 이름", "소속/이름", "어르신 성함", "교육생 이름", "참석명단", "신청 명단", "수강명단", "담당"]
+
+
+@pytest.mark.parametrize("head", HEADS)
+def test_any_persons_name_head(head):
+    assert column_kind(head) in ("name", "person")
+
+
+@pytest.mark.parametrize("head", ["제품 이름", "파일이름", "부서 이름", "행사 이름", "교육명", "검사명", "사업명", "이름 변경"])
+def test_names_of_things(head):
+    assert column_kind(head) is None
+
+
+@pytest.mark.parametrize("above", [["Nguyen Van", "총무팀"], ["-", "총무팀"], ["기획팀", ""], ["선우 가온빛", "과장"], ["- 2 -", ""], ["참석자 현황", ""]])
+def test_pdf_next_page_keeps_the_list_whatever_comes_first(tmp_path, above):
+    doc = fitz.open()
+    for rows in ([["성명", "부서"], *[["김가람", "총무팀"]] * 30], [above, ["이나래", "총무팀"], ["최마루", "총무팀"]]):
+        page = doc.new_page()
+        for y, row in enumerate(rows):
+            for x, t in enumerate(row):
+                if t:
+                    page.insert_text((60 + x * 110, 60 + y * 24), t, fontname="korea", fontsize=11)
+    doc.save(tmp_path / "a.pdf")
+    r = mask_file(tmp_path / "a.pdf", tmp_path / "o.pdf", OPTS)
+    with fitz.open(tmp_path / "o.pdf") as out:
+        text = "".join(p.get_text() for p in out)
+    assert not any(n in text for n in ("김가람", "이나래", "최마루")) and r.remaining == 0
+
+
+@pytest.mark.parametrize("odd", ["기획팀", "Nguyen Van", "-", "응웬반안짱"])
+def test_excel_list_goes_on_after_a_blank_row(tmp_path, odd):
+    out = [r[0] for r in sheet(tmp_path, [["성명", "부서"], ["김가람", "총무"], [None, None], [odd, "총무"], ["이나래", "총무"], ["박다온", "총무"]])]
+    assert out == ["성명", "***", None, odd, "***", "***"]
+
+
+def test_excel_birthdays_after_a_blank_row(tmp_path):
+    out = str(sheet(tmp_path, [["성명", "생년월일"], ["김가람", "90.1.2"], [None, None], ["이나래", "미상"], ["박다온", "91.2.3"]]))
+    assert "91.2.3" not in out and "미상" in out
+
+
+def test_more_names_that_look_like_words(tmp_path):
+    for head, names in (("성명", "문경자 배정자 이전자 강동구 백신자 구미자 장인자 전화자 오전자 우대표".split() + ["김 지원", "박 정원"]),
+                        ("담당자", "배정원 조수일 배수인 배정자 정규일 하동원 이현 김철 최영 정우".split())):
+        assert [n for n, r in zip(names, sheet(tmp_path, [[head], *[[n] for n in names]])[1:]) if re.sub(r"[* ]", "", r[0])] == [], head
+    assert sheet(tmp_path, [["성명"], ["김가람 010-1234-5678"], ["이나래 과장 narae@example.com"]])[1][0].startswith("***")
+    for word in "정보실 인사실 인사국 지원실 채용률 채용비 양곡과 유치부 고등부 구독료 임산부 신장률 경영 구현".split():
+        assert sheet(tmp_path, [["담당자"], [word]])[1] == [word], word

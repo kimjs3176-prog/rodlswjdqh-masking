@@ -335,7 +335,7 @@ function fill(old, rec) {
     if (!old[k]) out[k] = rec[k];
     else if (clash(old, rec, k) && !(old.memo || '').includes(rec[k])) notes.push(`${{ org: '소속', dept: '부서', position: '직위', mobile: '휴대전화', phone: '전화', email: '이메일', name: '이름' }[k]}: ${rec[k]}`);
   }
-  for (const l of (rec.memo || '').split('\n')) if (l && !(old.memo || '').includes(l)) notes.push(l);
+  for (const l of (rec.memo || '').split('\n')) if (l && !(old.memo || '').split('\n').includes(l)) notes.push(l);
   if (notes.length) out.memo = [old.memo, ...notes].filter(Boolean).join('\n');
   return out;
 }
@@ -344,7 +344,7 @@ function fill(old, rec) {
 function twins(list) {
   const full = (c) => FIELDS.filter((k) => c[k]).length, groups = [], known = new Map();
   const marks = (r) => [r.name?.trim() && `n${r.name.replace(/\s/g, '')}`, digits(r.mobile || '') && `m${digits(r.mobile)}`, r.email && `e${r.email.toLowerCase()}`].filter(Boolean);
-  const order = [...list].sort((a, b) => (b.favorite || 0) - (a.favorite || 0) || full(b) - full(a) || a.id - b.id);      // 많이 적힌 것에 합친다
+  const order = [...list].sort((a, b) => !a.name?.trim() - !b.name?.trim() || (b.favorite || 0) - (a.favorite || 0) || full(b) - full(a) || a.id - b.id);      // 많이 적힌 것에 합친다
   for (const c of order) {
     if (!marks(c).length) continue;
     const near = [...new Set(marks(c).flatMap((m) => known.get(m) || []))].filter((g) => samePerson(g.all, c));

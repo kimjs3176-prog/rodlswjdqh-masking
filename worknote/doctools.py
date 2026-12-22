@@ -129,6 +129,8 @@ def _bind(job: dict, items: list[dict], specs: list[dict], every: int, name: str
                 task = job["pool"].submit(*call)
                 while not wait([task], timeout=0.2).done:
                     if job["cancel"].is_set():
+                        workers.terminate(job["pool"])         # 쓰던 파일을 놓아야 임시 폴더가 지워진다
+                        job["pool"] = None
                         raise shrink.Cancelled
                     try:
                         pct, _, message = log.read_text(encoding="utf-8").partition("\n")

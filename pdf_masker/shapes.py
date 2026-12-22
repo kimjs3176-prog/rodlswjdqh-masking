@@ -131,7 +131,7 @@ def _follow_cell(xml: str, sheet: str, value: Callable[[str, str], object], opts
                 return m[0]
             # 수식·범위·정의된 이름: 어느 칸에서 온 글인지 모르므로 이름·날짜·주소로 보이면 가린다
             shown = old = html.unescape("".join(t[3] for t in _TEXT.finditer(m[0])))
-            for kind in ("name", "birth", "address"):
+            for kind in ("person", "birth", "address"):      # 상태를 보여 주는 말(지연·주의)이 많아 좁게 본다
                 shown = mask_text(shown, detect(shown, opts, None, kind), opts.partial)
             if shown == old:
                 return m[0]

@@ -206,6 +206,7 @@ _NOT_COLUMN_NAMES = set("""
 전세 전시 전원 전임자 전입 전자 전체 전출 전화기 정기 정보화 정비 정수 정수기 정책 제외 제작 제조 제한 조경 조교 조교수 조달 조리 조리사 조립 조무사 조사 조장 조직 주관 주말 주무 주무관 주문 주민 주사 주사보 주소 주주 주차 주차비 주최 주황 지급 지난 지도
 지도관 지도사 지부 지사 지역 지역본부 지원자 지출 지회 진단 진료 진행자 진흥 차관 차기 차단 차량 차액 채권 채소 채용 천막 천연 천장 최고 최대 최소 최저 최종 최초 추가 추진 추천 탁구 탁송 편도 편성 편집 표본 표시 표준 표지 하늘 하도급 하반기 하수도 하역
 하자 하천 하청 학부모 학생 한글 한식 한우 함정 허가 허브 허용 현장 현황판 형제 홍보 홍삼 황사 황색 황토 후임 후임자
+구현 표현 전철 강철 고철 주철 반영 방영 조영 경영 국영 민영 공영 경우 배우 여우
 업무 사업 과제 단체 기관 회사 업체 품목 제품 문서 서류 자료 내용 목록 일정 회의 행사 교육 박람회 반찬 배터리 손잡이 어묵 우산 은행잎 이재민 조율 공책 연필 지게차 서예반 인문학 심전도 주소록 주소지 고향 현주소 강서 김포 진도 지급액 지급일 강의료 강의비
 강남 강당 강동구 강릉 강릉시 강북 강사료 강서 강서구 강수량 강의명 강좌 강좌명 고객명 고객사 고도 고모 고무 고사리 고성군 고시원 고흥 고흥군 공고 공급 공급자 공무원 공사명 공제 공제액 교육 구로 구로구 구청 국수 금속 금일 금천구 기관장 기록물 기본급 기부 기수
 기온 기장 기준일 김제 김천 김포 김포시 김해 김해시 남구 남동생 남문 남편 남해 노부모 노약자 노원구 도라지 도면 도봉구 도자기 마을 마포구 명일 반기 반원 방수 방식 방학 배송 배송비 배송지 배점 백만원 변동률 상여 서구 서귀포 서문 서산 서산시 서초구 석재 석탄
@@ -216,17 +217,27 @@ _NOT_COLUMN_NAMES = set("""
 표준어 하동 하동군 하위 하차 하청업 한국인 한도 한도액 한약 함장 현관 현물 현소속 현주소 현지 현직위 현직장  홍수 홍천 황토방 휴학
 """.split())
 # 외자 이름에 흔한 글자. 담당자·신청인 열에는 부서나 물건 이름도 적히므로 두 글자는 이것으로 끝날 때만 이름으로 본다
-_SINGLE_GIVEN = set("준산솔윤빈찬건결훈혁민은웅율별봄샘훤환균근린람란희숙겸범섭욱묵완헌한홍휘흔슬")
+_SINGLE_GIVEN = set("현철영우준산솔윤빈찬건결훈혁민은웅율별봄샘훤환균근린람란희숙겸범섭욱묵완헌한홍휘흔슬")
 _RARE_SURNAMES = set("태팽피형감간갈빙경봉사부가복목두빈온호범좌승시종창화환아초단내당")      # '성명' 열에서만 본다
 _NOT_NAME_ENDS = ("센터", "본부", "학교", "은행", "회사", "지사", "지점", "대학", "병원", "사업", "번호", "일자", "현황")
 # 앞 두 글자가 업무 낱말이면 '신청+일', '기획+실' 처럼 이어 만든 말로 본다. 이름 앞부분으로도 흔한 낱말은 뺀다 (이용구, 정수일)
 _NAME_STEMS = set("이용 이상 정수 정기 이동 신용 이번 전기 정상 주민 양성 지원 임원 정원 이수 사이 이사 이하 인사 이자 유지 성인 한우 기준 공유 하자 장비 기혼 "
                   "이해 이중 김해 조경 신장 안성 장성 안동 홍성 고성 이정 정보 채용".split())
-_JOB_NAME = re.compile(r"성\s*명|^(?:.*(?:자|인|생|녀|님|강사|직원|사원|위원|회원|학생|한글|영문|국문|한자)\s*)?(?:이\s*름|성\s*함)")
+_NAME_STEMS_OFFICE = set("정보 인사 지원 채용 임원 장비 전기 이용 정기".split())      # 그 가운데 '정보실', '인사국' 처럼 부서 이름으로 더 흔한 것
+# 업무 낱말에 한 글자를 붙인 꼴이지만 사람 이름으로 흔한 것
+_ALSO_NAMES = set("배정원 배정자 배수인 조수일 정규일 하동원 조원일 최종일 강원일 전원일 남원일".split())
+_ALSO_NAMES_IN_NAME = _ALSO_NAMES | {"강동구", "강서구"}
+_JOB_NAME = re.compile(r"성\s*명|이\s*름|성\s*함")
+# '제품 이름', '파일 이름' 처럼 사람이 아닌 것의 이름. 여기 없는 말은 사람 이름으로 본다 (놓치는 것보다 낫다)
+_THING_NAME = re.compile(
+    r"(?:제품|상품|품목|물품|비품|부품|자재|재료|원료|파일|폴더|문서|서류|자료|서식|양식|시트|부서|팀|조직|기관|회사|업체|기업|법인|단체|모임|동아리|학교|학과|학급|과목|과정|강좌|강의|수업|교육|훈련"
+    r"|사업|과제|행사|축제|회의|프로젝트|프로그램|시스템|서비스|장비|기계|기기|도구|공구|약|약품|농약|비료|품종|작물|작목|농장|나무|동물|식물|꽃|가축|도시|나라|국가|지역|지점|장소|건물|시설|회의실|교실|방|역|마을|길|도로"
+    r"|모델|변수|항목|필드|열|컬럼|규정|법령|법|계정|그룹|도메인|서버|컴퓨터|프린터|차|차량|책|도서|영화|노래|곡|메뉴|음식|요리|게임|앱|브랜드|은행|상표|사이트|검사|시험|자격증|상|훈장|표|그림|사진)\s*이\s*름"
+)
 _PERSON_HEAD = re.compile(
     r"^(?:(?:신청|참석|참가|참여|이용|수강|수료|교육|졸업|응시|지원|수급|수혜|대상|근로|작업|소유|사용|관리|감독|점검|검사|인수|인계"
-    r"|입금|송금|예금|출장|출연|발표|추천|민원|제안|제출|요청|접수|처리|배우|보증|채무|채권|임대|임차|매도|매수)(?:자|인|생|주)"
-    r"|강사|직원|사원|위원|학생|환자|회원|고객|자녀|참여\s?연구원|담당)\s*(?:명|명단)?$"
+    r"|입금|송금|예금|출장|출연|발표|추천|민원|제안|제출|요청|접수|처리|배우|보증|채무|채권|임대|임차|매도|매수)(?:(?:자|인|생|주)\s*(?:명|명단)?|\s*명단)"
+    r"|(?:강사|직원|사원|위원|학생|환자|회원|고객|자녀|참여\s?연구원|담당)\s*(?:명|명단)?)$"
 )
 
 
@@ -235,7 +246,8 @@ def _head_kind(head: str) -> str | None:
         return "birth"
     if _ADDRESS_LABEL_ONLY.match(head):
         return "address"
-    if _JOB_NAME.search(head) and len(head) <= 10 and not re.search(r"\d|확인|기재|변경|순", head):
+    head = re.sub(r"^\d{1,2}\s?[.)]\s*", "", head)          # '1. 이름'
+    if _JOB_NAME.search(head) and not _THING_NAME.search(head) and len(head) <= 12 and not re.search(r"\d|확인|기재|변경|순", head):
         return "name"
     if _LABEL_ONLY.match(head):
         return "person"
@@ -257,6 +269,8 @@ def column_kind(head: str) -> str | None:
 
 def _is_name(kind: str, name: str) -> bool:
     words = _NOT_NAMES | _NOT_COLUMN_NAMES
+    if name in (_ALSO_NAMES_IN_NAME if kind == "name" else _ALSO_NAMES):
+        return True
     if name in words or name.endswith(_NOT_NAME_ENDS):
         return False
     if name[:2] not in _LONG_SURNAMES and (len(name) > 3 or name[:1] not in (_SURNAMES | _RARE_SURNAMES if kind == "name" else _SURNAMES)):
@@ -264,10 +278,36 @@ def _is_name(kind: str, name: str) -> bool:
     if len(name) == 2:
         return kind == "name" or name[1] in _SINGLE_GIVEN
     stem, end = name[:-1], name[-1]
+    if end == "률" or (kind == "person" and end in "팀과처부시료액"):
+        return False
     if stem in words:                              # '이해+인', '안성+자' 처럼 이름으로도 흔한 앞부분은 이름으로 본다
-        if end in "팀과처부시료액" or (stem not in _NAME_STEMS and end in ("실국비금자품표증률" if kind == "name" else "실국군일비금서율률구자품표증장소직관원인")):
+        if end in "팀과처부시료액" or (stem in _NAME_STEMS_OFFICE and end in "실국관비") or (stem not in _NAME_STEMS and end in ("실국비금품증률" if kind == "name" else "실국군일비금서율률구자품표증장소직관원인")):
             return False
     return True
+
+
+def _is_phrase(text: str) -> bool:
+    """'주 업무', '전 직원' 처럼 낱말 앞에 한 글자를 띄어 붙인 말. 성으로 훨씬 흔한 글자면 이름으로 본다 ('김 지원')."""
+    first, *rest = text.split()
+    return bool(rest) and rest[-1] in _NOT_NAMES | _NOT_COLUMN_NAMES and first not in set("김이박최정강조윤장임오서권황안송류홍손배백허심곽차")
+
+
+# 다른 표가 시작되는 줄에 있는 말 (이름 목록이 이어지는 줄에는 값으로 잘 오지 않는다)
+_HEAD_WORDS = set("""
+연락처 전화 전화번호 휴대폰 휴대전화 주소 이메일 소속 직위 직급 부서 부서명 성별 나이 국적 기관 기관명 회사 회사명 업체 업체명 상호 직책 내용 사항 구분 비고
+금액 수량 단가 예산 계좌번호 연번 순번 번호 연령 직업 직종 학과 학년 등급 점수 품명 규격 명칭 품목 물품 제품 단위 날짜 일자 일시 장소 시간 기간 사유 목적 항목 산출내역
+""".split())
+
+
+def starts_table(texts) -> bool:
+    """한 줄의 글들이 새 표의 머리글로 보이는지."""
+    for text in texts:
+        bare = re.sub(r"\s", "", text)
+        if bare in _HEAD_WORDS or re.fullmatch(r"[가-힣]{1,8}(?:번호|일자|금액|여부)", bare):
+            return True
+        if len(bare) > 2 and re.fullmatch(r"[가-힣]{2,8}명", bare) and not _is_name("name", bare):
+            return True
+    return False
 
 
 def column_prev(kind: str | None, text: str) -> str | None:
@@ -279,7 +319,7 @@ def column_prev(kind: str | None, text: str) -> str | None:
     if kind not in ("name", "person"):
         return None
     m = _NAME_ONLY.match(text) or re.fullmatch(r"\s*(?P<m>[가-힣](?: {1,3}[가-힣]){1,2}|[가-힣] {1,2}[가-힣]{2})\s*", text)
-    if m and len(m.group("m").split()[-1]) == 2 and m.group("m").split()[-1] in _NOT_NAMES | _NOT_COLUMN_NAMES:      # '주 업무'
+    if m and _is_phrase(m.group("m")):
         return None
     return "성명" if m and _is_name(kind, re.sub(r"\s", "", m.group("m"))) else None
 
@@ -293,7 +333,7 @@ def is_filled(kind: str, text: str) -> bool:
 
 
 _COLUMN_PIECE = re.compile(r"[^,，/·;\n]+")
-_NAME_DRESS = re.compile(r"^\s*(?:\d{1,3}\s*[.)]\s*)?(?P<m>[가-힣][가-힣 ]*?)\s*(?:\([^()]{1,15}\)|외\s*\d+\s*[명인]|귀하|님|씨|[*※]+)?\s*$")
+_NAME_DRESS = re.compile(r"^\s*(?:\d{1,3}\s*[.)]\s*)?(?P<m>[가-힣][가-힣 ]*?)\s*(?:\([^()]{1,15}\)|외\s*\d+\s*[명인]|귀하|님|씨|[*※]+|(?<=\s)(?:\+?\d[\d\-.() ]{6,}|\S+@\S+)[\s\S]*)?\s*$")
 
 
 def column_pieces(kind: str | None, text: str):
@@ -513,7 +553,7 @@ def find_pii(
             # 표에서 '성명' 칸 다음 칸에 이름만 있는 경우
             if prev is not None and _LABEL_ONLY.match(prev):
                 m = _NAME_ONLY.match(text)
-                if m and re.sub(r"\s", "", m.group("m")) not in _NOT_NAMES and m.group("m").split()[-1] not in _NOT_NAMES | _NOT_COLUMN_NAMES - {m.group("m")}:
+                if m and re.sub(r"\s", "", m.group("m")) not in _NOT_NAMES and not _is_phrase(m.group("m")):
                     add(kind, m.start("m"), m.end("m"), *_name_mask_range(m.start("m"), m.end("m")))
             continue
         if kind == "address":

@@ -100,3 +100,34 @@ def test_problems_leave_nothing_behind(tmp_path):
     assert words(r["result"]["output"]) == ["A1", "A2", "L1", "L2"]
     r = run([str(tmp_path / "깨짐.pdf"), a], {"every": 1})
     assert [i["status"] for i in r["items"]] == ["오류", "완료"]
+
+
+def test_pages_split_by_spaces():
+    assert parse_pages("1 3", 20) == [0, 2] and parse_pages("1쪽 3쪽", 20) == [0, 2] and parse_pages("2 - 4, 6 ~ 7쪽", 9) == [1, 2, 3, 5, 6]
+
+
+def test_grey_picture_with_16_bits_and_cut_jpeg(tmp_path):
+    from worknote.bindpdf import _pictures
+
+    im = Image.new("I;16", (200, 20))
+    im.putdata([x * 65535 // 199 for _ in range(20) for x in range(200)])
+    im.save(tmp_path / "a.png")
+    data = next(iter(_pictures(str(tmp_path / "a.png"))))[0]
+    row = Image.open(io.BytesIO(data)).convert("L")
+    assert row.getpixel((5, 5)) < 20 and 110 < row.getpixel((100, 5)) < 145 and row.getpixel((195, 5)) > 240
+    Image.effect_noise((400, 400), 60).save(tmp_path / "b.jpg")
+    raw = (tmp_path / "b.jpg").read_bytes()
+    (tmp_path / "b.jpg").write_bytes(raw[:len(raw) // 2])
+    with pytest.raises(OSError):
+        list(_pictures(str(tmp_path / "b.jpg")))
+
+
+def test_split_names_follow_the_chosen_order(tmp_path):
+    from worknote.bindpdf import split
+
+    with pymupdf.open() as doc:
+        for _ in range(6):
+            doc.new_page()
+        doc.save(tmp_path / "가.pdf")
+    made = split({"path": str(tmp_path / "가.pdf"), "pages": "6,1,2,4"}, 2, str(tmp_path), str(tmp_path / "log"))["files"]
+    assert made == ["가_1번째_6,1쪽.pdf", "가_2번째_2,4쪽.pdf"]

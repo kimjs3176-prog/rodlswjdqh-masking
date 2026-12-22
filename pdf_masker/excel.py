@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect
-from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_pieces, is_filled, mask_text
+from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_pieces, is_filled, mask_text, starts_table
 from .shapes import copy_shapes
 
 SUFFIXES = (".xlsx", ".xlsm")
@@ -216,10 +216,11 @@ class _Walker:
                 if all(c.value is None for c in row):
                     self.heads.clear()               # 빈 줄이 나오면 표가 끝난 것이다
                     blank += 1
-                    self.doubt = set(self.columns)   # 이름 목록은 사이에 한 줄을 비우는 일이 있다. 바로 아래가 이름일 때만 잇는다
                     if blank > 1:
                         self.columns.clear()
                 else:
+                    if blank and self.columns and starts_table(c.value for c in row if isinstance(c.value, str)):
+                        self.columns.clear()         # 이름 목록은 사이에 한 줄을 비우는 일이 있다. 새 표의 머리글이 나올 때만 끝낸다
                     blank = 0
                 self.pieces(row, no, name)
                 for cell in row:

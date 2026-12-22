@@ -16,7 +16,7 @@ from typing import Iterable
 import pymupdf as fitz
 
 from . import ocr
-from .patterns import MANUAL_KIND, column_kind, column_pieces, find_pii, is_filled, kind_label, mask_text
+from .patterns import MANUAL_KIND, column_kind, column_pieces, find_pii, is_filled, kind_label, mask_text, starts_table
 
 MAX_OCR_PASSES = 3
 SUPPORTED = (".pdf", ".xlsx", ".xlsm", ".hwpx", ".docx", ".docm", ".pptx", ".pptm")
@@ -199,7 +199,7 @@ def _columns(blocks: list, carry: list | None = None, forms: list | None = None)
             forms.append(head)
     heads += [(head, kind, True) for kind, head in carry or ()]
     for head, kind, before in heads:
-        bottom, tall, near = None if before else head.y1, head.height, False
+        bottom, tall, near, above = head.y1, head.height, False, None
         for i, start, part, box, other in lines:
             if (not before and box.y0 < head.y1 - 1) or min(box.x1, head.x1 + tall) - max(box.x0, head.x0 - tall) <= 0.5 * min(box.width, head.width):
                 continue
@@ -208,14 +208,15 @@ def _columns(blocks: list, carry: list | None = None, forms: list | None = None)
                 if other:
                     break
                 if not named:
-                    bottom = box.y1
+                    above = box
                     continue
-                if bottom is not None and box.y0 - bottom < 2 * tall:
+                if above is not None and box.y0 - above.y1 < 2 * tall and starts_table(
+                        x[2] for x in lines if abs((x[3].y0 + x[3].y1) - (above.y0 + above.y1)) < tall):
                     break                  # 바로 위에 다른 머리글이 있는 새 표
                 bottom, near = box.y0, True
             if other or box.y0 - bottom > 8 * tall:
                 break                      # 다른 표의 머리글이거나 멀리 떨어진 글
-            if not named and kind in ("name", "person") and len(part.strip()) > 12:
+            if not named and kind in ("name", "person") and len(part.strip()) > 12 and re.search("[가-힣]", part):
                 break                      # 표가 끝나고 본문이 이어진다
             if named:
                 found.setdefault(i, {})[start] = kind

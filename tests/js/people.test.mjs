@@ -96,3 +96,9 @@ test("참석자에 맞는 연락처 (같은 이름이면 소속으로)", () => {
   assert.deepEqual(ids("김가람(영업팀), 이나래; 이나래"), [1, 2]);
   assert.deepEqual(ids(""), []);
 });
+
+test("이름 없는 연락처가 여러 사람과 맞으면 합치지 않고, 메모는 줄째로 견준다", () => {
+  const email = "team@example.com";
+  assert.deepEqual(P.twins([{ id: 1, org: "갑", dept: "을", phone: "02-111-2222", email }, { id: 2, name: "이나래", email }, { id: 3, name: "김가람", email }]), []);
+  assert.equal(P.fill({ memo: "12층 자리" }, { memo: "2층" }).memo, "12층 자리\n2층");
+});

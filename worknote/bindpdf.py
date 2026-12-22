@@ -25,9 +25,10 @@ class BindError(ValueError):
 
 def parse_pages(text: str, total: int) -> list[int]:
     """'1-3, 5, 8-' → [0, 1, 2, 4, 7, …]. 비면 모든 쪽. '5-3' 은 거꾸로. 맞지 않으면 ValueError."""
-    text = re.sub(r"쪽|페이지|\s", "", str(text or "")).replace("~", "-").replace("–", "-").replace("끝", str(total))
+    text = re.sub(r"쪽|페이지", " ", str(text or "")).replace("~", "-").replace("–", "-").replace("끝", str(total))
+    text = re.sub(r"\s*-\s*", "-", text)
     out: list[int] = []
-    for part in filter(None, re.split(r"[,·;]", text)):
+    for part in filter(None, re.split(r"[,·;\s]+", text)):
         m = re.fullmatch(r"(\d{0,6})(-?)(\d{0,6})", part)
         if not m or not (m[1] or m[3]) or (not m[2] and m[3]):
             raise ValueError(f"쪽을 ‘1-3, 5’ 처럼 적어 주세요. (‘{part[:20]}’)")
@@ -48,11 +49,14 @@ def _pictures(path: str):
 
     with Image.open(path) as im:
         if im.format == "JPEG" and im.getexif().get(0x0112, 1) == 1 and im.mode in ("RGB", "L"):
+            im.load()                              # 잘린 파일이면 여기서 오류
             yield Path(path).read_bytes(), *im.size
             return
         photo = im.format in ("JPEG", "MPO")
         for frame in ([im] if photo else ImageSequence.Iterator(im)):
             one = ImageOps.exif_transpose(frame)
+            if one.mode == "I" or one.mode.startswith("I;16"):      # 한 점에 16비트인 흑백. 그대로 바꾸면 하얗게 뭉개진다
+                one = one.convert("I").point(lambda v: v * (1 / 257)).convert("L")
             if one.mode not in ("RGB", "L", "1", "RGBA", "LA", "P"):
                 one = one.convert("RGB")
             out = io.BytesIO()
@@ -171,10 +175,16 @@ def split(spec: dict, every: int, folder: str, log: str) -> dict:
         parts = [pages[i:i + every] for i in range(0, len(pages), every)]
         if len(parts) > MAX_SPLIT:
             raise BindError(0, f"파일이 {len(parts):,}개나 됩니다. {MAX_SPLIT:,}개까지 나눌 수 있으니 쪽을 골라 나눠 주세요.")
+        rising = all(a < b for a, b in zip(pages, pages[1:]))
         stem, wide, names = Path(spec["path"]).stem, len(str(doc.page_count)), []
         for i, part in enumerate(parts):
             _log(log, i * 100 // len(parts), f"{i + 1}/{len(parts)}")
-            label = f"{part[0] + 1:0{wide}}" + (f"-{part[-1] + 1:0{wide}}" if len(part) > 1 else "")
+            label = f"{part[0] + 1:0{wide}}"
+            if len(part) > 1:
+                run = part == list(range(part[0], part[-1] + 1))
+                label += f"-{part[-1] + 1:0{wide}}" if run else "".join(f",{p + 1:0{wide}}" for p in part[1:]) if len(part) < 5 else f" 외 {len(part) - 1}"
+            if not rising:                       # 차례를 바꿔 골랐으면 이름순으로 늘어놓아도 그 차례가 되게
+                label = f"{i + 1:0{len(str(len(parts)))}}번째_{label}"
             name, n = f"{stem}_{label}쪽.pdf", 1
             while name in names:            # 같은 쪽을 두 번 골랐다
                 n += 1

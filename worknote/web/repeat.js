@@ -65,15 +65,15 @@ const DATES = [
   [new RegExp(WEEKDAY), (m, now) => plus(now, (DAYS.indexOf(m[1]) - at(now).getDay() + 7) % 7)],
   [/(다음\s?달|이번\s?달|이달)\s?(?:(\d{1,2})일|말일?)/, (m, now) => dated(at(now).getFullYear(), at(now).getMonth() + (m[1][0] === '다' ? 1 : 0), m[2])],
   [/(?:월말|말일)/, (m, now) => dated(at(now).getFullYear(), at(now).getMonth())],
-  [/(\d{4}|\d{2}(?=년))[-./년]\s?(\d{1,2})[-./월]\s?(\d{1,2})[.일]?/, (m) => (m[2] > 12 ? '' : dated(+m[1] % 2000 + 2000, m[2] - 1, m[3]))],
-  [/(?:(올해|내년)\s?)?(?!\d\.\d까지)(\d{1,2})(?:월\s?|\/|\.\s?)(\d{1,2})[.일]?/, (m, now) => {       // 연도가 없으면 올해. 두 달 넘게 지난 날이면 내년. '버전 1.2까지' 는 날짜가 아니다
+  [/(\d{4}|\d{2}(?=년|\.\s?\d{1,2}\.\s?\d{1,2}))[-./년]\s?(\d{1,2})[-./월]\s?(\d{1,2})[.일]?/, (m) => (m[2] > 12 ? '' : dated(+m[1] % 2000 + 2000, m[2] - 1, m[3]))],
+  [/(?:(올해|내년)도?\s?)?(?!\d\.\d까지)(\d{1,2})(?:월\s?|\/|\.\s?)(\d{1,2})[.일]?/, (m, now) => {       // 연도가 없으면 올해. 두 달 넘게 지난 날이면 내년. '버전 1.2까지' 는 날짜가 아니다
     const [, said, mon, day] = m, y = at(now).getFullYear() + (said === '내년' ? 1 : 0), d = mon > 12 ? '' : dated(y, mon - 1, day);
     return d && !said && d < plus(now, -60) ? dated(y + 1, mon - 1, day) : d;
   }],
   [/(\d{1,2})일/, (m, now) => { const y = at(now).getFullYear(), k = at(now).getMonth(), d = dated(y, k, m[1]); return d && d < now ? dated(y, k + 1, m[1]) : d; }],
 ].map(([rx, f]) => [new RegExp(`(?:^|\\s)~?${rx.source}(?:\\s?\\([월화수목금토일]\\))?\\s?까지(?=\\s|$)`), f]);
 // '다다음 주 금요일', '매월 10일', '지난주 금요일': 앞말까지 읽어야 하는 날은 어림잡지 않는다
-const LEAD = /(?:^|\s)(?:(?:다*음|지난|저번|이번|매|격|내|작|올|\d{1,4})\s?(?:주|달|월|년|해)|이달|매일)\s*$/;
+const LEAD = /(?:^|\s)(?:(?:다*음|지난|저번|이번|매|격|내|작|올|\d{1,4})\s?(?:주|달|월|년|해)도?|이달|매일|[차담]주|다음\s?다음\s?주?|[내재]?후년도?|올|지난|\d\s?분기|[상하]반기|[^\s]*학기)\s*$/;
 function dated(y, m, day) {                      // 없는 날(2월 30일)이면 빈 값. day 가 없으면 말일
   const first = new Date(y, m, 1), end = lastOf(first.getFullYear(), first.getMonth()), d = day ? +day : end;
   return first.getMonth() === ((m % 12) + 12) % 12 && m < 24 && d >= 1 && d <= end ? iso(new Date(first.getFullYear(), first.getMonth(), d)) : '';
@@ -83,7 +83,7 @@ function until(text, today) {
     const m = rx.exec(text);
     if (!m) continue;
     if (LEAD.test(text.slice(0, m.index))) break;
-    const due = f(m, today), task = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`.replace(/\s+/g, ' ').trim();
+    const due = f(m, today), task = /부터\s*$/.test(text.slice(0, m.index)) ? text : `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`.replace(/\s+/g, ' ').trim();
     return due && due >= today && task ? { task, due } : { task: text, due: '' };
   }
   return { task: text, due: '' };
