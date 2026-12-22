@@ -8,7 +8,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const main = $('#main');
 let S = null;                                   // 받아 온 자료 전체
 const V = {                                     // 화면마다 기억할 것 (찾을 말, 고른 태그 등)
-  notes: { q: '', tag: '' }, contacts: { q: '' }, meetings: { q: '' }, capture: 'notes',
+  notes: { q: '', tag: '' }, contacts: { q: '' }, meetings: { q: '' }, capture: 'notes', company: { text: '', result: null, running: false },
   files: { text: '', type: '모든 파일', period: '', content: false, sort: 'new', limit: 200, hits: [], deep: [], total: 0, counts: {}, indexed: 0, building: false, note: '', running: false, job: null },
   forms: { q: '', group: '', open: null },
   tools: { tab: 'mask',
@@ -22,13 +22,14 @@ const ICONS = {
   contacts: '<circle cx="12" cy="9" r="3.5"/><path d="M5 20c.8-3.5 3.6-5 7-5s6.2 1.500 7 5"/>',
   meetings: '<rect x="4" y="5.500" width="16" height="14.500" rx="1.500"/><path d="M8 3.500v4M16 3.500v4M4 10.500h16"/>',
   stickies: '<path d="M5 5h14v9l-5 5H5z"/><path d="M19 14h-5v5"/>',
+  company: '<path d="M5 20V5.500A1.500 1.500 0 0 1 6.500 4h7A1.500 1.500 0 0 1 15 5.500V20M15 10h3a1.500 1.500 0 0 1 1.500 1.500V20M3.500 20h17"/><path d="M8.500 8h3M8.500 11.500h3M8.500 15h3"/>',
   office: '<path d="M5 20h14M7 16.500 16 7.500l2.500 2.500L9.500 19H7z"/><path d="M5 5h7M5 9h4"/>',
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   forms: '<rect x="5" y="4" width="14" height="16" rx="1.500"/><path d="M8.500 8h7M8.500 11.500h7v5h-7zM12 11.500v5"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
-const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['office', MOBILE ? '도구' : '사무 도구'], ['files', '파일 찾기'], ['forms', '서식'], ['tools', '문서 도구']]
-  .filter(([key]) => !MOBILE || !['files', 'forms', 'tools'].includes(key));      // 파일 찾기·서식·문서 도구는 PC 에서만
+const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['stickies', '쪽지'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'], ['files', '파일 찾기'], ['forms', '서식'], ['tools', '문서 도구']]
+  .filter(([key]) => !MOBILE || !['company', 'files', 'forms', 'tools'].includes(key));      // 기업조회·파일 찾기·서식·문서 도구는 PC 에서만
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'lilac'];
 const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', lilac: '보라' };
 const TEMPLATES = [
@@ -192,6 +193,7 @@ async function send(key, job) {
 }
 const flushAll = () => Promise.all([flushInk(), ...[...new Set([...pending.keys(), ...sending.keys()])].map(flush)]);
 
+const valuesOf = ({ id, created, updated, uid, ...values }) => values;      // 되돌릴 때 새로 넣을 값 (번호와 때는 새로 붙는다)
 async function create(table, values = {}) {
   const rec = await api('add', { table, values });
   S[table].push(rec);
@@ -208,24 +210,22 @@ async function remove(table, rec, label) {       // 바로 지우고, 되돌릴 
   S.actions = S.actions.filter((a) => !actions.includes(a));
   render();
   toast(`${label} 지웠습니다`, '되돌리기', async () => {
-    const { id, created, updated, ...values } = rec;
-    const back = await create(table, values);
-    for (const a of actions) { const { id: _i, created: _c, updated: _u, ...v } = a; await create('actions', { ...v, meeting_id: back.id }); }
+    const back = await create(table, valuesOf(rec));
+    for (const a of actions) await create('actions', { ...valuesOf(a), meeting_id: back.id });
     if (ink) { const r = await api('ink_set', { id: back.id, data: ink }); (S.ink_pages ||= {})[back.id] = r.pages; }
     if (['notes', 'contacts', 'meetings'].includes(table)) go(table, back.id); else render();
   });
+}
+function saveBlob(blob, filename) {
+  const a = h('a', { href: URL.createObjectURL(blob), download: filename });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 async function download(name) {                  // 고치던 것을 먼저 저장한 뒤 내려받는다
   await flushAll();
   if (MOBILE) {
     const { filename, blob } = window.LOCAL_DOWNLOAD(name);
-    const file = new File([blob], filename, { type: blob.type });
-    if (name === 'move.json' && navigator.canShare?.({ files: [file] })) {       // 휴대폰: 메신저·메일·드라이브로 바로 보내기
-      try { await navigator.share({ files: [file], title: filename }); return; } catch (e) { if (e.name === 'AbortError') return; }
-    }
-    const a = h('a', { href: URL.createObjectURL(blob), download: filename });
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    saveBlob(blob, filename);
     return;
   }
   const a = h('a', { href: `/download/${name}?t=${TOKEN}` });       // 서버가 붙인 이름(연락처_날짜.csv 등)으로 저장된다
@@ -284,7 +284,7 @@ function render() {
   if (page !== 'forms') V.forms.open = null;
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)[1]} · 업무수첩`;
-  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, stickies: stickiesPage, office: officePage, files: filesPage, forms: formsPage, tools: toolsPage })[page](id);
+  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, stickies: stickiesPage, office: officePage, company: companyPage, files: filesPage, forms: formsPage, tools: toolsPage })[page](id);
 }
 
 // 목록 + 편집 화면의 틀
@@ -321,6 +321,22 @@ const field = (label, input, cls = '') => h('label', { class: `field ${cls}` }, 
 
 // ====================================================================== 홈
 
+// 휴대폰판 보관 알림: 자료가 이 기기의 브라우저에만 있으니, 오래 PC 로 보내지 않았으면 알린다
+const KEEP_DAYS = 7;
+function keepNotice() {
+  if (!MOBILE || (S.settings.keep_snooze || '') > ymd(new Date())) return null;
+  const days = S.settings.unsent_since ? Math.floor((Date.now() - new Date(S.settings.unsent_since.replace(' ', 'T'))) / 864e5) : 0;
+  const tab = navigator.standalone === false;    // 아이폰·아이패드의 사파리 탭 (홈 화면 앱이면 true, 다른 기기는 undefined)
+  if (days < KEEP_DAYS && !(tab && S.settings.unsent_since)) return null;
+  const later = (n) => { const d = new Date(); d.setDate(d.getDate() + n); setting('keep_snooze', ymd(d)); homePage(); };
+  return h('section', { class: 'keep-notice', 'aria-label': '자료 보관 알림' },
+    h('strong', null, days >= KEEP_DAYS ? `${days}일 동안 PC로 보내지 않은 내용이 있습니다` : '사파리에 적은 자료는 지워질 수 있습니다'),
+    h('p', null, tab ? '사파리는 7일 넘게 열지 않은 사이트의 자료를 지웁니다. PC로 보내 두고, 공유 단추의 ‘홈 화면에 추가’로 앱을 만들어 쓰세요. 앱에는 자료가 따로 저장되니 보낸 파일을 앱에서 합치면 됩니다.'
+      : '이 기기의 브라우저 데이터를 지우거나 기기를 잃어버리면 자료도 함께 사라집니다. 옮기기 파일을 PC로 보내 두세요.'),
+    h('div', { class: 'keep-foot' }, h('button', { class: 'btn primary', type: 'button', onclick: openTransfer }, 'PC로 보내기'),
+      h('button', { class: 'btn', type: 'button', onclick: () => later(3) }, '3일 뒤에 다시 알림')));
+}
+
 function homePage() {
   const now = new Date();
   const tasks = openTasks().sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
@@ -354,7 +370,7 @@ function homePage() {
   const target = (key, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(V.capture === key), onclick: () => { V.capture = key; homePage(); $('.capture textarea').focus(); } }, label);
   const summary = tasks.length ? `남은 할 일 ${tasks.length}건${late ? `, 그중 ${late}건은 기한이 지났습니다` : ''}` : '남은 할 일이 없습니다';
 
-  main.replaceChildren(h('div', { class: 'page' },
+  main.replaceChildren(h('div', { class: 'page' }, keepNotice(),
     h('div', { class: 'page-head' }, h('div', null,
       h('h1', null, h('span', { class: 'hl' }, `${now.getMonth() + 1}월 ${now.getDate()}일 ${DAYS[now.getDay()]}요일`)),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, summary))),
@@ -370,7 +386,7 @@ function homePage() {
           notes.length ? h('div', { class: 'cards' }, notes.map((n) => h('a', { class: 'card', href: `#/notes/${n.id}` }, h('div', { class: 't' }, noteTitle(n)), h('div', { class: 'd' }, n.title.trim() ? n.body : n.body.split('\n').slice(1).join('\n')))))
             : h('p', { class: 'sub' }, '아직 메모가 없습니다. 위 칸에 적어 보세요.')),
         favoritesBlock(), recentMeetingsBlock())),
-    MOBILE ? h('p', { class: 'device-note' }, `v${S.version} · 자료는 이 기기에만 저장됩니다. `,
+    MOBILE ? h('p', { class: 'device-note' }, `v${S.version} · 자료는 이 기기에만 저장됩니다. ${S.settings.last_sent ? `PC로 보낸 날: ${dayLabel(S.settings.last_sent)}. ` : ''}`,
       h('button', { class: 'linkish', type: 'button', onclick: openTransfer }, 'PC와 주고받기'), ' · ',
       h('button', { class: 'linkish', type: 'button', onclick: toggleTheme }, '밝게·어둡게')) : null));
   if (wasOpen && $('details.done-tasks')) $('details.done-tasks').open = true;
@@ -412,7 +428,7 @@ function doneTasks() {                           // 직접 적은 일 중 끝낸
     S.actions = S.actions.filter((a) => !done.includes(a));
     render();
     toast(`끝낸 일 ${done.length}개를 지웠습니다`, '되돌리기', async () => {
-      for (const a of done) { const { id: _i, created: _c, updated: _u, ...v } = a; await create('actions', v); }
+      for (const a of done) await create('actions', valuesOf(a));
       render();
     });
   };
@@ -524,7 +540,8 @@ function contactsPage(id) {
           h('button', { class: 'btn ghost', type: 'button', onclick: () => (c.email.trim() ? (location.href = `mailto:${c.email.trim()}`) : toast('이메일 주소가 비어 있습니다')) }, '메일 쓰기'),
           h('button', { class: 'btn ghost danger', type: 'button', onclick: () => remove('contacts', c, '연락처를') }, '삭제')),
         head,
-        h('div', { class: 'grid2' }, text('org', '소속'), text('dept', '부서'), text('position', '직위'), h('span'),
+        h('div', { class: 'grid2' }, text('org', '소속'), text('dept', '부서'), text('position', '직위'),
+          MOBILE ? h('span') : h('div', { class: 'field field-action' }, h('button', { class: 'btn', type: 'button', title: '소속 회사의 휴·폐업 상태와 대표자·주소를 찾습니다', onclick: () => { if (!c.org.trim()) { toast('소속이 비어 있습니다'); return; } V.company.text = c.org.trim(); V.company.result = null; go('company'); } }, '이 회사 조회')),
           text('mobile', '휴대전화', { phone: true, copy: true, inputmode: 'tel' }), text('phone', '사무실 전화', { phone: true, copy: true, inputmode: 'tel' }),
           text('email', '이메일', { copy: true, cls: 'wide', inputmode: 'email' }),
           field('메모', growing(h('textarea', { rows: 3, value: c.memo, placeholder: '만난 자리, 담당 업무, 기억할 것', oninput: (e) => { edit('contacts', c, { memo: e.target.value }); } })), 'wide')));
@@ -690,6 +707,87 @@ function closeScrim() {
   scrim.remove();
   if (scrim.opener?.isConnected) scrim.opener.focus();
   return true;
+}
+
+// ====================================================================== 기업조회 (PC 에서만)
+
+const bizNo = (n) => (n.length === 10 ? `${n.slice(0, 3)}-${n.slice(3, 5)}-${n.slice(5)}` : n);
+const corpNo = (n) => (n.length === 13 ? `${n.slice(0, 6)}-${n.slice(6)}` : n);
+function companyText(c) {                        // 복사하거나 연락처 메모에 넣을 글
+  const state = c.state && `${c.state}${c.closed ? ` (${c.closed})` : ''}`;
+  return [['상호', c.name], ['대표자', c.ceo], ['사업자등록번호', bizNo(c.bzno)], ['상태', state && `${state}, ${ymd(new Date())} 조회`], ['과세 유형', c.tax], ['법인등록번호', corpNo(c.crno)],
+    ['주소', c.address], ['전화', c.phone], ['홈페이지', c.homepage], ['설립일', c.founded], ['업종', c.business], ['시장', c.market], ['직원 수', c.staff && `${Number(c.staff).toLocaleString()}명`]]
+    .filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join('\n');
+}
+async function companySetup() {
+  const { has_key: has } = await api('company_status');
+  const key = h('input', { type: 'password', class: 'input', autocomplete: 'off', placeholder: has ? '저장된 키가 있습니다. 바꾸려면 새로 붙여 넣으세요' : '일반 인증키 붙여 넣기' });
+  const save = async (value) => {
+    try { const r = await api('company_key', { key: value }); closeScrim(); toast(r.has_key ? '인증키를 저장했습니다' : '인증키를 지웠습니다'); if (route().page === 'company') companyPage(); } catch (e) { toast(e.message); }
+  };
+  const page = (which, label) => h('button', { class: 'linkish', type: 'button', onclick: () => api('company_page', { which }) }, label);
+  openScrim(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '기업조회 설정' }, h('h2', null, '기업조회 설정'),
+    h('p', { class: 'sub', style: 'margin:0' }, '공공데이터포털의 무료 인증키 하나로 두 자료를 씁니다. 처음 한 번만 하면 됩니다.'),
+    h('ol', { class: 'company-steps' },
+      h('li', null, '공공데이터포털에 가입하고 두 자료에서 ‘활용신청’을 누릅니다: ', page('status', '국세청 사업자 상태조회'), ', ', page('outline', '금융위원회 기업기본정보')),
+      h('li', null, '포털의 마이페이지에서 ‘일반 인증키’를 복사합니다. 두 자료의 키는 같습니다.'),
+      h('li', null, '아래에 붙여 넣고 저장합니다. 방금 신청한 키는 쓸 수 있을 때까지 시간이 걸릴 수 있습니다.')),
+    h('label', { class: 'field' }, h('span', null, '일반 인증키'), key),
+    h('p', { class: 'fine', style: 'margin:0' }, '키는 이 PC 에만 따로 저장하며 백업·옮기기 파일에는 들어가지 않습니다.'),
+    h('div', { class: 'dialog-foot' }, has ? h('button', { class: 'btn ghost danger', type: 'button', onclick: () => save('') }, '키 지우기') : null, h('span', { class: 'grow' }),
+      h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => (key.value.trim() ? save(key.value) : key.focus()) }, '저장'))));
+  key.focus();
+}
+function companyPage() {
+  const view = V.company;
+  const input = h('textarea', { rows: 1, value: view.text, placeholder: '상호 또는 사업자등록번호', 'aria-label': '상호 또는 사업자등록번호', oninput: (e) => { view.text = e.target.value; } });
+  const go = h('button', { class: 'btn primary', type: 'button', disabled: view.running }, view.running ? '조회하는 중…' : '조회');
+  const run = async () => {
+    if (view.running) return;
+    if (!view.text.trim()) { input.focus(); return; }
+    view.running = true; view.error = ''; view.result = null; companyPage();   // 앞 회사의 결과를 새 결과로 잘못 보지 않게
+    try { view.result = await api('company_lookup', { text: view.text }); } catch (e) { view.result = null; view.error = e.offline ? '프로그램과 연결이 끊겼습니다' : e.message; }
+    view.running = false;
+    if (route().page === 'company') companyPage();
+  };
+  go.addEventListener('click', run);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); run(); } });
+  const toContact = async (c) => {
+    const known = S.contacts.find((x) => x.memo.includes(bizNo(c.bzno)) && c.bzno);
+    if (known) { toast('이미 연락처에 있습니다', '보기', () => go2(known.id)); return; }
+    const rec = await create('contacts', { name: c.ceo || c.name, org: c.name, position: c.ceo ? '대표' : '', phone: c.phone, memo: companyText(c) });
+    toast('연락처에 넣었습니다', '보기', () => go2(rec.id));
+  };
+  const go2 = (id) => { location.hash = `#/contacts/${id}`; };
+  const stateOf = (c) => (!c.valid ? h('span', { class: 'biz-state bad' }, '잘못된 번호') : c.state ? h('span', { class: `biz-state ${c.state === '계속사업자' ? 'good' : 'bad'}` }, c.state, c.closed ? ` ${c.closed}` : '') : c.bzno ? h('span', { class: 'biz-state' }, '상태 모름') : null);
+  const row = (label, value, what) => (value ? [h('dt', null, label), h('dd', null, value, what ? h('button', { class: 'linkish', type: 'button', 'aria-label': `${label} 복사`, onclick: () => copy(value, what) }, '복사') : null)] : []);
+  const card = (c) => h('article', { class: 'biz' },
+    h('div', { class: 'biz-head' }, h('h2', null, c.name || bizNo(c.bzno)), stateOf(c)),
+    h('dl', null, row('대표자', c.ceo), row('사업자등록번호', bizNo(c.bzno), '사업자등록번호를'), row('과세 유형', c.tax), row('법인등록번호', corpNo(c.crno), '법인등록번호를'), row('주소', c.address, '주소를'), row('전화', c.phone, '전화번호를'),
+      row('홈페이지', c.homepage, '홈페이지 주소를'), row('설립일', c.founded), row('업종', c.business), row('시장', c.market), row('직원 수', c.staff && `${Number(c.staff).toLocaleString()}명`)),
+    c.valid ? null : h('p', { class: 'sub', style: 'margin:0' }, '사업자등록번호의 검증 숫자가 맞지 않습니다. 잘못 적은 곳이 있는지 확인하세요.'),
+    c.valid && !c.name && c.state && c.state !== '미등록' ? h('p', { class: 'sub', style: 'margin:0' }, '개인사업자이거나 기업정보에 없는 법인이라 상호·주소는 나오지 않습니다.') : null,
+    h('div', { class: 'biz-foot' }, h('button', { class: 'btn', type: 'button', onclick: () => copy(companyText(c), '기업 정보를') }, '모두 복사'),
+      c.name ? h('button', { class: 'btn', type: 'button', onclick: () => toContact(c) }, '연락처에 넣기') : null));
+  const table = (items) => h('div', { class: 'biz-table' }, h('table', null, h('thead', null, h('tr', null, ['사업자등록번호', '상태', '과세 유형'].map((t) => h('th', { scope: 'col' }, t)))),
+    h('tbody', null, items.map((c) => h('tr', null, h('td', null, bizNo(c.bzno)), h('td', null, stateOf(c)), h('td', null, c.tax))))),
+    h('div', { class: 'biz-foot' }, h('button', { class: 'btn', type: 'button', onclick: () => copy(['사업자등록번호\t상태\t폐업일\t과세 유형', ...items.map((c) => [bizNo(c.bzno), c.valid ? c.state || '모름' : '잘못된 번호', c.closed, c.tax].join('\t'))].join('\n'), '표를') }, '표 복사 (엑셀에 붙여 넣기)')));
+  const r = view.result, many = r && r.items.length > 1 && r.items.every((c) => !c.name);
+  main.replaceChildren(h('div', { class: 'page' },
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '기업조회')),
+      h('p', { class: 'sub', style: 'margin:6px 0 0' }, '거래처가 영업 중인지, 대표자와 주소가 맞는지 확인합니다. 번호를 여러 개 붙여 넣으면 한꺼번에 조회합니다.')),
+      h('button', { class: 'btn ghost', type: 'button', onclick: companySetup }, '설정')),
+    h('div', { class: 'capture biz-ask' }, input, go),
+    h('div', { 'aria-live': 'polite' },
+      view.error ? h('p', { class: 'biz-note' }, view.error) : null,
+      r ? [r.notes.map((n) => h('p', { class: 'biz-note' }, n)),
+        r.need_key ? h('div', { class: 'keep-notice' }, h('strong', null, '조회하려면 인증키가 필요합니다'),
+          h('p', null, r.items.length ? '번호의 짜임은 맞습니다. 영업 상태까지 보려면 공공데이터포털의 무료 인증키를 한 번 등록하세요.' : '공공데이터포털의 무료 인증키를 한 번 등록하면 됩니다.'), h('button', { class: 'btn primary', type: 'button', onclick: companySetup }, '인증키 등록')) : null,
+        many ? table(r.items) : r.items.map(card),
+        !r.items.length && !r.need_key ? h('p', { class: 'sub' }, '찾은 법인이 없습니다. 개인사업자는 상호로 찾을 수 없으니 사업자등록번호로 조회하세요.') : null] : null),
+    h('p', { class: 'device-note' }, '조회를 누르면 적은 상호·번호만 공공데이터포털로 보냅니다. 상태는 국세청, 회사 개요는 금융위원회 자료이며 실제와 시차가 있을 수 있습니다.')));
+  if (!view.running && !document.activeElement?.closest?.('.scrim')) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
 }
 
 // ====================================================================== 쪽지
@@ -1631,28 +1729,100 @@ async function restoreBackup() {                 // 자동으로 남긴 백업�
 }
 
 function openTransfer() {                        // 휴대폰판 ↔ PC: 옮기기 파일(.json)로 자료를 주고받아 합친다
-  const other = MOBILE ? 'PC' : '휴대폰·태블릿';
+  const other = MOBILE ? 'PC' : '휴대폰·태블릿', title = `${other}${MOBILE ? '와' : '과'} 자료 주고받기`;
+  const box = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: '-1' });
+  const close = () => h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기');
+  const busy = async (button, label, work) => {   // 암호를 걸고 푸는 데 1초쯤 걸린다. 그동안 또 누르지 않게
+    const text = button.textContent;
+    button.disabled = true; button.textContent = label;
+    try { await work(); } catch (e) { toast(e.message); } finally { button.disabled = false; button.textContent = text; }
+  };
+
+  // ---- 받기
+  const mergeFile = async (name, buffer) => {
+    const { result: r } = await api('merge', null, buffer);
+    const parts = [r.added && `새 항목 ${r.added}개`, r.updated && `고친 항목 ${r.updated}개`, r.deleted && `지운 항목 ${r.deleted}개`].filter(Boolean);
+    sessionStorage.setItem('notice', parts.length ? `${name} 을 합쳤습니다. ${parts.join(', ')}` : `${name} 에 새로운 것이 없었습니다`);
+    location.reload();
+  };
+  const askPassword = (name, sealed) => {
+    const input = h('input', { type: 'text', class: 'input', autocomplete: 'off', autocapitalize: 'off', spellcheck: false });
+    const go = h('button', { class: 'btn primary', type: 'submit' }, '합치기');
+    box.replaceChildren(h('form', { class: 'move-form', onsubmit: (e) => {
+      e.preventDefault();
+      if (!input.value.trim()) { input.focus(); return; }
+      busy(go, '여는 중…', async () => {
+        try { await mergeFile(name, await unsealMove(sealed, input.value)); } catch (err) { input.select(); throw err; }
+      });
+    } }, h('h2', null, '암호가 걸린 파일입니다'),
+      h('label', { class: 'field' }, h('span', null, `${other}에서 파일을 만들 때 정한 암호`), input),
+      h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: main }, '뒤로'), go)));
+    input.focus();
+  };
   const picker = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
     const file = picker.files[0];
     if (!file) return;
+    picker.value = '';                           // 같은 파일을 다시 골라도 받도록 (암호를 틀린 뒤 등)
     try {
       await flushAll();
-      const { result } = await api('merge', null, await file.arrayBuffer());
-      sessionStorage.setItem('notice', result.added || result.updated ? `${file.name} 을 합쳤습니다. 새 항목 ${result.added}개, 고친 항목 ${result.updated}개` : `${file.name} 에 새로운 것이 없었습니다`);
-      location.reload();
+      const buffer = await file.arrayBuffer(), sealed = sealedMove(buffer);
+      if (sealed) askPassword(file.name, sealed); else await mergeFile(file.name, buffer);
     } catch (e) { toast(e.message); }
   } });
-  const box = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${other}${MOBILE ? '와' : '과'} 자료 주고받기` },
-    h('h2', null, `${other}${MOBILE ? '와' : '과'} 자료 주고받기`),
-    h('p', { class: 'sub', style: 'margin:0' }, `메모·연락처·회의록(손글씨 포함)·할 일·쪽지를 옮기기 파일(.json) 하나로 주고받습니다. 받은 쪽에서 ‘합치기’를 하면 새 항목은 더하고, 같은 항목은 더 늦게 고친 쪽을 남깁니다. 지운 것은 옮겨지지 않습니다.`),
-    h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '보내기'), h('p', { class: 'sub' }, MOBILE ? '파일을 만들어 메일·메신저·USB 로 PC 에 보냅니다.' : '파일을 내려받아 휴대폰으로 보냅니다.')),
-      h('button', { class: 'btn primary', type: 'button', onclick: () => download('move.json') }, '옮기기 파일 만들기')),
-    h('div', { class: 'organize-option' }, h('div', null, h('strong', null, '받기'), h('p', { class: 'sub' }, `${other}에서 만든 옮기기 파일을 지금 자료에 합칩니다.${MOBILE ? '' : ' 합치기 전 자료는 백업으로 따로 남깁니다.'}`)),
-      h('button', { class: 'btn', type: 'button', onclick: () => picker.click() }, '받은 파일 합치기…')),
-    h('p', { class: 'fine', style: 'margin:0' }, '옮기기 파일에는 회의 내용과 연락처가 그대로 들어 있습니다. 보낸 뒤에는 메신저·메일에서 지워 주세요. 설정과 AI 키는 들어가지 않습니다.'),
-    h('div', { class: 'dialog-foot' }, picker, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기')));
+
+  // ---- 보내기
+  const make = async (password) => {             // → { file, at }: 만든 파일과, 그 안에 담긴 자료의 때
+    await flushAll();
+    const text = MOBILE ? window.LOCAL_DOWNLOAD('move.json').text : await fetch(`/download/move.json?t=${TOKEN}`).then((r) => { if (!r.ok) throw new Error('파일을 만들지 못했습니다.'); return r.text(); });
+    const at = JSON.parse(text).exported;
+    return { file: new File([password ? await sealMove(text, password) : text], `worknote-move-${ymd(new Date()).replace(/-/g, '')}.json`, { type: 'application/json' }), at };
+  };
+  const ready = ({ file, at }, password) => {    // 만든 뒤: 휴대폰은 여기서 눌러야 공유 창이 열린다 (만드는 동안 시간이 지나면 브라우저가 막는다)
+    const sent = async () => { if (MOBILE) { S.settings = (await api('sent', { at })).settings; if (location.hash === '#/home' || !location.hash) homePage(); } };
+    const save = async () => { saveBlob(file, file.name); await sent(); };
+    const share = async () => {
+      try { await navigator.share({ files: [file], title: file.name }); } catch (e) { if (e.name !== 'AbortError') await save(); return; }
+      await sent();
+      toast('옮기기 파일을 보냈습니다');
+    };
+    const canShare = MOBILE && !!navigator.canShare?.({ files: [file] });
+    box.replaceChildren(h('h2', null, '옮기기 파일을 만들었습니다'),
+      h('p', { class: 'sub', style: 'margin:0' }, `${file.name} (${size(file.size)})`),
+      password ? h('div', { class: 'move-pass' }, h('div', null, h('span', { class: 'sub' }, '파일 암호'), h('code', null, password)),
+        h('button', { class: 'btn', type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(password); toast('암호를 복사했습니다'); } catch { toast('복사하지 못했습니다. 암호를 적어 두세요'); } } }, '암호 복사')) : null,
+      h('p', { class: 'fine', style: 'margin:0' }, password ? `${other}에서 합칠 때 이 암호를 넣어야 합니다. 저장해 두지 않으니 지금 적어 두고, 파일과 같은 메일·메신저에는 적지 마세요. 잊으면 파일을 다시 만들면 됩니다.`
+        : '암호가 없어 파일을 가진 사람은 누구나 내용을 볼 수 있습니다. 옮긴 뒤에는 메일·메신저에서 지워 주세요.'),
+      h('div', { class: 'dialog-foot' }, close(),
+        canShare ? h('button', { class: 'btn', type: 'button', onclick: save }, '이 기기에 저장') : null,
+        h('button', { class: 'btn primary', type: 'button', onclick: canShare ? share : save }, canShare ? '보내기' : '파일 저장')));
+    box.querySelector('.btn.primary').focus();
+  };
+
+  const main = () => {
+    const pass = h('input', { type: 'text', class: 'input', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, placeholder: `${VAULT.min}자 이상` });
+    const plain = h('input', { type: 'checkbox', onchange: () => { pass.disabled = auto.disabled = plain.checked; } });
+    const auto = h('button', { class: 'btn', type: 'button', onclick: () => { pass.value = makePassword(); } }, '암호 만들기');
+    const go = h('button', { class: 'btn primary', type: 'submit' }, '옮기기 파일 만들기');
+    box.replaceChildren(h('h2', null, title),
+      h('p', { class: 'sub', style: 'margin:0' }, '메모·연락처·회의록(손글씨 포함)·할 일·쪽지를 파일 하나로 주고받습니다. 합치면 새 항목은 더하고, 같은 항목은 더 늦게 고친 쪽을 남기고, 한쪽에서 지운 항목은 다른 쪽에서도 지웁니다.'),
+      h('form', { class: 'move-form move-box', onsubmit: (e) => {
+        e.preventDefault();
+        const password = plain.checked ? '' : pass.value.trim();
+        if (!plain.checked && password.length < VAULT.min) { toast(`암호를 ${VAULT.min}자 이상 적거나 ‘암호 만들기’를 누르세요`); pass.focus(); return; }
+        busy(go, '만드는 중…', async () => ready(await make(password), password));
+      } }, h('strong', null, `${other}${MOBILE ? '로' : '으로'} 보내기`),
+        h('label', { class: 'field' }, h('span', null, '파일 암호'), h('span', { class: 'move-line' }, pass, auto)),
+        h('label', { class: 'check-line' }, plain, '암호 없이 만들기'),
+        go),
+      h('div', { class: 'organize-option' }, h('div', null, h('strong', null, `${other}에서 받기`), h('p', { class: 'sub' }, `받은 옮기기 파일을 지금 자료에 합칩니다.${MOBILE ? '' : ' 합치기 전 자료는 백업으로 따로 남깁니다.'}`)),
+        h('button', { class: 'btn', type: 'button', onclick: () => picker.click() }, '받은 파일 합치기…')),
+      h('p', { class: 'fine', style: 'margin:0' }, '설정과 AI 키는 파일에 들어가지 않습니다.'),
+      h('div', { class: 'dialog-foot' }, picker, close()));
+    if (!MOBILE) pass.focus();
+  };
+  main();
   openScrim(box);
-  box.querySelector('.btn.primary').focus();
+  (MOBILE ? box : box.querySelector('.input')).focus();      // 휴대폰은 자판이 바로 올라오지 않게 창에만
 }
 
 document.addEventListener('keydown', (e) => {

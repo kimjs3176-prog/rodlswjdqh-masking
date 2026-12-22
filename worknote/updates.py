@@ -180,7 +180,10 @@ def install(new_exe: Path, exe: Path) -> None:
 def launch(exe: Path) -> None:
     """새 exe 를 지금 프로그램과 떨어진 프로세스로 실행한다 (지금 프로그램이 끝나도 살아 있게)."""
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen([str(exe), "--after-update"], cwd=str(exe.parent), close_fds=True, creationflags=flags)
+    # 이 프로그램의 임시 폴더(_MEI…)는 끝나면서 지워지므로, PyInstaller 가 물려주는 표시를 떼고 새로 풀게 한다
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI_", "_MEIPASS"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    subprocess.Popen([str(exe), "--after-update", "--clean"], cwd=str(exe.parent), env=env, close_fds=True, creationflags=flags)
 
 
 def cleanup_old(exe: Path | None = None) -> bool:
