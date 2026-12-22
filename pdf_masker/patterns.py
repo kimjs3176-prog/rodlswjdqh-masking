@@ -310,6 +310,14 @@ def starts_table(texts) -> bool:
     return False
 
 
+def looks_unsure(kind: str | None, text: str) -> bool:
+    """'성명' 열에 있는데 이름으로 보지 않은 글인지. 외국 이름이나 네 글자 이름일 수 있어 사람이 볼 수 있게 알린다."""
+    text = text.strip()
+    bare = re.sub(r"\s", "", text)
+    return (kind == "name" and 2 <= len(bare) <= 30 and not re.search(r"[\d*]", bare) and re.search(r"[^\W_]", bare) is not None
+            and bare not in _NOT_NAMES and column_kind(text) is None)
+
+
 def column_prev(kind: str | None, text: str) -> str | None:
     """그 열에 있는 글을 어떤 이름표 뒤에 온 것으로 볼지. 해당하지 않으면 None."""
     if kind == "birth":

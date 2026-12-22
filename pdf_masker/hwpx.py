@@ -16,7 +16,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from .masker import Finding, MaskOptions, MaskResult, _preview, detect
+from .masker import Finding, MaskOptions, MaskResult, _preview, detect, note_unsure
 from .patterns import _KEEP, column_kind, column_pieces, is_filled, mask_text
 
 SUFFIX = ".hwpx"
@@ -162,7 +162,11 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
 
     def look(chars, known: set) -> set:
         text = "".join(c[0] for c in chars)
-        for m in detect(text, opts, prev[0], under(text)):
+        column = under(text)
+        found = detect(text, opts, prev[0], column)
+        if not found and column:
+            note_unsure(result, opts, column, text, where)
+        for m in found:
             place = tuple(c[1] for c in chars[m.start:m.end])
             if place in known:
                 continue

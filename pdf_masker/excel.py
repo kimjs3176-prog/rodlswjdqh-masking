@@ -13,7 +13,7 @@ import zipfile
 from dataclasses import replace
 from pathlib import Path
 
-from .masker import Finding, MaskOptions, MaskResult, _preview, detect
+from .masker import Finding, MaskOptions, MaskResult, _preview, detect, note_unsure
 from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_pieces, is_filled, mask_text, starts_table
 from .shapes import copy_shapes
 
@@ -441,6 +441,8 @@ class _Walker:
                     self.columns.pop(cell.column)
                     column = None
             new = self.text(value, no, where, prev, column)
+            if new == value and column:
+                note_unsure(self.result, self.opts, column, value, where)
             if self.apply and new != value:
                 cell.value = new
             if cell.data_type != "f":

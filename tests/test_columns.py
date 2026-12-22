@@ -241,3 +241,27 @@ def test_more_names_that_look_like_words(tmp_path):
     assert sheet(tmp_path, [["성명"], ["김가람 010-1234-5678"], ["이나래 과장 narae@example.com"]])[1][0].startswith("***")
     for word in "정보실 인사실 인사국 지원실 채용률 채용비 양곡과 유치부 고등부 구독료 임산부 신장률 경영 구현".split():
         assert sheet(tmp_path, [["담당자"], [word]])[1] == [word], word
+
+
+def test_unsure_cells_in_a_name_column_are_told(tmp_path):
+    from pdf_masker.masker import scan_file
+
+    rows = [["성명", "부서"], ["김가람", "총무"], ["Nguyen Van", "총무"], ["-", ""], ["이나래", "총무"], ["김하늘별", "총무"], ["최마루", "총무"]]
+    sheet(tmp_path, rows)
+    r = mask_file(tmp_path / "a.xlsx", tmp_path / "o.xlsx", OPTS)
+    note = [n for n in r.notes if "알 수 없어" in n]
+    assert len(note) == 1 and "2곳" in note[0] and "Ng" in note[0] and "Nguyen" not in note[0] and "김하늘별" not in note[0] and "A3" in note[0]
+    assert not [n for n in mask_file(tmp_path / "a.xlsx", tmp_path / "o.xlsx", MaskOptions(ocr=False, kinds=["mobile"])).notes if "알 수 없어" in n]
+    assert not [n for n in mask_file(tmp_path / "a.xlsx", tmp_path / "o.xlsx", MaskOptions(ocr=False, keywords=["Nguyen Van", "김하늘별"])).notes if "알 수 없어" in n]
+    doc = fitz.open()
+    page = doc.new_page()
+    for y, row in enumerate([*rows, ["이상 끝", ""]]):
+        for x, t in enumerate(row):
+            if t:
+                page.insert_text((60 + x * 110, 60 + y * 24), t, fontname="korea", fontsize=11)
+    doc.save(tmp_path / "a.pdf")
+    assert [n for n in scan_file(tmp_path / "a.pdf", OPTS).notes if "2곳" in n and "1쪽" in n]
+    trs = "".join(f"<w:tr>{''.join(f'<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>' for t in row)}</w:tr>" for row in rows)
+    with zipfile.ZipFile(tmp_path / "a.docx", "w") as z:
+        z.writestr("word/document.xml", f'<w:document xmlns:w="x"><w:body><w:tbl>{trs}</w:tbl></w:body></w:document>')
+    assert [n for n in scan_file(tmp_path / "a.docx", OPTS).notes if "2곳" in n]
