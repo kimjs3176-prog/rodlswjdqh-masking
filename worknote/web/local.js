@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 업무수첩 휴대폰·태블릿판: PC 프로그램(서버) 대신 이 기기의 브라우저 저장소(IndexedDB)에 자료를 둔다.
+// 서무비서 휴대폰·태블릿판: PC 프로그램(서버) 대신 이 기기의 브라우저 저장소(IndexedDB)에 자료를 둔다.
 // app.js 의 api() 가 window.LOCAL_API 가 있으면 여기로 보낸다. 응답 모양은 worknote/server.py 와 같다.
 'use strict';
 
@@ -37,7 +37,7 @@
         make('gone', { keyPath: 'uid' });        // 지운 항목의 번호와 때 (내용은 남기지 않는다)
       };
       req.onsuccess = () => { req.result.onversionchange = () => { req.result.close(); dbp = null; }; resolve(req.result); };      // 다른 탭이 새 판이면 비켜 준다
-      req.onblocked = () => reject(new Error('업무수첩이 다른 탭에도 열려 있습니다. 그 탭을 닫고 다시 열어 주세요.'));
+      req.onblocked = () => reject(new Error('서무비서가 다른 탭에도 열려 있습니다. 그 탭을 닫고 다시 열어 주세요.'));
       req.onerror = () => reject(new Error('이 브라우저에 자료를 저장할 수 없습니다. (비공개 창이거나 저장 공간이 막혀 있습니다)'));
     });
     return dbp;
@@ -136,7 +136,7 @@
     for (const [label, key] of [['일시', 'date'], ['장소', 'place'], ['참석자', 'attendees']]) if ((m[key] || '').trim()) lines.push(`■ ${label}: ${m[key].trim()}`);
     for (const [label, key] of [['안건', 'agenda'], ['회의 내용', 'content'], ['결정 사항', 'decisions']]) if ((m[key] || '').trim()) lines.push('', `■ ${label}`, m[key].trim());
     const pages = inkPages()[id];
-    if (pages) lines.push('', `■ 손글씨 메모 ${pages}쪽 (업무수첩에 그림으로 있음)`);
+    if (pages) lines.push('', `■ 손글씨 메모 ${pages}쪽 (서무비서에 그림으로 있음)`);
     const todo = D.actions.filter((a) => a.meeting_id === id).sort((a, b) => a.id - b.id);
     if (todo.length) {
       lines.push('', '■ 할 일');
@@ -221,7 +221,7 @@
   const exportData = () => ({ app: 'worknote', v: 1, exported: now(), tables: Object.fromEntries(Object.keys(SCHEMA).map((t) => [t, D[t]])), inks: { ...D.inks }, ink_stamps: { ...D.inkStamps }, gone: Object.values(D.gone) });
   async function merge(data) {
     if (data?.app === 'worknote' && data.enc) fail('암호가 걸린 옮기기 파일입니다. 암호를 넣어 주세요.');
-    if (!data || data.app !== 'worknote' || !data.tables || typeof data.tables !== 'object') fail('업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.');
+    if (!data || data.app !== 'worknote' || !data.tables || typeof data.tables !== 'object') fail('서무비서에서 내보낸 옮기기 파일(.json)이 아닙니다.');
     let added = 0, updated = 0, deleted = 0;
     const ids = Object.fromEntries(Object.keys(SCHEMA).map((t) => [t, new Map()]));
     const stampOf = new Map();                   // 받은 회의록마다 고친 때
@@ -372,7 +372,7 @@
     async ai_status() { return { sdk: false, has_key: false, mobile: true }; },
     async merge(raw) {
       let data;
-      try { data = JSON.parse(new TextDecoder().decode(raw).replace(/^\ufeff/, '')); } catch { fail('업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.'); }
+      try { data = JSON.parse(new TextDecoder().decode(raw).replace(/^\ufeff/, '')); } catch { fail('서무비서에서 내보낸 옮기기 파일(.json)이 아닙니다.'); }
       return { result: await merge(data) };
     },
     async ping() { return {}; },
@@ -388,7 +388,7 @@
 
   window.LOCAL_API = async (name, body, raw) => {
     const fn = Object.hasOwn(H, name) ? H[name] : null;
-    if (!fn) fail('휴대폰판에서는 쓸 수 없는 기능입니다. PC 의 업무수첩에서 해 주세요.');
+    if (!fn) fail('휴대폰판에서는 쓸 수 없는 기능입니다. PC 의 서무비서에서 해 주세요.');
     return fn(raw ? new Uint8Array(raw) : body || {});
   };
   window.LOCAL_DOWNLOAD = (name) => {

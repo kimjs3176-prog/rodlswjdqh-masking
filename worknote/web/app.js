@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 업무수첩 화면. 자료는 켤 때 한 번 모두 받아 와 화면에서 바로 찾고, 고칠 때마다 조금 뒤 자동으로 저장한다.
+// 서무비서 화면. 자료는 켤 때 한 번 모두 받아 와 화면에서 바로 찾고, 고칠 때마다 조금 뒤 자동으로 저장한다.
 'use strict';
 
 const TOKEN = document.querySelector('meta[name=token]').content;
@@ -151,7 +151,7 @@ async function api(name, body, raw) {
 }
 function offline(on) {
   const bar = $('.offline');
-  if (on && !bar) document.body.append(h('div', { class: 'offline' }, '프로그램과 연결이 끊겼습니다. 업무수첩을 다시 실행해 주세요.'));
+  if (on && !bar) document.body.append(h('div', { class: 'offline' }, '프로그램과 연결이 끊겼습니다. 서무비서를 다시 실행해 주세요.'));
   if (!on && bar) bar.remove();
 }
 
@@ -284,7 +284,7 @@ function render() {
   if (page !== 'files') V.files.preview = null;
   if (page !== 'forms') V.forms.open = null;
   drawNav();
-  document.title = `${PAGES.find(([p]) => p === page)[1]} · 업무수첩`;
+  document.title = `${PAGES.find(([p]) => p === page)[1]} · 서무비서`;
   ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, stickies: stickiesPage, office: officePage, company: companyPage, files: filesPage, forms: formsPage, tools: toolsPage })[page](id);
 }
 
@@ -1808,18 +1808,18 @@ async function checkUpdate(quiet) {
   try { r = await api('update_check'); } catch (e) { if (!quiet) toast(e.message); return null; }
   UPD.result = r;
   drawAbout();
-  if (quiet && r.state === 'new') toast(`업무수첩 새 버전 ${r.release.version} 이 나왔습니다`, '살펴보기', openUpdate, 12000);
+  if (quiet && r.state === 'new') toast(`서무비서 새 버전 ${r.release.version} 이 나왔습니다`, '살펴보기', openUpdate, 12000);
   return r;
 }
 function openUpdate() {
-  const body = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '업무수첩 업데이트' });
+  const body = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '서무비서 업데이트' });
   const draw = (busy) => {
     const r = UPD.result, up = UPD.state;
     const lines = [];
     const foot = [h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기')];
     if (up?.state === 'downloading') {
       lines.push(h('p', null, `새 버전 ${up.version} 을 내려받는 중… ${up.pct}%`), h('progress', { max: 100, value: up.pct, style: 'width:100%' }),
-        h('p', { class: 'sub' }, '다 받으면 맞는 파일인지 확인한 뒤 업무수첩을 다시 엽니다. 적던 글은 저장해 둡니다.'));
+        h('p', { class: 'sub' }, '다 받으면 맞는 파일인지 확인한 뒤 서무비서를 다시 엽니다. 적던 글은 저장해 둡니다.'));
       foot.length = 0;
     } else if (up?.state === 'restarting') {
       lines.push(h('p', null, h('strong', null, '새 버전으로 다시 여는 중입니다…')), h('p', { class: 'sub' }, '잠시 뒤 새 창이 열립니다. 이 창은 닫혀도 됩니다.'));
@@ -1841,7 +1841,7 @@ function openUpdate() {
       foot.splice(1, 0, h('button', { class: 'btn ghost', type: 'button', onclick: () => api('update_page').catch((e) => toast(e.message)) }, '릴리스 페이지'));
     }
     if (foot.length && !(r?.state === 'new')) foot.push(h('button', { class: 'btn primary', type: 'button', disabled: !!busy, onclick: async () => { draw(true); await checkUpdate(false); draw(); } }, '새 버전 확인'));
-    body.replaceChildren(h('h2', null, '업무수첩 업데이트'), ...lines,
+    body.replaceChildren(h('h2', null, '서무비서 업데이트'), ...lines,
       up?.state === 'downloading' || up?.state === 'restarting' ? null : h('label', { class: 'check-line', style: 'margin:12px 0 0' },
         h('input', { type: 'checkbox', checked: autoUpdate(), onchange: (e) => setting('update_auto', e.target.checked ? '1' : '0') }), '켤 때 새 버전이 있는지 확인하기'),
       h('p', { class: 'fine', style: 'margin-top:10px' }, '버전 번호만 확인하며, 문서나 자료는 보내지 않습니다.'),
@@ -1882,7 +1882,7 @@ function openPalette() {
       { kind: '자료', title: '백업에서 되살리기', run: restoreBackup },
       { kind: '설정', title: '새 버전 확인 (업데이트)', run: openUpdate }]),
     { kind: '자료', title: MOBILE ? 'PC 와 자료 주고받기' : '휴대폰과 자료 주고받기', run: openTransfer },
-    { kind: '설정', title: 'AI 정리 설정 (회의록)', run: () => (MOBILE ? toast('AI 정리는 PC 의 업무수첩에서 씁니다') : openAiSettings()) },
+    { kind: '설정', title: 'AI 정리 설정 (회의록)', run: () => (MOBILE ? toast('AI 정리는 PC 의 서무비서에서 씁니다') : openAiSettings()) },
   ];
   const find = (q) => {
     if (!q.trim()) return commands;
@@ -2086,7 +2086,7 @@ if (MOBILE) {
   try {
     S = await api('boot');
   } catch (e) {
-    main.replaceChildren(h('div', { class: 'empty' }, h('strong', null, '자료를 불러오지 못했습니다'), '업무수첩을 다시 실행해 주세요.'));
+    main.replaceChildren(h('div', { class: 'empty' }, h('strong', null, '자료를 불러오지 못했습니다'), '서무비서를 다시 실행해 주세요.'));
     return;
   }
   if (S.backup_dir && $('#backup')) $('#backup').title = `날마다 한 번 자동으로도 백업합니다 (최근 7일)\n${S.backup_dir}`;

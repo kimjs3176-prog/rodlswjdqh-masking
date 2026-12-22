@@ -310,7 +310,7 @@ class Store:
                 lines += ["", f"■ {label}", m[key].strip()]
         pages = self.ink_pages().get(meeting_id, 0)
         if pages:
-            lines += ["", f"■ 손글씨 메모 {pages}쪽 (업무수첩에 그림으로 있음)"]
+            lines += ["", f"■ 손글씨 메모 {pages}쪽 (서무비서에 그림으로 있음)"]
         todo = self.actions(meeting_id)
         if todo:
             lines += ["", "■ 할 일"]
@@ -495,7 +495,7 @@ class Store:
         if isinstance(data, dict) and data.get("app") == "worknote" and data.get("enc"):
             raise ValueError("암호가 걸린 옮기기 파일입니다. 암호를 넣어 주세요.")
         if not isinstance(data, dict) or data.get("app") != "worknote" or not isinstance(data.get("tables"), dict):
-            raise ValueError("업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.")
+            raise ValueError("서무비서에서 내보낸 옮기기 파일(.json)이 아닙니다.")
         self.keep_copy("합치기 전")
         added = updated = deleted = 0
         ids: dict[str, dict[int, int]] = {t: {} for t in SCHEMA}
@@ -688,10 +688,10 @@ class Store:
     def restore(self, data: bytes) -> dict[str, int]:
         """백업 파일의 내용으로 지금 자료를 통째로 바꾼다. 바꾸기 전의 자료는 backups 에 남긴다.
 
-        업무수첩 백업이 아니거나 망가진 파일이면 ValueError (지금 자료는 그대로).
+        서무비서 백업이 아니거나 망가진 파일이면 ValueError (지금 자료는 그대로).
         """
         if not data.startswith(b"SQLite format 3\0"):
-            raise ValueError("업무수첩 백업 파일(.db)이 아닙니다.")
+            raise ValueError("서무비서 백업 파일(.db)이 아닙니다.")
         with tempfile.TemporaryDirectory() as tmp:
             incoming = Path(tmp) / "in.db"
             incoming.write_bytes(data)
@@ -705,7 +705,7 @@ class Store:
                 if not sound:
                     raise ValueError("백업 파일이 망가져 읽을 수 없습니다.")
                 if not {"notes", "contacts", "meetings"} <= tables:
-                    raise ValueError("업무수첩 백업 파일(.db)이 아닙니다.")
+                    raise ValueError("서무비서 백업 파일(.db)이 아닙니다.")
                 self.keep_copy("복원 전")
                 gone = [(r["uid"], r["tbl"]) for r in self.db.execute("SELECT uid, tbl FROM gone")]
                 source.backup(self.db)

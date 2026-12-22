@@ -1,13 +1,16 @@
 """서식 보관함 시험: 목록·미리보기·사본 만들기·모두 저장."""
 
+import io
 import json
 import re
+import sys
 import threading
 import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 from urllib.parse import quote
+from xml.etree import ElementTree
 
 import pytest
 
@@ -55,7 +58,7 @@ def web(tmp_path):
 
 def test_every_form_is_complete():
     items = forms.catalog()
-    assert len({f["file"] for f in items}) == len(items) >= 39
+    assert len({f["file"] for f in items}) == len(items) >= 71
     for f in items:
         assert f["group"] and f["desc"] and f["guide"] and f["previews"], f["file"]
         with zipfile.ZipFile(forms.FILES / f["file"]) as z:
@@ -71,7 +74,9 @@ def test_license_text_and_notice_for_every_source():
     for f in forms.catalog():
         name = forms.license_name(f)
         if not name:
-            assert f["source"]["license"] == "자체 제작"
+            law = f["source"]["url"].startswith(forms.LAW_SITE)
+            assert f["source"]["license"] == ("저작권법 제7조에 따라 보호받지 않는 저작물" if law else "자체 제작")
+            assert not law or ("시행 기준" in f["guide"] and re.search(r"「.+」 별지 제\d+호", f["source"]["name"])), f["file"]
             continue
         text = (ROOT / "licenses" / "forms" / f"{name}.txt").read_text(encoding="utf-8")
         assert ("Apache License" if "Apache" in f["source"]["license"] else "Permission is hereby granted") in text
@@ -88,7 +93,39 @@ def test_public_forms_hold_no_internal_or_personal_data():
         assert not bad.search(text + f["title"] + f["guide"] + f["name"]), f["file"]
 
 
+def test_made_forms_match_their_definitions():
+    """tools/form_defs.py 를 고치고 make_forms.py 를 돌리지 않았거나, hwpx 를 손으로 고쳤으면 실패한다."""
+    tools = str(ROOT / "tools")
+    sys.path.insert(0, tools)
+    try:
+        import make_forms
+        from form_defs import FORMS
+    finally:
+        sys.path.remove(tools)
+    assert len(FORMS) == 32
+    for f in FORMS:
+        listed = forms.find(f["file"])
+        assert {k: listed[k] for k in ("title", "guide", "group", "source")} == {k: f[k] for k in ("title", "guide", "group", "source")}
+        made = make_forms.build(f["blocks"], f["title"], f.get("landscape", False), f.get("number", False))
+        with zipfile.ZipFile(io.BytesIO(made)) as a, zipfile.ZipFile(forms.FILES / f["file"]) as b:
+            assert a.namelist() == b.namelist() and a.namelist()[0] == "mimetype", f["file"]
+            for name in a.namelist():
+                assert a.read(name) == b.read(name), (f["file"], name)
+                if name.endswith((".xml", ".hpf", ".rdf")):
+                    ElementTree.fromstring(a.read(name))
+            header, section = a.read("Contents/header.xml").decode(), a.read("Contents/section0.xml").decode()
+        for ref, tag in (("charPrIDRef", "charPr"), ("paraPrIDRef", "paraPr"), ("borderFillIDRef", "borderFill")):      # 없는 모양을 가리키면 한글이 못 연다
+            assert set(re.findall(rf'{ref}="(\d+)"', section)) <= set(re.findall(rf'<hh:{tag} id="(\d+)"', header)), (f["file"], ref)
+
+
 # ---------------------------------------------------------------- 사본 만들기
+
+
+def test_folder_from_the_old_program_name_is_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(forms.filesearch, "default_folders", lambda: [str(tmp_path / "Documents")])
+    assert Path(forms.default_folder()).name == "서무비서 서식"
+    (tmp_path / "Documents" / "업무수첩 서식").mkdir(parents=True)
+    assert Path(forms.default_folder()).name == "업무수첩 서식"
 
 
 def test_copies_are_numbered_and_never_replace(tmp_path):

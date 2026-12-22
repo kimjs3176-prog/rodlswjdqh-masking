@@ -101,7 +101,7 @@ function hidePanel(panel) {
     h('div', { class: 'office-in' }, input,
       h('div', { class: 'chips', role: 'group', 'aria-label': '가릴 항목' }, Office.MASKS.map(([key, label]) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(!OFFICE.maskOff[key]),
         onclick: (e) => { OFFICE.maskOff[key] = !OFFICE.maskOff[key]; e.currentTarget.setAttribute('aria-pressed', String(!OFFICE.maskOff[key])); draw(); } }, label))),
-      h('p', { class: 'office-why' }, '여기에 적은 글은 저장하지 않습니다. ', MOBILE ? '파일은 PC 의 업무수첩에서 가립니다.'
+      h('p', { class: 'office-why' }, '여기에 적은 글은 저장하지 않습니다. ', MOBILE ? '파일은 PC 의 서무비서에서 가립니다.'
         : ['PDF·한글·엑셀 같은 파일은 ', h('button', { class: 'linkish', type: 'button', onclick: () => { V.tools.tab = 'mask'; go('tools'); } }, '문서 도구'), '에서 가립니다.'])),
     out));
   draw();

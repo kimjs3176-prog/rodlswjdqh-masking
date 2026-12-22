@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""업무수첩 앱 아이콘을 그린다: 남색 바탕 위의 수첩 한 장, 노란 형광펜 줄, 파란 펜으로 친 체크.
+"""서무비서 앱 아이콘을 그린다: 남색 바탕 위의 수첩 한 장, 노란 형광펜 줄, 파란 펜으로 친 체크.
 
     python tools/make_icons.py        → worknote/web/icon-*.png, apple-touch-icon.png, worknote/icon.ico
 

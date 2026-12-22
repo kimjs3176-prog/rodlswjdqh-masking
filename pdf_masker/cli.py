@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     kinds_help = ", ".join(f"{k}({v})" for k, v in KINDS.items())
     ap = argparse.ArgumentParser(
         prog="pdf_masker",
-        description="PDF·엑셀·한글 개인정보 마스킹 (로컬 처리). 창에서 하려면 업무수첩의 문서 도구를 쓰세요.",
+        description="PDF·엑셀·한글 개인정보 마스킹 (로컬 처리). 창에서 하려면 서무비서의 문서 도구를 쓰세요.",
     )
     ap.add_argument("inputs", nargs="*", help="PDF·엑셀(.xlsx)·한글(.hwpx)·워드(.docx)·파워포인트(.pptx) 파일 또는 폴더")
     ap.add_argument("-o", "--out-dir", help="저장 폴더 (기본: 원본과 같은 폴더, 파일명_마스킹.확장자)")
@@ -34,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-r", "--regex", action="append", default=[], help="추가로 가릴 정규식 (여러 번 지정 가능)")
     ap.add_argument("-x", "--except", dest="exceptions", action="append", default=[],
                     help="가리지 않을 값 (예: 기관 대표번호, 여러 번 지정 가능)")
-    ap.add_argument("--ledger", action="store_true", help="처리 대장에 기록 (업무수첩과 같은 대장)")
+    ap.add_argument("--ledger", action="store_true", help="처리 대장에 기록 (서무비서와 같은 대장)")
     ap.add_argument("--partial", action="store_true", help="부분 마스킹 (예: 주민번호 뒷자리만)")
     ap.add_argument("--keep-metadata", action="store_true", help="문서 속성(작성자 등)을 지우지 않음")
     ap.add_argument("--no-ocr", action="store_true", help="스캔(이미지) 쪽의 글자 인식(OCR)을 하지 않음")
@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not args.inputs:
-        print("가릴 파일이나 폴더를 적어 주세요. 창에서 하려면 업무수첩(python -m worknote)의 문서 도구를 쓰세요.\n", file=sys.stderr)
+        print("가릴 파일이나 폴더를 적어 주세요. 창에서 하려면 서무비서(python -m worknote)의 문서 도구를 쓰세요.\n", file=sys.stderr)
         build_parser().print_help(sys.stderr)
         return 2
 

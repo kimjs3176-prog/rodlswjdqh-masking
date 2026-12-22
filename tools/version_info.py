@@ -23,12 +23,12 @@ VSVersionInfo(
   kids=[
     StringFileInfo([StringTable('041204B0', [
       StringStruct('CompanyName', 'rodlswjdqh-masking'),
-      StringStruct('FileDescription', '업무수첩: 메모·연락처·회의록·파일 찾기·개인정보 가리기'),
+      StringStruct('FileDescription', '서무비서: 메모·연락처·회의록·파일 찾기·개인정보 가리기'),
       StringStruct('FileVersion', '{ver}'),
       StringStruct('InternalName', 'WorkNote'),
       StringStruct('LegalCopyright', '{copyright}. AGPL-3.0-or-later'),
       StringStruct('OriginalFilename', 'WorkNote.exe'),
-      StringStruct('ProductName', '업무수첩'),
+      StringStruct('ProductName', '서무비서'),
       StringStruct('ProductVersion', '{ver}')])]),
     VarFileInfo([VarStruct('Translation', [0x0412, 1200])])
   ]

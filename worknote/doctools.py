@@ -436,7 +436,7 @@ class Jobs:
                 pool.shutdown(wait=False, cancel_futures=True)
             job["pool"] = None
         # 끝나지 않은 파일을 하나씩 다시 한다. 또 프로세스를 죽이는 파일만 오류로 두고 나머지는 마친다.
-        # (이 프로그램 안에서 하면 그 파일이 업무수첩까지 끝내 버린다)
+        # (이 프로그램 안에서 하면 그 파일이 서무비서까지 끝내 버린다)
         try:
             for item in queue:
                 if job["cancel"].is_set():

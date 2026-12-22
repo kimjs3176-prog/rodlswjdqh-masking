@@ -18,7 +18,9 @@ from pathlib import Path
 from . import filesearch
 
 FILES = Path(__file__).parent / "form_files"
-FOLDER_NAME = "업무수첩 서식"
+FOLDER_NAME = "서무비서 서식"
+OLD_FOLDER_NAME = "업무수첩 서식"                     # 1.12.0 까지의 이름
+LAW_SITE = "https://www.law.go.kr/"                  # 법령 별지 서식의 원문 (저작권법 제7조: 법령은 보호받지 않는 저작물)
 
 
 @lru_cache(maxsize=1)
@@ -29,9 +31,9 @@ def catalog() -> tuple[dict, ...]:
 
 
 def license_name(f: dict) -> str:
-    """licenses/forms/ 의 라이선스 전문 파일 이름 (직접 만든 서식은 빈 글)."""
-    name = f["source"]["name"]
-    return {"school-gongmun": "school-gongmun-plugin"}.get(name, name) if f["source"]["url"] else ""
+    """licenses/forms/ 의 라이선스 전문 파일 이름 (직접 만든 서식과 법령 별지 서식은 빈 글)."""
+    name, url = f["source"]["name"], f["source"]["url"]
+    return {"school-gongmun": "school-gongmun-plugin"}.get(name, name) if url and not url.startswith(LAW_SITE) else ""
 
 
 def find(file: str) -> dict:
@@ -59,10 +61,11 @@ def preview(file: str, page: int) -> bytes:
 
 
 def default_folder() -> str:
-    """사본을 둘 기본 자리: 문서 폴더(원드라이브로 옮겼으면 그쪽) 아래 '업무수첩 서식'."""
+    """사본을 둘 기본 자리: 문서 폴더(원드라이브로 옮겼으면 그쪽) 아래 '서무비서 서식'. 옛 이름의 폴더가 이미 있으면 그대로 쓴다."""
     folders = filesearch.default_folders()
     documents = [f for f in folders if Path(f).name in ("Documents", "문서")]
-    return str(Path((documents or folders)[-1]) / FOLDER_NAME)
+    base = Path((documents or folders)[-1])
+    return str(base / (OLD_FOLDER_NAME if (base / OLD_FOLDER_NAME).is_dir() and not (base / FOLDER_NAME).exists() else FOLDER_NAME))
 
 
 def safe_name(name: str) -> str:

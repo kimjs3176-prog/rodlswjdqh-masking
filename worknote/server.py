@@ -270,7 +270,7 @@ class Api:
         try:
             data = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeDecodeError, ValueError):
-            raise ApiError("업무수첩에서 내보낸 옮기기 파일(.json)이 아닙니다.") from None
+            raise ApiError("서무비서에서 내보낸 옮기기 파일(.json)이 아닙니다.") from None
         with self.lock:
             try:
                 return {"result": self.store.merge_data(data)}
@@ -576,12 +576,12 @@ class Api:
             if name == "contacts.vcf":
                 return f"연락처_{date.today():%Y%m%d}.vcf", self.store.contacts_vcf()
             if name == "move.json":
-                return f"업무수첩_옮기기_{date.today():%Y%m%d}.json", json.dumps(self.store.export_data(), ensure_ascii=False).encode("utf-8")
+                return f"서무비서_옮기기_{date.today():%Y%m%d}.json", json.dumps(self.store.export_data(), ensure_ascii=False).encode("utf-8")
             if name == "backup.db":
                 with tempfile.TemporaryDirectory() as tmp:
                     target = Path(tmp) / "b.db"
                     self.store.backup(target)
-                    return f"업무수첩_백업_{date.today():%Y%m%d}.db", target.read_bytes()
+                    return f"서무비서_백업_{date.today():%Y%m%d}.db", target.read_bytes()
         if name == "ledger.xlsx":                       # 개인정보 가리기 처리 대장 (따로 있던 PDF-Masker 의 대장을 이어서 쓴다)
             return f"마스킹_처리대장_{date.today():%Y%m%d}.xlsx", doctools.ledger_xlsx()[1]
         raise ApiError("없는 파일입니다.")
@@ -626,13 +626,13 @@ class Handler(BaseHTTPRequestHandler):
         token = (query.get("t") or [""])[0]
         if url.path == "/":
             if not self._allowed(token):
-                return self._send(403, "업무수첩 프로그램을 실행해서 열어 주세요.".encode(), MIME[".txt"])
+                return self._send(403, "서무비서 프로그램을 실행해서 열어 주세요.".encode(), MIME[".txt"])
             self.api.alive()
             try:
                 page = (WEB / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", self.api.token)
             except OSError:                             # 임시 폴더가 지워졌다: 빈 화면 대신 할 일을 알리고, 다시 켤 수 있게 끝낸다
                 self.api.bye_at = time.monotonic()
-                return self._send(500, "업무수첩의 화면 파일을 읽지 못했습니다. 이 창을 닫고 10초 뒤에 업무수첩을 다시 실행해 주세요. 적어 둔 자료는 그대로 있습니다.".encode(), MIME[".txt"])
+                return self._send(500, "서무비서의 화면 파일을 읽지 못했습니다. 이 창을 닫고 10초 뒤에 서무비서를 다시 실행해 주세요. 적어 둔 자료는 그대로 있습니다.".encode(), MIME[".txt"])
             return self._send(200, page.encode("utf-8"), MIME[".html"], {
                 "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"})
         if url.path.startswith("/download/"):

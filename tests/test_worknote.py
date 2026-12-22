@@ -1,4 +1,4 @@
-"""업무수첩(worknote)의 저장·찾기 시험. 창은 띄우지 않는다."""
+"""서무비서(worknote)의 저장·찾기 시험. 창은 띄우지 않는다."""
 
 import os
 import re
@@ -1235,7 +1235,7 @@ def _kill_worker(src, dst, *_):
 
 
 def test_file_that_kills_worker_fails_alone(web, tmp_path, masker_home, monkeypatch):
-    """프로세스를 죽이는 파일은 그 파일만 오류로 두고, 업무수첩과 나머지 파일은 멀쩡하다."""
+    """프로세스를 죽이는 파일은 그 파일만 오류로 두고, 서무비서와 나머지 파일은 멀쩡하다."""
     from pdf_masker import masker
 
     monkeypatch.setattr(masker, "mask_file", _kill_worker)
@@ -1427,7 +1427,7 @@ def test_api_preview_needs_token(web, tmp_path):
     assert get(f"{web.base}/preview?t={web.api.token}&path={quote(str(tmp_path / 'x.png'))}")[0] == 404
 
 
-# ---------------------------------------------------------------- 업무수첩 업데이트
+# ---------------------------------------------------------------- 서무비서 업데이트
 
 from worknote import updates as _updates
 
@@ -1779,7 +1779,7 @@ def test_office_tools():
     index = (root / "worknote" / "web" / "index.html").read_text("utf-8")
     assert index.index("office.js") < index.index("officepage.js") < index.index("people.js") < index.index('"app.js"')
     for path in (root / "worknote" / "web" / "office.js", root / "worknote" / "web" / "officepage.js", root / "worknote" / "web" / "people.js", root / "tests" / "js" / "office.test.mjs", root / "tests" / "js" / "people.test.mjs"):
-        assert not re.search(r"koat|농업기술진흥|농진원|서무비서", path.read_text("utf-8"), re.I), path.name
+        assert not re.search(r"koat|농업기술진흥|농진원", path.read_text("utf-8"), re.I), path.name
     import shutil
     import subprocess
     node = shutil.which("node")
@@ -2109,7 +2109,7 @@ def test_vcard_quoted_printable(store):
 
 
 def test_running_instance_ignores_proxy(web, monkeypatch):
-    """회사 프록시가 잡힌 PC 에서도 이미 켜진 업무수첩을 찾는다."""
+    """회사 프록시가 잡힌 PC 에서도 이미 켜진 서무비서를 찾는다."""
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
     monkeypatch.delenv("no_proxy", raising=False), monkeypatch.delenv("NO_PROXY", raising=False)
     folder = launcher.data_dir()

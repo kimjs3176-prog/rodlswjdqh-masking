@@ -1,6 +1,6 @@
 # 제3자 구성 요소 고지
 
-이 프로그램과 배포용 `WorkNote.exe`(업무수첩) 에는 아래 구성 요소가 포함되어 있습니다.
+이 프로그램과 배포용 `WorkNote.exe`(서무비서) 에는 아래 구성 요소가 포함되어 있습니다.
 각 구성 요소의 저작권은 해당 저작권자에게 있으며, 각자의 라이선스 조건에 따라 사용합니다.
 라이선스 전문은 [`licenses/`](licenses/) 폴더와 [`LICENSE`](LICENSE)에 있습니다.
 exe 에 실제로 들어간 정확한 버전은 릴리스에 첨부된 `WorkNote-LICENSES.txt` 에서 확인할 수 있습니다.
@@ -54,7 +54,7 @@ PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브�
 |---|---|---|---|---|
 | frontend-design 스킬 (`.claude/skills/frontend-design/`) | Claude Code 로 화면을 고칠 때 따르는 디자인 지침 | Anthropic, PBC | Apache-2.0 (`.claude/skills/frontend-design/LICENSE.txt`) | https://github.com/anthropics/skills (커밋 e4bb5d9) |
 
-## 업무수첩 화면과 서식
+## 서무비서 화면과 서식
 
 위 구성 요소 외에 아래 구성 요소가 포함되어 있습니다. 한글(.hwp) 읽기는 직접 만든 코드(`worknote/hwp.py`)로 합니다.
 
@@ -62,10 +62,12 @@ PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브�
 |---|---|---|---|---|---|
 | Pretendard 1.3.9 | 화면 글꼴 (`worknote/web/fonts`) | Kil Hyung-jin | SIL Open Font License 1.1 | [worknote/web/fonts/OFL.txt](worknote/web/fonts/OFL.txt) | https://github.com/orioncactus/pretendard |
 
-### 업무수첩의 한글 서식 (`worknote/form_files/`)
+### 서무비서의 한글 서식 (`worknote/form_files/`)
 
-서식 보관함의 한글(hwpx) 서식은 아래 공개 저장소의 서식 틀을 바탕으로, 내용을 일반 공공기관용 자리표시(○○)로 새로 채우고 색과 정렬을 고친 것입니다.
-공문(기안문)과 회신 공문은 직접 만들었습니다. 어느 서식이 어느 틀에서 왔는지는 `worknote/form_files/forms.json` 과 서식 미리보기 아래에 적혀 있습니다.
+서식 보관함의 한글(hwpx) 서식 가운데 37종은 아래 공개 저장소의 서식 틀을 바탕으로, 내용을 일반 공공기관용 자리표시(○○)로 새로 채우고 색과 정렬을 고친 것입니다.
+"법령 서식" 14종은 국가공무원 복무규칙, 공공기관의 정보공개에 관한 법률 시행규칙 등의 별지 서식을 옮긴 것으로, 법령은 저작권법 제7조에 따라 보호받지 않는 저작물입니다.
+색과 칸 너비는 새로 정했고, 원문은 국가법령정보센터(https://www.law.go.kr)에 있습니다. 공문(기안문)·회신 공문과 계약·심의·서약 서식 18종은 직접 만들었습니다.
+어느 서식이 어느 틀에서 왔는지는 `worknote/form_files/forms.json` 과 서식 미리보기 아래에 적혀 있습니다.
 "HWPX"는 한글과컴퓨터의 문서 형식이며, 이 프로그램은 한글과컴퓨터와 관계가 없습니다.
 
 | 서식 틀 | 쓴 곳과 고친 것 | 저작권자 | 라이선스 | 전문 | 소스 |

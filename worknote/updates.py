@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""업무수첩 새 버전 확인과 업데이트.
+"""서무비서 새 버전 확인과 업데이트.
 
-GitHub 릴리스 목록에서 업무수첩 릴리스(worknote-v버전)의 버전 번호와 내려받을 주소만 읽는다.
+GitHub 릴리스 목록에서 서무비서 릴리스(worknote-v버전)의 버전 번호와 내려받을 주소만 읽는다.
 문서나 자료는 보내지 않는다. 설정의 '켤 때 새 버전 확인'이 켜져 있거나 사용자가 '새 버전 확인'을 누를 때만 접속한다.
 
 업데이트는 사용자가 눌렀을 때만 한다:
@@ -71,7 +71,7 @@ def _open(url: str, timeout: float):
 
 
 def pick_latest(releases: list) -> Release | None:
-    """릴리스 목록에서 가장 높은 업무수첩 정식 릴리스 (PDF-Masker 릴리스·초안·시험판은 뺀다)."""
+    """릴리스 목록에서 가장 높은 서무비서 정식 릴리스 (PDF-Masker 릴리스·초안·시험판은 뺀다)."""
     best = None
     for data in releases if isinstance(releases, list) else []:
         tag = str(data.get("tag_name") or "")
@@ -87,7 +87,7 @@ def pick_latest(releases: list) -> Release | None:
 
 
 def latest_release(timeout: float = 6.0) -> Release | None:
-    """인터넷에서 가장 새 업무수첩 릴리스. 접속하지 못하면 OSError·ValueError."""
+    """인터넷에서 가장 새 서무비서 릴리스. 접속하지 못하면 OSError·ValueError."""
     with _open(API_URL, timeout) as response:
         return pick_latest(json.loads(response.read(4 * 1024 * 1024)))
 

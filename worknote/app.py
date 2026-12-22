@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""업무수첩 실행: 안쪽 서버를 켜고, 주소창 없는 전용 창(Edge·Chrome 의 앱 창)으로 화면을 띄운다."""
+"""서무비서 실행: 안쪽 서버를 켜고, 주소창 없는 전용 창(Edge·Chrome 의 앱 창)으로 화면을 띄운다."""
 
 from __future__ import annotations
 
@@ -73,13 +73,13 @@ def tell(message: str) -> None:
     if sys.platform == "win32":
         import ctypes
 
-        ctypes.windll.user32.MessageBoxW(None, message, "업무수첩", 0x40)
+        ctypes.windll.user32.MessageBoxW(None, message, "서무비서", 0x40)
     elif sys.stderr:
         print(message, file=sys.stderr)
 
 
 def acquire_lock(folder: Path):
-    """한 번에 하나만 켜지도록 잠금 파일을 잡는다. 이미 다른 업무수첩이 잡고 있으면 None.
+    """한 번에 하나만 켜지도록 잠금 파일을 잡는다. 이미 다른 서무비서가 잡고 있으면 None.
 
     잠금은 프로세스가 끝나면(비정상 종료 포함) 운영체제가 풀어 준다.
     """
@@ -156,11 +156,11 @@ def run() -> int:
                 open_window(existing)
                 return 0
             time.sleep(0.25)
-        tell("업무수첩이 이미 켜져 있는데 응답하지 않습니다.\n잠시 뒤 다시 실행해 주세요. 계속 그러면 PC 를 다시 시작해 주세요.")
+        tell("서무비서가 이미 켜져 있는데 응답하지 않습니다.\n잠시 뒤 다시 실행해 주세요. 계속 그러면 PC 를 다시 시작해 주세요.")
         return 0
     store, notice = open_store(folder)
     if updates.cleanup_old() and not notice:                # 지난 업데이트에서 남은 옛 exe
-        notice = f"업무수첩 {__version__} 으로 업데이트했습니다."
+        notice = f"서무비서 {__version__} 으로 업데이트했습니다."
 
     def auto_backup() -> None:
         try:

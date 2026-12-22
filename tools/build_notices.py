@@ -75,14 +75,14 @@ def _form_sources() -> list[tuple[str, str]]:
     """서식 틀의 이름과 저장소 주소. 라이선스 전문은 licenses/forms/<저장소 이름 또는 출처 이름>.txt."""
     from worknote.forms import catalog, license_name
 
-    urls = {license_name(f): "/".join(f["source"]["url"].split("/")[:5]) for f in catalog() if f["source"]["url"]}
+    urls = {license_name(f): "/".join(f["source"]["url"].split("/")[:5]) for f in catalog() if license_name(f)}
     return sorted(urls.items())
 
 
 def notice() -> str:
     from worknote import __version__
 
-    return f"""업무수첩 v{__version__}
+    return f"""서무비서 v{__version__}
 {COPYRIGHT}
 
 이 프로그램은 자유 소프트웨어입니다. GNU Affero 일반 공중 사용 허가서(AGPL) 버전 3

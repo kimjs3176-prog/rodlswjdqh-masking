@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""업무수첩을 exe 로 묶을 때의 시작점. 더블클릭하면 창이 열린다."""
+"""서무비서를 exe 로 묶을 때의 시작점. 더블클릭하면 창이 열린다."""
 
 import os
 import subprocess
@@ -216,7 +216,7 @@ def selftest() -> int:
         finally:
             server.shutdown()
             server.server_close()
-        ok = "업무수첩" in page and [n["title"] for n in boot["notes"]] == ["시험"] and len(boot["contacts"]) == 1
+        ok = "서무비서" in page and [n["title"] for n in boot["notes"]] == ["시험"] and len(boot["contacts"]) == 1
         store.close()
         if not ok:
             return 7
