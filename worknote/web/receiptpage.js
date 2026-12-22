@@ -8,7 +8,7 @@ let receiptTimer = null;
 const receiptRow = (more = {}) => ({ date: '', content: '', kind: '교통비', amount: 0, end: '', file: '', check: false, others: [], ...more });
 function saveReceipts() { clearTimeout(receiptTimer); receiptTimer = setTimeout(() => setting('receipt_draft', JSON.stringify(RECEIPT.doc)).catch(() => {}), 500); }
 function loadReceipts() {
-  const doc = { user: '', dept: '', region: '', purpose: '', rows: [], links: {} };
+  const doc = { user: '', dept: '', region: '', purpose: '', rows: [], links: {}, handled: [] };       // handled: 줄에 넣은 적이 있는 사진. 줄을 뺐어도 다시 켰을 때 또 넣지 않는다
   try {
     const old = JSON.parse(S.settings.receipt_draft || '');
     if (Array.isArray(old.rows)) return { ...doc, ...old, rows: old.rows.map((r) => receiptRow(r)) };
@@ -41,7 +41,9 @@ function receiptPanel(panel) {
         const { files } = await api('receipt_poll');
         RECEIPT.files = files;
         for (const f of files) if (f.state === 'done' && !RECEIPT.seen.has(f.id)) { RECEIPT.seen.add(f.id); take(f); }
-        if (RECEIPT.panel.isConnected) RECEIPT.again();
+        const state = files.map((f) => f.id + f.state).join();       // 달라진 것이 있을 때만 다시 그린다. 적던 것이 끊기지 않게
+        if (RECEIPT.panel.isConnected && state !== RECEIPT.drawn) RECEIPT.again();
+        RECEIPT.drawn = state;
         if (files.every((f) => f.state === 'done')) break;
         await new Promise((ok) => setTimeout(ok, 700));
       }
@@ -49,6 +51,7 @@ function receiptPanel(panel) {
   }
   function take(f) {                             // 읽은 글에서 금액·날짜를 골라 줄에 넣는다
     if (doc.rows.some((r) => r.file === f.id)) return;
+    doc.handled = [...doc.handled.filter((id) => RECEIPT.files.some((x) => x.id === id)), f.id];
     for (const got of Receipts.parseAll(f.text, today)) {
       const at = Receipts.sameRow(doc.rows, got);
       if (got.region && !doc.region) doc.region = got.region;
@@ -58,6 +61,7 @@ function receiptPanel(panel) {
         if (!r.amount) Object.assign(r, { amount: got.amount, others: got.others, check: true });
         continue;
       }
+      if (got.date && got.amount && doc.rows.some((r) => r.file && r.file !== f.id && r.date === got.date && r.amount === got.amount && r.content === got.content)) toast(`날짜와 금액이 같은 내역이 이미 있습니다. 같은 영수증이면 하나를 빼 주세요 (${got.content}, ${wonText(got.amount)})`, null, null, 8000);
       doc.rows.push(receiptRow({ date: got.date, content: got.content, kind: got.kind, amount: got.amount, end: got.end, others: got.others, file: f.id, check: true }));
     }
     saveReceipts();
@@ -92,14 +96,16 @@ function receiptPanel(panel) {
     const draw = () => {
       if (!RECEIPT.list.trim()) { out.replaceChildren(); return; }
       const { rows, skipped } = Receipts.readTable(RECEIPT.list, today), all = RECEIPT.merge ? Receipts.mergeTolls(rows) : rows;
-      if (!all.length) { out.replaceChildren(h('p', { class: 'office-warn' }, '날짜와 금액이 있는 줄을 찾지 못했습니다. 머리줄(날짜·금액)까지 함께 붙여 넣어 보세요.')); return; }
-      const picks = all.map((r) => !doc.rows.some((x) => x.date === r.date && x.amount === r.amount));
+      if (!all.length) { fill(out, h('p', { class: 'office-warn' }, '날짜와 금액이 있는 줄을 찾지 못했습니다. 머리줄(날짜·금액)까지 함께 붙여 넣어 보세요.')); return; }
+      const key = `${RECEIPT.merge}${RECEIPT.list}`;
+      if (RECEIPT.picks?.key !== key) RECEIPT.picks = { key, list: all.map((r) => !doc.rows.some((x) => x.date === r.date && x.amount === r.amount)) };
+      const picks = RECEIPT.picks.list;            // 사진을 읽는 동안 다시 그려도 고른 것이 그대로 있게
       const put = h('button', { class: 'btn primary', type: 'button', onclick: () => {
         doc.rows.push(...all.filter((_, i) => picks[i]).map((r) => receiptRow({ date: r.date, content: r.content, kind: r.kind, amount: r.amount })));
-        RECEIPT.list = null; changed(); again();
+        RECEIPT.list = RECEIPT.picks = null; changed(); again();
       } });
       const count = () => { const n = picks.filter(Boolean).length; put.textContent = `고른 ${n}줄 넣기`; put.disabled = !n; };
-      out.replaceChildren(h('p', { class: 'office-why' }, `${all.length}줄을 읽었습니다.${skipped ? ` 취소·합계처럼 내역이 아닌 ${skipped}줄은 뺐습니다.` : ''} 이미 적은 내역은 고르지 않았습니다.`),
+      fill(out, h('p', { class: 'office-why' }, `${all.length}줄을 읽었습니다.${skipped ? ` 취소·합계처럼 내역이 아닌 ${skipped}줄은 뺐습니다.` : ''} 이미 적은 내역은 고르지 않았습니다.`),
         h('div', { class: 'receipt-list' }, all.map((r, i) => h('label', { class: 'check-line' }, h('input', { type: 'checkbox', checked: picks[i], onchange: (e) => { picks[i] = e.target.checked; count(); } }), h('span', null, r.date), h('span', { class: 'grow' }, r.content), h('span', { class: 'sub' }, r.kind), h('strong', null, wonText(r.amount))))), put);
       count();
     };
@@ -121,7 +127,7 @@ function receiptPanel(panel) {
       h('select', { class: 'input', 'aria-label': '구분', onchange: (e) => touch('kind', e.target.value) }, Receipts.KINDS.map((k) => h('option', { value: k, selected: k === r.kind }, k))),
       h('input', { class: 'input', type: 'text', value: r.content, 'aria-label': '내용', placeholder: '내용', oninput: (e) => touch('content', e.target.value) }), amount,
       h('div', { class: 'receipt-acts' }, f ? h('button', { class: 'btn ghost', type: 'button', onclick: () => zoom(f) }, '사진') : null, ok,
-        h('button', { class: 'btn ghost', type: 'button', 'aria-label': `${r.content || '내역'} 빼기`, onclick: () => { doc.rows.splice(doc.rows.indexOf(r), 1); changed(); again(); toast('내역을 뺐습니다', '되돌리기', () => { doc.rows.push(r); changed(); again(); }); } }, '✕')), others);
+        h('button', { class: 'btn ghost', type: 'button', 'aria-label': `${r.content || '내역'} 빼기`, onclick: () => { const at = doc.rows.indexOf(r); doc.rows.splice(at, 1); changed(); again(); toast('내역을 뺐습니다', '되돌리기', () => { doc.rows.splice(at, 0, r); saveReceipts(); RECEIPT.again(); }); } }, '✕')), others);
     mark();
     return box;
   };
@@ -139,7 +145,7 @@ function receiptPanel(panel) {
         rows: rows.map((r) => ({ date: r.date, content: r.content, kind: r.kind, amount: r.amount, check: r.check })), files: [...new Set(rows.map((r) => r.file).filter(Boolean))] }, excel);
     } }, all.length > 1 ? `${label(chosen)} 출장을 엑셀로` : '출장증빙서식 엑셀로 만들기');
     const link = (day, v) => { doc.links[day] = v; changed(); };
-    tripBox.replaceChildren(h('div', { class: 'office-head' }, h('h2', null, all.length > 1 ? `출장 ${all.filter((t) => t.start).length}건` : '합계'), h('span', { class: 'grow' }),
+    fill(tripBox, h('div', { class: 'office-head' }, h('h2', null, all.length > 1 ? `출장 ${all.filter((t) => t.start).length}건` : '합계'), h('span', { class: 'grow' }),
       h('button', { class: 'btn', type: 'button', onclick: () => copyTable([['출장일', '내역', ...Receipts.KINDS, '합계'], ...all.map((t) => [label(t), t.rows.map((r) => r.content).filter(Boolean).join(', '), ...t.sums.map((v) => v.toLocaleString('ko-KR')), t.total.toLocaleString('ko-KR')])], [2, 3, 4, 5, 6]) }, '표 복사'), excel),
     ...all.map((t, i) => h('div', { class: 'receipt-trip', 'aria-current': all.length > 1 && t === chosen ? 'true' : null },
       all.length > 1 ? h('input', { type: 'radio', name: 'trip', checked: t === chosen, 'aria-label': `${label(t)} 고르기`, onchange: () => { RECEIPT.pick = t.key; drawTrips(); } }) : null,
@@ -153,8 +159,8 @@ function receiptPanel(panel) {
   const unsure = doc.rows.filter((r) => r.check).length;
   // 다시 그려도 적던 칸을 잃지 않게: 사진을 읽는 동안에도 손으로 적을 수 있다
   const old = panel.contains(document.activeElement) ? document.activeElement : null, spots = () => [...panel.querySelectorAll('input:not([type=file]), textarea, select')];
-  const at = old ? spots().indexOf(old) : -1, caret = old && old.type === 'text' ? old.selectionStart : null;
-  panel.replaceChildren(h('div', { class: 'receipt' }, drop, RECEIPT.list == null ? null : listBox(), thumbs,
+  const at = old ? spots().indexOf(old) : -1, tail = old && old.type === 'text' ? old.value.length - old.selectionStart : null;       // 금액에 쉼표가 붙어도 맞게 끝에서부터 센다
+  fill(panel, h('div', { class: 'receipt' }, drop, RECEIPT.list == null ? null : listBox(), thumbs,
     h('div', { class: 'cost-info' }, info('user', '사용자'), info('dept', '부서명'), info('region', '사용 지역', '예: 대전'), info('purpose', '적요', '예: 업무 협의')),
     h('div', { class: 'office-head' }, h('h2', null, '사용 내역'), unsure ? h('span', { class: 'sub' }, `사진에서 읽은 ${unsure}줄을 확인해 주세요`) : null, h('span', { class: 'grow' }),
       doc.rows.length ? h('button', { class: 'btn ghost', type: 'button', onclick: async () => {
@@ -164,13 +170,13 @@ function receiptPanel(panel) {
       } }, '새로 쓰기') : null, h('button', { class: 'btn', type: 'button', onclick: () => { doc.rows.push(receiptRow()); saveReceipts(); again(); panel.querySelector('.receipt-row:last-of-type .input')?.focus(); } }, '+ 내역')),
     doc.rows.length ? h('div', { class: 'receipt-rows' }, doc.rows.map(line)) : h('p', { class: 'sub' }, '영수증을 붙이면 날짜와 금액을 읽어 여기에 채웁니다. 직접 적어도 됩니다.'), tripBox));
   drawTrips();
-  if (at >= 0) { const next = spots()[at]; next?.focus(); if (caret != null && next?.type === 'text') next.setSelectionRange(caret, caret); }
+  if (at >= 0) { const next = spots()[at]; next?.focus(); if (tail != null && next?.type === 'text') { const spot = Math.max(0, next.value.length - tail); next.setSelectionRange(spot, spot); } }
   if (!RECEIPT.asked) {                          // 창을 새로 열었을 때: 프로그램이 아직 갖고 있는 사진을 이어서 보여 준다
     RECEIPT.asked = true;
     api('receipt_poll').then(({ files }) => {
       const have = new Set(files.map((f) => f.id));
       for (const r of doc.rows) if (r.file && !have.has(r.file)) r.file = '';
-      for (const f of files) if (doc.rows.some((r) => r.file === f.id)) RECEIPT.seen.add(f.id);
+      for (const f of files) if (doc.handled.includes(f.id) || doc.rows.some((r) => r.file === f.id)) RECEIPT.seen.add(f.id);
       if (files.length) watch();
     }).catch(() => {});
   }

@@ -47,8 +47,8 @@ _EXTRA_PARTS = [
     (re.compile(r"customXml/item\d+\.xml$"), "사용자 XML"),
 ]
 # 글자 외의 속성에 든 내용: 그림·도형의 대체 텍스트(descr·title), 링크 설명(tooltip), 문서 변수
-_ATTRS = re.compile(r'(\s(?:[\w.]+:)?(descr|title|tooltip)=")([^"]*)(")')
-_DOC_VAR = re.compile(r'(<w:docVar\b[^>]*?\sw:val=")([^"]*)(")')
+_ATTRS = re.compile(r'(\s(?:[\w.]+:)?(descr|title|tooltip|displayText|value|instr)=")([^"]*)(")')
+_DOC_VAR = re.compile(r'(<w:(?:docVar|alias|tag)\b[^>]*?\sw:val=")([^"]*)(")')
 # 변경 추적·메모 작성자 (w:author, w:initials, w15:userId, 파워포인트 메모 작성자 name·initials)
 _AUTHORS = re.compile(
     r'(\s(?:[\w.]+:)?(?:author|initials|userId)=")([^"]*)(")'

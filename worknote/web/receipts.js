@@ -118,8 +118,10 @@ function parse(text, today) {
 // ---------------------------------------------------------------- 이용내역 표
 function cells(line) {
   if (line.includes('\t')) return line.split('\t').map((c) => c.trim());
-  if (/,/.test(line) && !/\s{2,}/.test(line)) return [...line.matchAll(/("(?:[^"]|"")*"|[^,]*)(?:,|$)/g)].map((m) => m[1].replace(/^"|"$/g, '').replace(/""/g, '"').trim()).slice(0, -1);
-  return line.trim().split(/\s{2,}/);
+  if (/,/.test(line.replace(/\d{1,3}(?:,\d{3})+(?!\d)/g, '')) && !/\s{2,}/.test(line)) return [...line.matchAll(/("(?:[^"]|"")*"|[^,]*)(?:,|$)/g)].map((m) => m[1].replace(/^"|"$/g, '').replace(/""/g, '"').trim()).slice(0, -1);
+  const wide = line.trim().split(/\s{2,}/);
+  if (wide.length > 1 || !/\s/.test(line.trim())) return wide;
+  return Object.assign(line.trim().split(/\s+/), { loose: true });      // 한 칸씩만 띄운 줄: 어느 칸인지는 모르고 날짜와 금액만 고른다
 }
 const HEADS = { date: [/출구\s?일시|이용\s?일|승차\s?일|사용\s?일|거래\s?일|통행\s?일/, /일자|일시|날짜|승인\s?일|결제\s?일/], amount: [/통행\s?(?:요금|료)|이용\s?금액|승인\s?금액|결제\s?금액|영수\s?금액/, /합계|금액|요금|운임/], state: [/상태|취소|승인\s?구분|매입\s?구분/],
   from: [/입구|출발\s?(?:역|지|터미널)/], to: [/출구(?!\s?일시)|도착\s?(?:역|지|터미널)/], place: [/가맹점\s?명|가맹점|이용처|사용처|상호|내용|적요|이용\s?내역|구간|영업소/] };
@@ -128,11 +130,13 @@ const dayIn = (s, today) => { for (const m of String(s || '').matchAll(DATE)) { 
 function readTable(text, today) {
   const rows = String(text || '').split(/\r?\n/).filter((l) => l.trim()).map(cells);
   const pick = (head, key) => { for (const re of HEADS[key]) { const at = head.findIndex((c) => re.test(c) && !/할인|부가|잔액|공급|번호/.test(c)); if (at >= 0) return at; } return -1; };
-  let at = rows.findIndex((r) => pick(r, 'date') >= 0 && pick(r, 'amount') >= 0 && r.every((c) => money(c) == null || !c)), col = null, skipped = 0;
+  let at = rows.findIndex((r) => !r.loose && pick(r, 'date') >= 0 && pick(r, 'amount') >= 0 && r.every((c) => money(c) == null || !c)), col = null, skipped = 0;
   const whole = text.slice(0, 3000), kind0 = /하이패스|통행/.test(whole) ? '통행료' : /열차|KTX|SRT|승차권/.test(whole) ? '철도' : '';
   if (at >= 0) col = Object.fromEntries(Object.keys(HEADS).map((k) => [k, pick(rows[at], k)]));
   const out = [];
+  const heads = col;
   for (const r of rows.slice(at + 1)) {
+    col = r.loose ? null : heads;
     const joined = r.join(' '), cell = (k) => (col && col[k] >= 0 ? r[col[k]] || '' : '');
     const date = col ? dayIn(cell('date'), today) : dayIn(joined, today);
     const v = col ? money(cell('amount')) : r.filter((c) => !dayIn(c, today)).map(money).filter((n) => n != null && n >= 100).at(-1) ?? null;

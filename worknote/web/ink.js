@@ -317,7 +317,7 @@ function inkStrip(m) {
         const ink = await loadInk(m.id);
         if (ink.pages.length && ink.pages.at(-1).length) ink.pages.push([]);
         openInkPad(m, ink.pages.length - 1, render);
-      } }, h('b', null, '✎'), pages.length ? '쪽 더 적기' : '손글씨로 적기', h('small', null, pages.length ? '' : '펜·손가락·마우스')));
+      } }, h('b', null, '✎'), pages.length ? '쪽 더 적기' : '손글씨로 적기', h('small', null, pages.length ? '' : '펜이나 마우스로')));
   };
   fill();
   return box;

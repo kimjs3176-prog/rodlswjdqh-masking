@@ -93,6 +93,24 @@ jobs:
           $p = Start-Process -FilePath dist\WorkNote.exe -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "한글 경로 selftest 실패 (exit $($p.ExitCode))" }
 
+      - name: 기한 알림만 띄우고 창은 열지 않는지 확인
+        shell: pwsh
+        run: |
+          $env:WORKNOTE_HOME = Join-Path $env:RUNNER_TEMP "remind"
+          New-Item -ItemType Directory -Force $env:WORKNOTE_HOME | Out-Null
+          python -c "import datetime, os, pathlib; from worknote.store import Store; s = Store(pathlib.Path(os.environ['WORKNOTE_HOME']) / 'worknote.db'); s.add('actions', meeting_id=0, task='check', due=datetime.date.today().isoformat()); s.close()"
+          if ($LASTEXITCODE -ne 0) { throw "시험 자료를 만들지 못했습니다" }
+          $p = Start-Process -FilePath dist\WorkNote.exe -ArgumentList "--remind" -PassThru
+          $end = (Get-Date).AddSeconds(90)
+          while (-not (Test-Path "$env:WORKNOTE_HOME\reminded-*") -and -not $p.HasExited -and (Get-Date) -lt $end) { Start-Sleep 1 }
+          if (-not (Test-Path "$env:WORKNOTE_HOME\reminded-*")) { throw "알림을 띄우지 않았습니다" }
+          Start-Sleep 3
+          if ($p.HasExited) { throw "알림을 남겨 두지 않고 끝났습니다 (exit $($p.ExitCode))" }
+          if (Test-Path "$env:WORKNOTE_HOME\running.json") { throw "알림만 띄워야 하는데 프로그램이 켜졌습니다" }
+          taskkill /PID $p.Id /T /F | Out-Null
+          $again = Start-Process -FilePath dist\WorkNote.exe -ArgumentList "--remind" -Wait -PassThru
+          if ($again.ExitCode -ne 0) { throw "두 번째 실행 (exit $($again.ExitCode))" }
+
       - name: 업데이트 뒤 다시 켜지는지 확인 (옛 버전이 켤 때, 새 버전이 켤 때)
         shell: pwsh
         run: |

@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, doctools, dragout, duplicates, filesearch, forms, moving, organize, preview, receipts, sheets, updates
+from . import __version__, company, doctools, dragout, duplicates, filesearch, forms, moving, organize, preview, receipts, remind, sheets, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone
 
 WEB = Path(__file__).parent / "web"
@@ -79,6 +79,7 @@ class Api:
         self.opener, self.revealer = open_path, reveal      # 시험할 때 바꿔 끼운다
         self.web_opener = webbrowser.open
         self.updates = updates                              # 시험할 때 바꿔 끼운다
+        self.reminder = remind.Reminder()
         self.release: updates.Release | None = None         # 마지막으로 확인한 새 버전
         self.update: dict = {"state": "idle"}               # 내려받는 중인 업데이트의 상태
         self.restart_to: Path | None = None                 # 업데이트를 마쳤으면 다시 켤 exe (app.run 이 본다)
@@ -94,6 +95,7 @@ class Api:
         data["version"] = __version__
         data["today"] = date.today().isoformat()
         data["file_types"] = {k: list(v) for k, v in filesearch.TYPES.items()}
+        data["remind_ok"] = self.reminder.ready()
         data["native_drag"] = sys.platform == "win32"
         data["pdf_ok"] = filesearch.PDF_OK
         data["data_path"] = str(self.store.path or "")
@@ -158,6 +160,26 @@ class Api:
     def do_setting(self, body):
         with self.lock:
             self.store.set_setting(str(body["key"]), str(body["value"]))
+        return {}
+
+    def do_remind(self, body):
+        """기한 알림 켜기·끄기. at 은 'HH:MM', 끌 때는 빈 글."""
+        at = str(body.get("at") or "")
+        if at and not remind.good_time(at):
+            raise ApiError("알릴 시각을 확인해 주세요.")
+        if not self.reminder.ready():
+            raise ApiError("기한 알림은 Windows 용 서무비서(exe)에서만 됩니다.")
+        got = self.reminder.turn(at)
+        if at and not (got["logon"] or got["daily"]):
+            raise ApiError("시작 프로그램과 작업 스케줄러가 모두 막혀 있어 켜지 못했습니다. 회사의 보안 정책일 수 있습니다.")
+        with self.lock:
+            self.store.set_setting("remind", at)
+        return got
+
+    def do_remind_test(self, _):
+        if self.store.path:
+            today = date.today()
+            self.reminder.test(remind.message(remind.pending(self.store.path, today), today))
         return {}
 
     def do_next_meeting(self, body):

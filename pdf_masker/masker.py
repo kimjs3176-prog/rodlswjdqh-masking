@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -139,6 +140,29 @@ def _left_neighbor(texts: list[str], bounds: list, i: int) -> str | None:
     return best.strip() if best else None
 
 
+class _Flat(fitz.Rect):
+    """가로로 쓴 한 줄의 자리. 글자를 지울 때 위아래 줄을 건드리지 않게 가운데만 쓸 수 있다."""
+
+
+def _redact(page: fitz.Page, rects: list[fitz.Rect], color) -> None:
+    """자리의 글자를 지우고 검게 칠한다. 그림은 겹치는 부분의 픽셀을 지운다.
+
+    줄 사이가 좁으면 글자 상자가 위아래 줄과 겹쳐 옆 줄의 글자까지 지워진다. 그래서 글자는
+    가운데 띠로만 지우고, 칠하기와 그림 지우기는 온전한 크기로 한 번 더 한다.
+    """
+    for r in rects:
+        band = fitz.Rect(r)
+        if isinstance(r, _Flat):
+            band.y0, band.y1 = r.y0 + r.height * 0.3, r.y1 - r.height * 0.3
+        page.add_redact_annot(band, fill=color)
+    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+    if any(isinstance(r, _Flat) for r in rects):
+        for r in rects:
+            if isinstance(r, _Flat):
+                page.add_redact_annot(fitz.Rect(r), fill=color)
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS, text=fitz.PDF_REDACT_TEXT_NONE)
+
+
 def _bbox(boxes) -> fitz.Rect | None:
     r = fitz.Rect()
     for b in boxes:
@@ -173,7 +197,9 @@ def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = N
             if current is not None:
                 segments.append(current)
             rects = []
+            tallest = max((b.height for b in boxes[s:e] if b is not None), default=0)
             for rect in segments:
+                flat = textpage is None and rect.height <= tallest * 1.1      # 기울거나 세로로 쓴 글은 제외
                 if textpage is not None:
                     # OCR 의 글자 위치는 대략적이므로 조금 넉넉하게 가린다
                     rect += (-1, -1.5, 1, 1.5)
@@ -181,7 +207,7 @@ def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = N
                     # 옆 글자가 함께 지워지지 않도록 좌우를 살짝 줄인다
                     rect.x0 += 0.3
                     rect.x1 -= 0.3
-                rects.append(rect)
+                rects.append(_Flat(rect) if flat else rect)
             if rects:
                 hits.append((m, rects))
     return hits
@@ -292,6 +318,16 @@ def _set_field_key(doc: fitz.Document, xref: int, key: str, value: str) -> None:
         xref = int(parent.split()[0]) if kind == "xref" else 0
 
 
+def _xfa_text(doc: fitz.Document, root: int) -> str:
+    out = []
+    for ref in re.findall(r"(\d+) 0 R", doc.xref_get_key(root, "AcroForm/XFA")[1]):
+        try:
+            out.append(re.sub(r"<[^>]*>", "\n", (doc.xref_stream(int(ref)) or b"").decode("utf-8", "replace")))
+        except Exception:
+            pass
+    return "\n".join(out)
+
+
 def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply: bool) -> int:
     """쪽 본문 밖에 숨은 개인정보 (메모, 입력 양식, 링크, 책갈피, 첨부 파일, 문서 정보).
 
@@ -312,6 +348,16 @@ def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply
                 if apply:
                     page.delete_annot(annot)
                 continue
+            if apply and annot.type[0] in (fitz.PDF_ANNOT_STAMP, fitz.PDF_ANNOT_FREE_TEXT, fitz.PDF_ANNOT_WATERMARK):
+                # 도장처럼 쪽 위에 따로 그린 글은 검은 칸으로 덮여도 파일에 남으므로 통째로 지운다
+                try:
+                    drawn = detect(annot.get_text("text"), opts)
+                except Exception:
+                    drawn = []
+                if drawn and not detect(annot.info.get("content") or "", opts):
+                    record(n, f"{n}쪽 도장·글상자", drawn)
+                    page.delete_annot(annot)
+                    continue
             info, changed = annot.info, {}
             for key in ("content", "title", "subject"):
                 matches, masked = _mask_value(info.get(key) or "", opts)
@@ -326,6 +372,8 @@ def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply
                     pass
         for widget in list(page.widgets() or []):
             changed = False
+            if apply:
+                _set_field_key(doc, widget.xref, "DV", "null")        # 처음 값: 고치기 전의 번호가 남아 있을 수 있다
             value = widget.field_value
             if isinstance(value, str):
                 matches, masked = _mask_value(value, opts)
@@ -390,6 +438,49 @@ def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply
         doc.set_metadata(new_meta)
 
     attachments += doc.embfile_count()
+    root = doc.pdf_catalog()
+    linked = doc.xref_get_key(root, "AF")[0] != "null"
+    if linked and not attachments:
+        attachments = 1
+    form = doc.xref_get_key(root, "AcroForm")
+    if apply:
+        doc.xref_set_key(root, "AF", "null")               # 첨부를 가리키는 또 다른 길
+        if form[0] != "null" and doc.xref_get_key(root, "AcroForm/XFA")[0] != "null":
+            doc.xref_set_key(root, "AcroForm/XFA", "null")  # 입력값이 한 벌 더 들어 있다
+    elif form[0] != "null" and doc.xref_get_key(root, "AcroForm/XFA")[0] != "null":
+        record(0, "입력 양식", detect(_xfa_text(doc, root), opts))
+    if doc.xref_get_key(root, "StructTreeRoot")[0] != "null":
+        # 화면 낭독기용 대체 글
+        for xref in range(1, doc.xref_length()):
+            for key in ("Alt", "ActualText", "E", "T"):
+                kind, value = doc.xref_get_key(xref, key)
+                if kind != "string" or (key in "ET" and doc.xref_get_key(xref, "S")[0] == "null"):
+                    continue
+                matches, masked = _mask_value(value, opts)
+                if matches:
+                    record(0, "대체 글", matches)
+                    if apply:
+                        doc.xref_set_key(xref, key, fitz.get_pdf_str(masked))
+            # 다른 항목 안에 끼워 적은 대체 글
+            body = doc.xref_object(xref)
+            if "/Alt" in body or "/ActualText" in body or ("/T" in body and "/StructElem" in body):
+                def inline(m: re.Match) -> str:
+                    matches, masked = _mask_value(m.group(2), opts)
+                    record(0, "대체 글", matches)
+                    return m.group(1) + masked + m.group(3) if matches else m.group(0)
+
+                def coded(m: re.Match) -> str:
+                    digits = re.sub(r"\s", "", m.group(2))
+                    raw = bytes.fromhex(digits + "0" * (len(digits) % 2))
+                    text = raw[2:].decode("utf-16-be", "replace") if raw[:2] == b"\xfe\xff" else raw.decode("latin-1")
+                    matches, masked = _mask_value(text, opts)
+                    record(0, "대체 글", matches)
+                    return m.group(1) + fitz.get_pdf_str(masked) if matches else m.group(0)
+
+                new = re.sub(r"(/(?:Alt|ActualText|T|E)\s*\()((?:\\.|[^\\()])*)(\))", inline, body)
+                new = re.sub(r"(/(?:Alt|ActualText|T|E)\s*)<([0-9A-Fa-f\s]+)>", coded, new)
+                if apply and new != body:
+                    doc.update_object(xref, new)
     if apply:
         for name in doc.embfile_names():
             doc.embfile_del(name)
@@ -447,6 +538,8 @@ def mask_pdf(
             raise PermissionError("암호가 걸린 PDF 입니다. 올바른 암호가 필요합니다.")
         result.pages = doc.page_count
         done: dict[int, list[fitz.Rect]] = {}
+        spared: dict[int, list[fitz.Rect]] = {}        # 사람이 가리지 않기로 한 자리
+        before: dict[int, set[str]] = {}               # 쪽마다 찾은 원래 값
         # 본문을 가리기 전에 메모·입력 칸·링크·책갈피·첨부 파일부터 처리한다
         _doc_extras(doc, opts, result, apply=True)
 
@@ -470,24 +563,25 @@ def mask_pdf(
                     left = [h for h in hits if h[1] and all(any(_same_place(r, e) for e in excluded) for r in h[1])]
                     result.skipped += len(left)
                     rects.extend(r for h in left for r in h[1])
+                    spared[page.number] = [r for h in left for r in h[1]]
                     hits = [h for h in hits if not any(h is x for x in left)]
                 if not hits and (attempt or not manual):
                     clean = True
                     break
+                marks: list[fitz.Rect] = []
+                before.setdefault(page.number, set()).update(_squeeze(m.text) for m, _ in hits)
                 for m, match_rects in hits:
-                    for rect in match_rects:
-                        page.add_redact_annot(rect, fill=opts.color)
-                        rects.append(rect)
+                    marks.extend(match_rects)
+                    rects.extend(match_rects)
                     result.findings.append(Finding(page.number + 1, m.kind, _preview(m.text)))
                 if attempt == 0 and manual:
                     # 찾기를 마친 뒤에 더한다. 먼저 지우면 상자에 일부만 걸친 번호가 망가져 나머지를 못 찾고 남긴다.
                     _clear_under(page, manual, result)
                     for rect in manual:
-                        page.add_redact_annot(rect, fill=opts.color)
+                        marks.append(rect)
                         result.findings.append(Finding(page.number + 1, MANUAL_KIND, "직접 지정", f"{page.number + 1}쪽"))
                     rects.extend(manual)
-                # 글자는 삭제, 겹치는 이미지는 해당 부분의 픽셀을 지움
-                page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+                _redact(page, marks, opts.color)
                 if not is_ocr:
                     break  # 글자 정보가 있는 쪽은 저장 후 재검사로 확인
             if is_ocr and not clean:
@@ -508,7 +602,7 @@ def mask_pdf(
         doc.close()
 
     # 저장된 결과를 다시 열어 남은 개인정보가 없는지 확인 (스캔 쪽은 위에서 이미 확인)
-    result.remaining += _count_remaining(dst, replace(opts, ocr=False), done)
+    result.remaining += _count_remaining(dst, replace(opts, ocr=False), done, spared, before)
     return result
 
 
@@ -555,17 +649,24 @@ def _all_covered(rects: list[fitz.Rect], done: list[fitz.Rect]) -> bool:
     return all(_covered(r, done) for r in rects)
 
 
-def _count_remaining(path: Path, opts: MaskOptions, done: dict[int, list[fitz.Rect]]) -> int:
-    """결과 파일에 아직 남아 있는 개인정보 건수 (이미 가린 자리는 제외, 메모·첨부 등 포함)."""
+def _count_remaining(path: Path, opts: MaskOptions, done: dict[int, list[fitz.Rect]], spared: dict[int, list[fitz.Rect]],
+                     before: dict[int, set[str]]) -> int:
+    """결과 파일에 아직 남아 있는 개인정보 건수 (사람이 뺀 자리는 제외, 메모·첨부 등 포함).
+
+    글자를 인식하지 않고 파일에 든 글만 보므로, 검은 칸 아래라도 글이 있으면 덜 지워진 것이다."""
     scratch = MaskResult(source=path, output=None)
     with fitz.open(path) as doc:
         left = _doc_extras(doc, opts, scratch, apply=False) + len(scratch.findings)
         _reveal(doc)  # 가릴 때와 같은 좌표·같은 범위로 검사
-        return left + sum(
-            not _all_covered(r, done.get(page.number, []))
-            for page in doc
-            for _, r in _scan_page(page, opts, scratch)
-        )
+        for page in doc:
+            for m, r in _scan_page(page, opts, scratch):
+                if _all_covered(r, spared.get(page.number, [])):
+                    continue
+                # 일부만 가리면 남긴 글자끼리 이어져 또 찾힌다 ('홍길동' → '홍동'). 원래 값 그대로인 것만 덜 지워진 것이다
+                if opts.partial and _squeeze(m.text) not in before.get(page.number, ()) and _all_covered(r, done.get(page.number, [])):
+                    continue
+                left += 1
+        return left
 
 
 def is_supported(path: str | Path) -> bool:

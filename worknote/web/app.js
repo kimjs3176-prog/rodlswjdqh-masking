@@ -56,6 +56,8 @@ function h(tag, props, ...kids) {
   for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid);
   return el;
 }
+// 있을 때만 넣을 것(null)이 글자 'null' 로 나오지 않게 걸러 넣는다
+const fill = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
 const icon = (name) => h('span', { html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`, style: 'display:contents' });
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -99,9 +101,10 @@ function formatPhone(text) {
   const raw = text.trim();
   if (!/^[\d\s\-.()]+$/.test(raw)) return raw;
   const d = raw.replace(/\D/g, '');
-  if (d.startsWith('050')) return raw;
+  const groups = raw.match(/\d+/g) || [];
+  if (d.startsWith('050') || (groups.length > 1 && groups.at(-1).length < 4)) return raw;      // 뒤에 내선이 붙은 번호도 그대로
   if (d.startsWith('02') && (d.length === 9 || d.length === 10)) return `02-${d.slice(2, -4)}-${d.slice(-4)}`;
-  if (d.startsWith('0') && (d.length === 10 || d.length === 11)) return `${d.slice(0, 3)}-${d.slice(3, -4)}-${d.slice(-4)}`;
+  if (d.startsWith('0') && !d.startsWith('02') && (d.length === 10 || d.length === 11)) return `${d.slice(0, 3)}-${d.slice(3, -4)}-${d.slice(-4)}`;
   if (d.startsWith('1') && d.length === 8) return `${d.slice(0, 4)}-${d.slice(4)}`;
   return raw;
 }
@@ -128,14 +131,16 @@ const growing = (el) => { el.addEventListener('input', () => autosize(el)); requ
 // ====================================================================== 서버와 주고받기
 
 const WINDOW = Math.random().toString(36).slice(2);     // 창마다 다른 이름. 창이 둘일 때 하나를 닫아도 프로그램이 끝나지 않게 한다
+let keeping = 0;                                 // keepalive 로 보내는 중인 크기
 async function api(name, body, raw) {
   if (MOBILE) return window.LOCAL_API(name, body, raw);
   let response;
-  const payload = raw || JSON.stringify(body || {});
+  const payload = raw || JSON.stringify(body || {}), bytes = raw ? 0 : new Blob([payload]).size, keepalive = !raw && keeping + bytes < 60000;
+  if (keepalive) keeping += bytes;
   try {
     response = await fetch(`/api/${name}`, {
-      // keepalive 는 창을 닫는 순간에도 저장이 끝나게 해 주지만 64KB 까지만 보낼 수 있다. 긴 글·파일은 보통 방식으로 보낸다.
-      method: 'POST', keepalive: !raw && new Blob([payload]).size < 60000,
+      // keepalive 는 창을 닫는 순간에도 저장이 끝나게 해 주지만 함께 보내는 것을 모두 합쳐 64KB 까지만 된다. 넘치면 보통 방식으로 보낸다.
+      method: 'POST', keepalive,
       headers: { 'X-Token': TOKEN, 'X-Window': WINDOW, ...(raw ? {} : { 'Content-Type': 'application/json' }) },
       body: payload,
     });
@@ -143,7 +148,7 @@ async function api(name, body, raw) {
     offline(true);
     e.offline = true;
     throw e;
-  }
+  } finally { if (keepalive) keeping -= bytes; }
   offline(false);
   let data;
   try { data = await response.json(); } catch { throw new Error('처리하지 못했습니다.'); }
@@ -156,10 +161,22 @@ function offline(on) {
   if (!on && bar) bar.remove();
 }
 
+const noteAreas = new Set();                     // 같은 메모를 보여 주는 글칸들 (판, 크게 보기, 떠 있는 창). 한쪽에서 고치면 모두 바꾼다
+function noteArea(n, { after, ...props }) {
+  const el = h('textarea', { value: n.body, ...props, oninput: (e) => { edit('notes', n, { body: e.target.value }); after?.(); } });
+  noteAreas.add({ id: n.id, el, seen: false });
+  return el;
+}
+function syncNote(id, body) {
+  for (const a of noteAreas) {
+    if (a.el.isConnected) { a.seen = true; if (a.id === id && a.el.value !== body) a.el.value = body; } else if (a.seen) noteAreas.delete(a);
+  }
+}
 const pending = new Map();                       // 아직 저장하지 않은 고침
 let savedLabel = null;
 function edit(table, rec, values) {              // 화면의 자료를 바로 고치고, 조금 뒤 저장한다
   Object.assign(rec, values, { updated: nowStamp() });
+  if (table === 'notes' && 'body' in values) syncNote(rec.id, values.body);
   const key = `${table}:${rec.id}`;
   const job = pending.get(key) || { table, rec, values: {} };
   Object.assign(job.values, values);
@@ -284,7 +301,7 @@ const openTasks = () => S.actions.filter((a) => !a.done);
 function drawNav() {
   const { page } = route();
   const counts = { home: openTasks().length, notes: S.notes.length, contacts: S.contacts.length, meetings: openTasks().filter((a) => a.meeting_id).length, forms: S.forms?.new.length };
-  $('#nav').replaceChildren(...PAGES.map(([key, label]) => h('a', { href: `#/${key}`, 'aria-current': key === page ? 'page' : null, title: key === 'home' ? '숫자는 남은 할 일' : key === 'meetings' ? '숫자는 회의에서 정한 일 중 남은 것' : key === 'forms' && counts.forms ? '숫자는 새로 들어온 서식' : null },
+  fill($('#nav'), ...PAGES.map(([key, label]) => h('a', { href: `#/${key}`, 'aria-current': key === page ? 'page' : null, title: key === 'home' ? '숫자는 남은 할 일' : key === 'meetings' ? '숫자는 회의에서 정한 일 중 남은 것' : key === 'forms' && counts.forms ? '숫자는 새로 들어온 서식' : null },
     icon(key), h('span', { class: 'label' }, label), counts[key] ? h('span', { class: 'count' }, counts[key]) : null)));
 }
 function render() {
@@ -304,9 +321,9 @@ function split({ title, addLabel, onAdd, view, placeholder, head, chips, items, 
   const list = h('div', { class: 'list' });
   const chipBox = chips ? h('div', { class: 'chips' }) : null;
   const draw = () => {
-    if (chipBox) chipBox.replaceChildren(...chips());
+    if (chipBox) fill(chipBox, ...chips());
     const rows = items();
-    list.replaceChildren(...(rows.length ? rows : [h('p', { class: 'empty' }, view.q || view.tag ? '찾는 것이 없습니다.' : empty)]));
+    fill(list, ...(rows.length ? rows : [h('p', { class: 'empty' }, view.q || view.tag ? '찾는 것이 없습니다.' : empty)]));
   };
   const filter = h('input', { class: 'input filter', type: 'search', placeholder, value: view.q, oninput: (e) => { view.q = e.target.value; draw(); },
     onkeydown: (e) => { if (e.key === 'Escape' && view.q) { e.stopPropagation(); view.q = ''; filter.value = ''; draw(); } } });
@@ -315,7 +332,7 @@ function split({ title, addLabel, onAdd, view, placeholder, head, chips, items, 
   if (current && route().id !== current.id) history.replaceState(null, '', `#/${route().page}/${current.id}`);
   const hidden = !current && (view.q || view.tag);
   draw();
-  main.replaceChildren(h('div', { class: `split ${chosen && current ? 'chosen' : ''}` },
+  fill(main, h('div', { class: `split ${chosen && current ? 'chosen' : ''}` },
     h('section', { class: 'pane' },
       h('div', { class: 'pane-head' }, h('h1', null, h('span', { class: 'hl' }, title)), h('button', { class: 'btn primary', type: 'button', onclick: onAdd }, addLabel)),
       ...[head, filter, chipBox, list].filter(Boolean)),
@@ -349,8 +366,16 @@ function keepNotice() {
       h('button', { class: 'btn', type: 'button', onclick: () => later(3) }, '3일 뒤에 다시 알림')));
 }
 
+let homeDay = '';                                // 첫 화면을 그린 날. 켜 둔 채 날이 바뀌면 다시 그린다
+function newDay() {
+  if (route().page === 'home' && homeDay && homeDay !== ymd(new Date()) && !document.activeElement?.closest('.todo-row') && !$('.scrim')) homePage();
+}
+window.addEventListener('focus', newDay);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) newDay(); });
+setInterval(newDay, 60000);
 function homePage() {
   const now = new Date();
+  homeDay = ymd(now);
   const tasks = openTasks().sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
   const today = ymd(now);
   const late = tasks.filter((t) => /^\d{4}-\d\d-\d\d$/.test(t.due) && t.due < today).length;
@@ -359,13 +384,14 @@ function homePage() {
   const before = $('.capture textarea');         // 다시 그리기 전에 적던 글과 자리
   const keep = before && !before.disabled ? { text: before.value, focus: document.activeElement === before, at: before.selectionStart } : null;
   const wasOpen = !!$('details.done-tasks')?.open;
-  const input = h('textarea', { rows: 2, placeholder: MOBILE ? '떠오른 것을 적고 저장을 누르세요' : '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모', value: keep ? keep.text : '' });
+  const input = h('textarea', { rows: 2, placeholder: V.capture === 'tasks' ? '할 일을 적으세요. ‘매주 금요일 주간보고’처럼 적으면 되풀이됩니다' : MOBILE ? '떠오른 것을 적고 저장을 누르세요' : '떠오른 것을 적고 Enter. 줄을 바꾸려면 Shift+Enter', 'aria-label': '빠른 메모', value: keep ? keep.text : '' });
   const save = async () => {
     const text = input.value.trim();
     if (!text || input.disabled) return;
+    let said = '';
     input.disabled = true;                       // 저장되는 동안 Enter 를 또 눌러도 두 번 들어가지 않게
     try {
-      if (V.capture === 'tasks') await create('actions', { meeting_id: 0, task: text.replace(/\s*\n\s*/g, ' ') });
+      if (V.capture === 'tasks') { const t = Repeat.read(text.replace(/\s*\n\s*/g, ' '), ymd(new Date())); await create('actions', { meeting_id: 0, ...t }); if (t.repeat) said = `${Repeat.label(t.repeat, t.due)} 할 일로 넣었습니다`; }
       else { const [title, ...rest] = text.split('\n'); await create('notes', { title: rest.length ? title : '', body: rest.length ? rest.join('\n') : text }); }
     } catch (e) {
       input.disabled = false; input.focus();     // 적은 글은 그대로 둔다
@@ -373,7 +399,7 @@ function homePage() {
       return;
     }
     input.value = '';
-    toast(V.capture === 'tasks' ? '할 일에 넣었습니다' : '메모로 저장했습니다');
+    toast(said ? said : V.capture === 'tasks' ? '할 일에 넣었습니다' : '메모로 저장했습니다');
     homePage();
     $('.capture textarea').focus();
   };
@@ -381,7 +407,7 @@ function homePage() {
   const target = (key, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(V.capture === key), onclick: () => { V.capture = key; homePage(); $('.capture textarea').focus(); } }, label);
   const summary = tasks.length ? `남은 할 일 ${tasks.length}건${late ? `, 그중 ${late}건은 기한이 지났습니다` : ''}` : '남은 할 일이 없습니다';
 
-  main.replaceChildren(h('div', { class: 'page' }, keepNotice(),
+  fill(main, h('div', { class: 'page' }, keepNotice(),
     h('div', { class: 'page-head' }, h('div', null,
       h('h1', null, h('span', { class: 'hl' }, `${now.getMonth() + 1}월 ${now.getDate()}일 ${DAYS[now.getDay()]}요일`)),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, summary))),
@@ -389,7 +415,7 @@ function homePage() {
       h('div', null,
         h('div', { class: 'capture' }, input,
           h('div', { class: 'capture-foot' }, target('notes', '메모로'), target('tasks', '할 일로'), h('span', { class: 'grow' }), h('button', { class: 'btn primary', type: 'button', onclick: save }, '저장'))),
-        h('section', { class: 'block' }, h('h2', null, '할 일', h('small', null, '직접 적은 일과 회의록에서 정한 일')),
+        h('section', { class: 'block' }, h('h2', null, '할 일', h('small', null, '직접 적은 일과 회의록에서 정한 일'), S.remind_ok ? h('button', { class: `quiet remind ${S.settings.remind ? 'on' : ''}`, type: 'button', onclick: openRemind }, S.settings.remind ? `기한 알림 ${S.settings.remind}` : '기한 알림 켜기') : null),
           tasks.length ? tasks.map((t) => (t.meeting_id ? taskLine(t, today) : ownTask(t, today))) : h('p', { class: 'sub' }, '위 칸에서 ‘할 일로’를 고르고 적거나, 회의록에 할 일을 적으면 여기에 모입니다.'),
           doneTasks())),
       h('div', null,
@@ -424,11 +450,68 @@ function taskLine(t, today) {
 }
 function ownTask(t, today) {                     // 회의와 상관없이 직접 적은 일: 여기서 바로 고친다
   const late = !t.done && /^\d{4}-\d\d-\d\d$/.test(t.due) && t.due < today;
+  let again = t.done ? null : repeatPick(t), rule = t.repeat;       // rule: 기한을 고치기 시작할 때의 반복. 28일을 치는 동안 2일을 거쳐도 말일이 풀리지 않게
   return h('div', { class: `todo-row own ${t.done ? 'done' : ''} ${late ? 'late' : ''}` },
-    h('input', { type: 'checkbox', class: 'check', checked: !!t.done, 'aria-label': `${t.task} 완료`, onchange: (e) => { edit('actions', t, { done: e.target.checked ? 1 : 0 }); homeSoon(); } }),
+    h('input', { type: 'checkbox', class: 'check', checked: !!t.done, 'aria-label': `${t.task} 완료`, onchange: (e) => finish(t, e.target.checked) }),
     h('input', { type: 'text', class: 'task', value: t.task, 'aria-label': '할 일', oninput: (e) => edit('actions', t, { task: e.target.value }) }),
-    h('input', { type: /^(\d{4}-\d\d-\d\d)?$/.test(t.due) ? 'date' : 'text', value: t.due, 'aria-label': '기한', title: '기한', oninput: (e) => edit('actions', t, { due: e.target.value }) }),
+    h('input', { type: /^(\d{4}-\d\d-\d\d)?$/.test(t.due) ? 'date' : 'text', value: t.due, 'aria-label': '기한', title: '기한', onfocus: () => { rule = t.repeat; }, oninput: (e) => { edit('actions', t, { due: e.target.value, ...(t.repeat ? { repeat: Repeat.follow(rule, e.target.value) } : {}) }); again?.replaceWith(again = repeatPick(t)); } }),
+    again,
     h('button', { class: 'del', type: 'button', 'aria-label': `${t.task} 지우기`, onclick: () => remove('actions', t, '할 일을') }, '✕'));
+}
+function repeatPick(t) {
+  return h('select', { class: `repeat ${t.repeat ? 'on' : ''}`, 'aria-label': `${t.task} 반복`, title: '반복. 끝냈다고 표시하면 다음 것이 생깁니다',
+    onchange: (e) => { const repeat = e.target.value; edit('actions', t, { repeat, ...(repeat ? { due: Repeat.first(repeat, t.due, ymd(new Date())) } : {}) }); homePage(); } },
+    h('option', { value: '' }, '반복 안 함'), Repeat.choices(t.repeat, t.due, ymd(new Date())).map(([v, l]) => h('option', { value: v, selected: v === t.repeat }, l)));
+}
+const followed = new Map();                      // 끝낸 반복 할 일 → 이어서 생긴 다음 것 (바로 되돌릴 수 있게)
+const finishing = new Set();
+const taskNow = (t) => JSON.stringify([t.task, t.owner, t.due, t.repeat, t.done]);
+async function finish(t, done) {
+  if (finishing.has(t.id)) return;
+  finishing.add(t.id);
+  try { await (done ? endTask(t) : reopenTask(t)); } finally { finishing.delete(t.id); homeSoon(); }
+}
+async function endTask(t) {
+  const repeat = t.repeat;
+  if (!repeat) { edit('actions', t, { done: 1 }); return; }
+  let next;                                      // 다음 것이 생긴 뒤에 끝냄으로 바꾼다. 도중에 실패해도 반복이 사라지지 않게
+  try {
+    next = await create('actions', { meeting_id: 0, task: t.task, owner: t.owner, repeat, due: Repeat.next(repeat, t.due, ymd(new Date())) });
+  } catch (e) { toast(`끝냈다고 표시하지 못했습니다. ${e.offline ? '프로그램과 연결이 끊겼습니다' : e.message}`, null, null, 6000); if (route().page === 'home') homePage(); return; }
+  edit('actions', t, { done: 1, repeat: '' });   // 반복은 다음 것이 물려받는다
+  followed.set(t.id, { next, repeat, was: taskNow(next) });
+  const off = Office.HOLIDAYS[next.due];
+  toast(`끝냈습니다. 다음은 ${dayLabel(next.due)}까지${off ? `입니다. 쉬는 날(${off})이니 기한을 살펴보세요` : ''}`, '되돌리기', () => finish(t, false));
+}
+async function reopenTask(t) {
+  const link = followed.get(t.id);
+  followed.delete(t.id);
+  if (!S.actions.includes(t)) { toast('이미 지운 할 일이라 되돌리지 않았습니다'); return; }
+  // 이어서 생긴 것이 그대로일 때만 거두고 반복을 돌려준다. 고쳤거나 이미 끝냈으면 그대로 두고 이것만 다시 연다
+  if (link && S.actions.includes(link.next) && taskNow(link.next) === link.was) {
+    await flushAll();
+    await api('delete', { table: 'actions', id: link.next.id });
+    S.actions = S.actions.filter((a) => a !== link.next);
+    edit('actions', t, { done: 0, repeat: link.repeat });
+  } else edit('actions', t, { done: 0 });
+}
+function openRemind() {
+  const at = h('input', { type: 'time', class: 'input', value: S.settings.remind || '09:00', 'aria-label': '알릴 시각', style: 'width:auto' });
+  const turn = async (value) => {
+    let r;
+    try { r = await api('remind', { at: value }); } catch (e) { toast(e.message, null, null, 7000); return; }
+    S.settings.remind = value;
+    closeScrim(); homePage();
+    toast(!value ? '기한 알림을 껐습니다' : !r.daily ? '컴퓨터를 켤 때만 알립니다. 정한 시각의 알림은 이 PC 에서 막혀 있습니다' : !r.logon ? `날마다 ${value} 에 알립니다. 켤 때의 알림은 이 PC 에서 막혀 있습니다` : `컴퓨터를 켤 때와 ${value} 에 확인해 하루 한 번 알립니다`, null, null, 6000);
+  };
+  openScrim(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '기한 알림' }, h('h2', null, '기한 알림'),
+    h('p', { style: 'margin:0' }, '기한이 지났거나 오늘·내일까지인 할 일이 있으면 화면 오른쪽 아래에 알려 드립니다. 서무비서를 켜지 않아도 됩니다.'),
+    h('p', { class: 'sub', style: 'margin:0' }, '컴퓨터를 켤 때와 아래 시각에 잠깐 확인하고, 하루에 한 번만 알립니다. 켜면 Windows 의 시작 프로그램과 작업 스케줄러에 등록되고, 끄면 지워집니다.'),
+    h('label', { style: 'display:flex;gap:10px;align-items:center' }, '날마다', at),
+    h('div', { class: 'dialog-foot' }, S.settings.remind ? h('button', { class: 'btn danger', type: 'button', onclick: () => turn('') }, '끄기') : null,
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => api('remind_test').then(() => toast('오른쪽 아래를 보세요. 나오지 않으면 Windows 설정의 알림과 집중 지원을 확인하세요', null, null, 8000)).catch((e) => toast(e.message)) }, '지금 띄워 보기'),
+      h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => (at.value ? turn(at.value) : at.focus()) }, S.settings.remind ? '시각 바꾸기' : '켜기'))));
 }
 function doneTasks() {                           // 직접 적은 일 중 끝낸 것 (회의에서 정한 일은 회의록에 남는다)
   const done = S.actions.filter((a) => a.done && !a.meeting_id);
@@ -492,14 +575,14 @@ function noteBoard() {
     el?.querySelector('textarea').focus();
   };
   const card = (n) => {
-    const area = h('textarea', { value: n.body, placeholder: '적어 두세요', 'aria-label': `${noteTitle(n)} 내용`, oninput: (e) => edit('notes', n, { body: e.target.value }) });
+    const area = noteArea(n, { placeholder: '적어 두세요', 'aria-label': `${noteTitle(n)} 내용` });
     const el = h('div', { class: `sticky ${n.pinned ? 'pinned' : ''}`, 'data-id': n.id, style: `--paper:var(--sticky-${paperOf(n)});--tilt:${((n.id * 7) % 5 - 2) * 0.45}deg` },
       h('button', { class: 'sticky-pin', type: 'button', 'aria-pressed': String(!!n.pinned), 'aria-label': '맨 앞에 고정', title: n.pinned ? '고정 풀기' : '맨 앞에 고정', onclick: () => { edit('notes', n, { pinned: n.pinned ? 0 : 1 }); draw(); } }),
       n.title.trim() ? h('input', { class: 'sticky-title', value: n.title, 'aria-label': '제목', oninput: (e) => edit('notes', n, { title: e.target.value }) }) : null, area,
       h('div', { class: 'sticky-foot' }, h('span', { class: 'sticky-when' }, when(n.updated)),
         h('div', { class: 'sticky-tools' }, colorDots(n, (c) => el.style.setProperty('--paper', `var(--sticky-${c})`)), h('span', { class: 'grow' }),
           h('button', { class: 'link', type: 'button', title: '제목을 붙이고 넓게 고칩니다', onclick: () => go('notes', n.id) }, '크게'),
-          CAN_FLOAT ? h('button', { class: 'link', type: 'button', title: '다른 창 위에 늘 떠 있는 작은 창으로 띄웁니다', onclick: () => floatNote(n, () => { area.value = n.body; }) }, '띄우기') : null,
+          CAN_FLOAT ? h('button', { class: 'link', type: 'button', title: '다른 창 위에 늘 떠 있는 작은 창으로 띄웁니다', onclick: () => floatNote(n) }, '띄우기') : null,
           h('button', { class: 'link', type: 'button', onclick: () => remove('notes', n, '메모를') }, '삭제'))));
     return el;
   };
@@ -510,7 +593,7 @@ function noteBoard() {
   function draw() {
     fit.disconnect();
     const all = sorted.notes().filter((n) => (!view.tag || tagsOf(n).includes(view.tag)) && matches(textOf(n, ['title', 'body']), view.q));
-    board.replaceChildren(...[pad(), ...all.slice(0, limit).map(card)]);
+    fill(board, ...[pad(), ...all.slice(0, limit).map(card)]);
     for (const el of board.children) fit.observe(el);
     more.hidden = all.length <= limit;
     more.textContent = `더 보기 (${all.length - limit}개 남음)`;
@@ -518,20 +601,20 @@ function noteBoard() {
   }
   const more = h('button', { class: 'btn', type: 'button', style: 'margin:18px auto 0', onclick: () => { limit += BOARD_STEP; draw(); } });
   const none = h('p', { class: 'empty' }, '찾는 것이 없습니다.');
-  main.replaceChildren(h('div', { class: 'page', style: 'max-width:none' },
+  fill(main, h('div', { class: 'page', style: 'max-width:none' },
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '메모'))), h('div', { class: 'chips' }, fontSwitch(), noteViews())),
     h('div', { class: 'board-bar' }, h('input', { class: 'input filter', type: 'search', placeholder: '메모에서 찾기', 'aria-label': '메모에서 찾기', value: view.q, oninput: (e) => { view.q = e.target.value; limit = BOARD_STEP; draw(); } }),
       h('div', { class: 'chips' }, noteTags(view))),
     board, none, more));
   draw();
 }
-async function floatNote(n, done) {              // 항상 위에 떠 있는 작은 창 (Edge·Chrome 의 문서 PIP)
+async function floatNote(n, done) {     // done: 고칠 때마다 부를 것              // 항상 위에 떠 있는 작은 창 (Edge·Chrome 의 문서 PIP)
   try {
     const win = await window.documentPictureInPicture.requestWindow({ width: 280, height: 240 });
     win.document.head.append(h('link', { rel: 'stylesheet', href: `${location.origin}/app.css` }));
     win.document.documentElement.dataset.theme = document.documentElement.dataset.theme || '';
     win.document.title = noteTitle(n);
-    const area = h('textarea', { value: n.body, placeholder: '적어 두세요', oninput: (e) => { edit('notes', n, { body: e.target.value }); done(); } });
+    const area = noteArea(n, { placeholder: '적어 두세요', after: done });
     win.document.body.append(h('div', { class: `floating ${handFont() ? 'hand' : ''}`, style: `--paper:var(--sticky-${paperOf(n)})` }, n.title.trim() ? h('strong', null, n.title) : null, area));
     win.document.body.style.margin = '0';
     area.focus();
@@ -557,10 +640,10 @@ function notesPage(id) {
       sheetBar(
         colorDots(n, (c) => { $('.sheet.note').style.setProperty('--paper', `var(--sticky-${c})`); draw(); }),
         h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(!!n.pinned), onclick: () => { edit('notes', n, { pinned: n.pinned ? 0 : 1 }); render(); } }, n.pinned ? '고정됨' : '맨 위에 고정'),
-        CAN_FLOAT ? h('button', { class: 'btn ghost', type: 'button', title: '다른 창 위에 늘 떠 있는 작은 쪽지로 띄웁니다', onclick: () => floatNote(n, () => { if (route().page === 'notes') render(); }) }, '항상 위에') : null,
+        CAN_FLOAT ? h('button', { class: 'btn ghost', type: 'button', title: '다른 창 위에 늘 떠 있는 작은 쪽지로 띄웁니다', onclick: () => floatNote(n, draw) }, '항상 위에') : null,
         h('button', { class: 'btn ghost danger', type: 'button', onclick: () => remove('notes', n, '메모를') }, '삭제')),
       h('input', { class: 'title-input', placeholder: '제목', value: n.title, 'aria-label': '제목', oninput: (e) => { edit('notes', n, { title: e.target.value }); draw(); } }),
-      h('textarea', { class: 'body-input', placeholder: '내용을 적으세요. #태그 를 붙이면 왼쪽에서 모아 볼 수 있습니다.', value: n.body, 'aria-label': '내용', oninput: (e) => { edit('notes', n, { body: e.target.value }); draw(); } })),
+      noteArea(n, { class: 'body-input', placeholder: '내용을 적으세요. #태그 를 붙이면 왼쪽에서 모아 볼 수 있습니다.', 'aria-label': '내용', after: draw })),
   });
 }
 
@@ -654,7 +737,7 @@ function pasteContacts() {
       if (!r.people.length) { toast('이름이나 전화번호, 이메일을 찾지 못했습니다'); area.focus(); return; }
       check(r);
     };
-    box.replaceChildren(h('h2', null, '붙여넣기로 연락처 추가'),
+    fill(box, h('h2', null, '붙여넣기로 연락처 추가'),
       h('p', { class: 'sub', style: 'margin:0' }, '명함, 메일 서명, 메신저 글, 엑셀 표를 그대로 붙여 넣으세요. 여러 명이어도 됩니다. 글은 이 ', MOBILE ? '기기' : 'PC', ' 밖으로 보내지 않습니다.'),
       area, foot(h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'), h('button', { class: 'btn primary', type: 'button', onclick: read }, '정리하기')));
     area.focus();
@@ -683,7 +766,7 @@ function pasteContacts() {
       row.check.checked = row.on;
       row.el?.classList.toggle('off', !row.on);
       const labels = Object.fromEntries([...PEOPLE_FIELDS, ['memo', '메모']]);
-      row.state.replaceChildren(...[
+      fill(row.state, ...[
         old ? h('span', { class: 'people-tag' }, '이미 있음') : null,
         old ? h('span', null, news.length ? `${old.name || '이름 없음'}의 ${news.map((k) => labels[k]).join('·')}에 더합니다. 적혀 있던 것은 바꾸지 않습니다.` : '새로 더할 내용이 없습니다.') : null,
         old ? h('button', { class: 'linkish', type: 'button', onclick: () => { row.apart = true; row.on = true; row.touched = true; judge(row); row.check.focus(); } }, '따로 넣기') : null,
@@ -723,7 +806,7 @@ function pasteContacts() {
         render();
       }, 10000);
     }
-    box.replaceChildren(...[h('h2', null, `${people.length}명을 찾았습니다`),
+    fill(box, ...[h('h2', null, `${people.length}명을 찾았습니다`),
       h('p', { class: 'sub', style: 'margin:0' }, '잘못 나눈 칸은 바로 고칠 수 있습니다. 넣지 않을 사람은 표시를 끄세요.'),
       h('ul', { class: 'people-list' }, rows.map((r) => r.el)),
       left.length ? h('details', { class: 'people-left' }, h('summary', null, `연락처로 보지 않은 글 ${left.length}줄`), h('pre', null, left.join('\n'))) : null,
@@ -762,7 +845,7 @@ function meetingsPage(id) {
       const area = (key, label, placeholder) => field(label, growing(h('textarea', { rows: 2, value: m[key], placeholder, oninput: (e) => edit('meetings', m, { [key]: e.target.value }) })));
       const todo = h('div', { class: 'todo' });
       const drawTodo = () => {
-        todo.replaceChildren(...todoOf(m).map((a) => {
+        fill(todo, ...todoOf(m).map((a) => {
           const row = h('div', { class: `todo-row ${a.done ? 'done' : ''}` },
             h('input', { type: 'checkbox', class: 'check', checked: !!a.done, 'aria-label': '완료', onchange: (e) => { edit('actions', a, { done: e.target.checked ? 1 : 0 }); row.classList.toggle('done', e.target.checked); draw(); } }),
             h('input', { type: 'text', class: 'task', value: a.task, 'aria-label': '할 일', oninput: (e) => edit('actions', a, { task: e.target.value }) }),
@@ -776,8 +859,9 @@ function meetingsPage(id) {
       const adder = h('input', { class: 'input', placeholder: '할 일을 적고 Enter (담당·기한은 추가한 뒤 적습니다)', 'aria-label': '새 할 일', onkeydown: async (e) => {
         if (e.key !== 'Enter' || e.isComposing || !adder.value.trim()) return;
         const task = adder.value.trim();
-        adder.value = '';
-        await create('actions', { meeting_id: m.id, task });
+        if (adder.disabled) return;
+        adder.disabled = true;                   // 저장된 뒤에 비운다. 실패하면 적은 글이 남는다
+        try { await create('actions', { meeting_id: m.id, task }); adder.value = ''; } finally { adder.disabled = false; adder.focus(); }
         drawTodo(); draw();
       } });
       const local = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(m.date) ? m.date.slice(0, 16).replace(' ', 'T') : '';
@@ -811,7 +895,7 @@ function attendeePicks(value) {                  // 쉼표 뒤에 이어 적을 
   const parts = value.split(',');
   const done = parts.slice(0, -1).map((p) => p.trim()).filter(Boolean);
   const head = done.length ? `${done.join(', ')}, ` : '';
-  box.replaceChildren(...peopleNames().filter((n) => !done.includes(n)).slice(0, 200).map((n) => h('option', { value: head + n })));
+  fill(box, ...peopleNames().filter((n) => !done.includes(n)).slice(0, 200).map((n) => h('option', { value: head + n })));
 }
 
 async function nextMeeting(m) {
@@ -885,6 +969,9 @@ function openScrim(box) {
   } }, box);
   scrim.opener = opener;
   $('#layer').append(scrim);
+  queueMicrotask(() => {                         // 부른 쪽이 고르지 않았으면 첫 자리에 초점을 둔다. 자판만으로도 이어 쓸 수 있게
+    if (scrim.isConnected && !scrim.contains(document.activeElement)) scrim.querySelector('input:not([type=file]), textarea, select, button:not([disabled])')?.focus();
+  });
   return scrim;
 }
 function closeScrim() {
@@ -960,7 +1047,7 @@ function companyPage() {
     h('tbody', null, items.map((c) => h('tr', null, h('td', null, bizNo(c.bzno)), h('td', null, stateOf(c)), h('td', null, c.tax))))),
     h('div', { class: 'biz-foot' }, h('button', { class: 'btn', type: 'button', onclick: () => copy(['사업자등록번호\t상태\t폐업일\t과세 유형', ...items.map((c) => [bizNo(c.bzno), c.valid ? c.state || '모름' : '잘못된 번호', c.closed, c.tax].join('\t'))].join('\n'), '표를') }, '표 복사 (엑셀에 붙여 넣기)')));
   const r = view.result, many = r && r.items.length > 1 && r.items.every((c) => !c.name);
-  main.replaceChildren(h('div', { class: 'page' },
+  fill(main, h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '기업조회')),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, '거래처가 영업 중인지, 대표자와 주소가 맞는지 확인합니다. 번호를 여러 개 붙여 넣으면 한꺼번에 조회합니다.')),
       h('button', { class: 'btn ghost', type: 'button', onclick: companySetup }, '설정')),
@@ -1091,12 +1178,12 @@ function filesPage() {
     return box;
   };
   const shelf = (title, paths) => (paths.length ? [h('h2', { style: 'margin:22px 0 8px' }, title), ...paths.map((p) => row(asFile(p)))] : []);
-  const choice = (key, value, label, after) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key] === value), onclick: () => { view[key] = value; view.limit = 200; after ? after() : filesPage(); } }, label);
+  const choice = (key, value, label, after) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key] === value), onclick: () => { if (key !== 'sort' && view[key] !== value) view.deep = []; view[key] = value; view.limit = 200; after ? after() : filesPage(); } }, label);
 
   function draw() {
     if (list.querySelector('.rename')) return;       // 이름을 바꾸는 동안에는 줄을 새로 그리지 않는다
     button.textContent = view.running ? '중지' : view.content ? '내용까지 찾기' : '찾기';
-    types.replaceChildren(...Object.keys(S.file_types).map((t) => {
+    fill(types, ...Object.keys(S.file_types).map((t) => {
       const n = idle() ? 0 : (view.counts[t === '모든 파일' ? '' : t] || 0);
       return choice('type', t, [t.replace(/ \(.*/, ''), n ? h('span', { class: 'n-count' }, n.toLocaleString()) : null], () => { draw(); instant(); });
     }));
@@ -1105,7 +1192,7 @@ function filesPage() {
       view.shown = [...pins(), ...jsonSetting('file_opened').filter((p) => !pins().includes(p))].map(asFile);
       sorts.replaceChildren();
       status.textContent = view.indexed ? `파일 ${view.indexed.toLocaleString()}개를 바로 찾을 수 있습니다${view.building ? ' (폴더를 훑는 중…)' : ''}` : view.building ? '폴더를 훑는 중…' : '';
-      list.replaceChildren(...shelf('고정한 파일', pins()), ...shelf('최근에 연 파일', jsonSetting('file_opened').filter((p) => !pins().includes(p))),
+      fill(list, ...shelf('고정한 파일', pins()), ...shelf('최근에 연 파일', jsonSetting('file_opened').filter((p) => !pins().includes(p))),
         h('div', { class: 'empty' }, h('strong', null, '이름이 기억나는 만큼만 적어 보세요'),
           '치는 대로 바로 찾습니다. 첫소리(ㅊㅈㅂㄱㅅ)만 적어도 되고, 빼고 싶은 말은 앞에 - 를 붙입니다. ‘내용에서도 찾기’를 켜고 Enter 를 누르면 글·워드·엑셀·파워포인트·한글(hwp·hwpx)' + (S.pdf_ok ? '·PDF' : '') + ' 속 글자까지 찾습니다. 스캔한 PDF 와 암호가 걸린 문서는 읽지 못합니다.',
           recent.length ? h('div', { class: 'chips', style: 'justify-content:center;margin-top:16px' }, recent.map((r) => h('button', { class: 'chip', type: 'button', onclick: () => { view.text = r; input.value = r; instant(); } }, r))) : null));
@@ -1114,16 +1201,16 @@ function filesPage() {
     }
     const all = [...view.hits, ...view.deep];
     view.shown = all;
-    sorts.replaceChildren(...(all.length > 1 ? [choice('sort', 'new', '최근 고친 순', instant), choice('sort', 'name', '이름순', instant), choice('sort', 'size', '큰 파일순', instant)] : []));
+    fill(sorts, ...(all.length > 1 ? [choice('sort', 'new', '최근 고친 순', instant), choice('sort', 'name', '이름순', instant), choice('sort', 'size', '큰 파일순', instant)] : []));
     const parts = [];
     if (view.running) parts.push('파일 내용을 읽는 중…');
     parts.push(view.total ? `이름으로 ${view.total.toLocaleString()}개` : '이름으로 찾은 파일이 없습니다');
     if (view.deep.length) parts.push(`내용에서 ${view.deep.length.toLocaleString()}개`);
     if (view.building) parts.push(`폴더를 훑는 중 (${view.indexed.toLocaleString()}개째)`);
-    status.replaceChildren(...[parts.join(' · '), view.note ? ` · ${view.note}` : '',
+    fill(status, ...[parts.join(' · '), view.note ? ` · ${view.note}` : '',
       !view.building && view.indexed ? h('button', { class: 'quiet', type: 'button', style: 'margin-left:6px', title: '새로 생긴 파일이 안 보일 때', onclick: () => instant(true) }, '목록 새로 고침') : null].filter(Boolean));
     const held = document.activeElement?.closest?.('.file')?.dataset.path;     // 다시 그려도 화살표·F2 가 이어지게
-    list.replaceChildren(...[...all.map(row),
+    fill(list, ...[...all.map(row),
       view.total > view.hits.length ? h('button', { class: 'btn', type: 'button', style: 'margin:14px auto', onclick: () => { view.limit += 400; instant(); } }, `더 보기 (${(view.total - view.hits.length).toLocaleString()}개 남음)`) : null,
       !all.length && !view.running && !view.building ? h('div', { class: 'empty' }, h('strong', null, '찾은 파일이 없습니다'), view.content ? '낱말을 줄이거나 찾을 곳을 넓혀 보세요.' : '낱말을 줄이거나, ‘내용에서도 찾기’를 켜고 Enter 를 눌러 보세요.') : null].filter(Boolean));
     if (held && !list.contains(document.activeElement)) list.querySelector(`.file[data-path="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
@@ -1145,6 +1232,7 @@ function filesPage() {
   async function deep() {                        // 폴더를 직접 훑으며 내용까지 찾기
     const text = view.text.trim();
     if (!text) { toast('내용에서 찾을 말을 적어 주세요'); input.focus(); return; }
+    const asked = () => JSON.stringify([view.text.trim(), view.type, view.period, folders()]), mine = asked();
     view.deep = []; view.running = true; draw();
     let job;
     try {
@@ -1156,6 +1244,9 @@ function filesPage() {
       let r;
       try { r = await api('poll', { job, from }); } catch { break; }
       if (r.stale) break;
+      if (view.job === job && asked() !== mine) {       // 찾는 중에 낱말이나 종류를 바꿨다: 옛 결과를 섞지 않는다
+        view.deep = []; api('stop').catch(() => {}); break;
+      }
       from += r.hits.length;
       view.deep.push(...r.hits.filter((f) => f.where === '내용'));
       if (r.done) { view.running = false; view.note = r.truncated ? `너무 많아 ${r.limit.toLocaleString()}개까지만 살폈습니다` : r.stopped ? '멈췄습니다' : ''; if (r.cloud) view.note = [view.note, `클라우드에만 있는 파일 ${r.cloud.toLocaleString()}개는 내용을 읽지 않았습니다`].filter(Boolean).join(' · '); }
@@ -1184,7 +1275,7 @@ function filesPage() {
     const fs = chosen();
     picks.hidden = fs.length < 2;
     if (fs.length < 2) return;
-    picks.replaceChildren(h('strong', null, `${fs.length.toLocaleString()}개 고름`), h('span', { class: 'sub grow' }, fs.every((f) => f.size != null) ? size(fs.reduce((s, f) => s + f.size, 0)) : ''),
+    fill(picks, h('strong', null, `${fs.length.toLocaleString()}개 고름`), h('span', { class: 'sub grow' }, fs.every((f) => f.size != null) ? size(fs.reduce((s, f) => s + f.size, 0)) : ''),
       h('button', { class: 'btn', type: 'button', onclick: () => moveFile(chosen(), left) }, '옮기기'), h('button', { class: 'btn', type: 'button', onclick: () => toClipboard(chosen(), left) }, '잘라내기'),
       h('button', { class: 'btn danger', type: 'button', onclick: () => trashFile(chosen(), left) }, '휴지통으로'), h('button', { class: 'btn ghost', type: 'button', onclick: () => { picked.clear(); mark(); } }, '고르기 풀기'));
   }
@@ -1226,9 +1317,9 @@ function filesPage() {
       h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
       h('button', { class: 'btn ghost close', type: 'button', 'aria-label': '미리보기 닫기', title: '닫기 (Esc)', onclick: closePreview }, '✕'));
     const body = h('div', { class: 'preview-body' }, h('p', { class: 'sub' }, '불러오는 중…'));
-    pane.replaceChildren(head, body);
+    fill(pane, head, body);
     let r;
-    try { r = await api('preview', { path: f.path }); } catch (e) { if (seq === previewSeq) body.replaceChildren(h('p', { class: 'sub' }, e.message)); return; }
+    try { r = await api('preview', { path: f.path }); } catch (e) { if (seq === previewSeq) fill(body, h('p', { class: 'sub' }, e.message)); return; }
     if (seq !== previewSeq) return;
     const width = Math.min(1600, Math.round((pane.clientWidth || 560) * (window.devicePixelRatio || 1)));
     const img = (page, alt) => h('img', { class: 'preview-img', alt, loading: 'lazy', src: `/preview?t=${TOKEN}&path=${encodeURIComponent(f.path)}&page=${page}&w=${width}`,
@@ -1267,12 +1358,12 @@ function filesPage() {
       h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', onclick: () => moveFile([f], left) }, '옮기기'),
       fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
       fits('shrink', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null);
-    body.replaceChildren(tools, ...parts.filter(Boolean));
+    fill(body, tools, ...parts.filter(Boolean));
     body.scrollTop = 0;
     body.querySelector('mark')?.scrollIntoView({ block: 'center' });   // 찾은 말이 있는 곳으로
   }
 
-  main.replaceChildren(h('div', { class: 'page' },
+  fill(main, h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('h1', null, h('span', { class: 'hl' }, '파일 찾기')), h('button', { class: 'btn', type: 'button', title: '찾을 곳의 폴더에서 내용이 똑같은 파일을 찾아 정리합니다', onclick: () => { view.dupes = true; filesPage(); } }, '중복 파일 정리')),
     h('div', { class: 'finder' }, input, button),
     h('div', { class: 'options' },
@@ -1302,7 +1393,7 @@ function pickFolder(done, title = '찾을 폴더 고르기', action = '이 폴�
     let r;
     try { r = await api('dirs', { path }); } catch (e) { if (mine === seq) toast(e.message); return; }
     if (mine !== seq) return;
-    body.replaceChildren(h('h2', null, title), h('div', { class: 'path' }, r.path || '자주 쓰는 폴더와 드라이브'),
+    fill(body, h('h2', null, title), h('div', { class: 'path' }, r.path || '자주 쓰는 폴더와 드라이브'),
       h('div', { class: 'dirs' }, r.parent != null ? h('button', { type: 'button', onclick: () => show(r.parent) }, '‹ 위 폴더로') : null,
         r.dirs.length ? r.dirs.map((d) => h('button', { type: 'button', onclick: () => show(d.path) }, d.name)) : h('p', { class: 'sub', style: 'margin:8px 10px' }, '하위 폴더가 없습니다.')),
       h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'),
@@ -1361,7 +1452,7 @@ function formsPage() {
     pane.hidden = false;
     document.body.classList.add('previewing');
     const src = f.source;
-    pane.replaceChildren(
+    fill(pane, 
       h('div', { class: 'preview-head form-head' },
         h('div', { style: 'min-width:0' }, h('div', { class: 'n', title: f.name }, f.name), h('div', { class: 'p' }, `${f.group} · 한글(hwpx)`)),
         h('button', { class: 'btn primary', type: 'button', title: '사본을 만들어 한글로 엽니다', onclick: () => take(f, true) }, '한글로 열기'),
@@ -1386,12 +1477,12 @@ function formsPage() {
   };
   function draw() {
     const found = shown();
-    chips.replaceChildren(...['', ...groups].map((g) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.group === g),
+    fill(chips, ...['', ...groups].map((g) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.group === g),
       onclick: () => { view.group = g; draw(); chips.querySelector('[aria-pressed="true"]')?.focus(); } }, `${g || '전체'} ${all.filter((f) => (!g || f.group === g) && matches(formText(f), view.q)).length}`)));
     status.textContent = `서식 ${found.length}개`;
     saveAll.textContent = found.length === all.length ? '모두 저장' : `보이는 ${found.length}개 저장`;
     saveAll.disabled = !found.length;
-    grid.replaceChildren(...(found.length ? found.map((f) => h('button', { class: 'form-card', type: 'button', 'data-file': f.file, onclick: () => show(f) },
+    fill(grid, ...(found.length ? found.map((f) => h('button', { class: 'form-card', type: 'button', 'data-file': f.file, onclick: () => show(f) },
       h('span', { class: 'form-thumb' }, h('img', { loading: 'lazy', alt: '', src: formImage(f, 0) })),
       h('span', { class: 'form-name' }, highlight(f.name, view.q), S.forms.new.includes(f.file) ? h('span', { class: 'new-tag' }, '새 서식') : null),
       h('span', { class: 'form-sub' }, f.desc))) : [h('div', { class: 'empty' }, h('strong', null, '찾는 서식이 없습니다'), '다른 말로 찾거나 분류를 ‘전체’로 바꿔 보세요.')]));
@@ -1406,7 +1497,7 @@ function formsPage() {
     formsPage();
   }, '사본을 둘 폴더 고르기', '이 폴더에 두기') }, '바꾸기');
 
-  main.replaceChildren(h('div', { class: 'page' },
+  fill(main, h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '서식')),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, '공공기관용 한글(hwpx) 서식입니다. 사본을 만들어 쓰므로 원본은 바뀌지 않습니다.')), saveAll),
     input, chips,
@@ -1510,7 +1601,7 @@ function toolsPage() {
       } },
     t.title, V.tools[key].running ? h('span', { class: 'busy-dot', title: '처리 중' }) : null)));
   const panel = h('div', { id: 'tool-panel', role: 'tabpanel', 'aria-labelledby': `tab-${tab}` });
-  main.replaceChildren(h('div', { class: 'page' },
+  fill(main, h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '문서 도구')),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, DOC_TOOLS[tab].intro))),
     tabs, panel));
@@ -1556,10 +1647,10 @@ function docFrame(tool, panel, { options, buttons, row, summary, empty }) {
     options.draw?.();
     buttons.draw();
     status.textContent = summary();
-    list.replaceChildren(...(view.files.length ? view.files.map((f) => row(f, draw)) : [h('div', { class: 'empty' }, ...empty)]));
+    fill(list, ...(view.files.length ? view.files.map((f) => row(f, draw)) : [h('div', { class: 'empty' }, ...empty)]));
   }
   view.redraw = () => { if (list.isConnected) draw(); const dot = $(`#tab-${tool}`); if (dot && !!dot.querySelector('.busy-dot') !== !!view.running) toolsPage(); };
-  panel.replaceChildren(drop, options.el, h('div', { class: 'tool-bar' }, status, h('span', { class: 'grow' }), ...buttons.extra || [], clearBtn, ...buttons.el), list);
+  fill(panel, drop, options.el, h('div', { class: 'tool-bar' }, status, h('span', { class: 'grow' }), ...buttons.extra || [], clearBtn, ...buttons.el), list);
   draw();
 }
 
@@ -1590,9 +1681,9 @@ const MASK_SAVED = () => { try { const v = JSON.parse(S.settings.mask_options ||
 function maskPanel(panel) {
   const view = V.tools.mask;
   if (!view.kinds) {                             // 가릴 수 있는 항목은 서버(마스킹 엔진)에서 받아 온다
-    panel.replaceChildren(h('p', { class: 'sub' }, '불러오는 중…'));
+    fill(panel, h('p', { class: 'sub' }, '불러오는 중…'));
     api('mask_kinds').then((r) => {
-      if (!r.available) { panel.replaceChildren(h('div', { class: 'empty' }, h('strong', null, '이 실행 환경에서는 개인정보 가리기를 쓸 수 없습니다'), 'PDF 를 다루는 구성 요소(PyMuPDF)가 없습니다. WorkNote.exe 로 실행해 주세요.')); return; }
+      if (!r.available) { fill(panel, h('div', { class: 'empty' }, h('strong', null, '이 실행 환경에서는 개인정보 가리기를 쓸 수 없습니다'), 'PDF 를 다루는 구성 요소(PyMuPDF)가 없습니다. WorkNote.exe 로 실행해 주세요.')); return; }
       const own = MASK_SAVED();                  // 따로 있던 PDF-Masker 의 설정은 처음 한 번만 이어받는다
       const saved = own.moved ? own : { ...r.previous, ...Object.fromEntries(Object.entries(own).filter(([, v]) => v !== '')) };
       view.kinds = r.kinds;
@@ -1600,7 +1691,7 @@ function maskPanel(panel) {
       Object.assign(view, { partial: !!saved.partial, meta: saved.clear_metadata !== false, ocr: saved.ocr !== false,
         keywords: saved.keywords || '', exceptions: saved.exceptions || '', outDir: saved.out_dir || '' });
       if (panel.isConnected) maskPanel(panel);
-    }).catch((e) => panel.replaceChildren(h('p', { class: 'sub' }, e.message)));
+    }).catch((e) => fill(panel, h('p', { class: 'sub' }, e.message)));
     return;
   }
   const save = () => setting('mask_options', JSON.stringify({ kinds: [...view.on], partial: view.partial, clear_metadata: view.meta, ocr: view.ocr,
@@ -1608,7 +1699,7 @@ function maskPanel(panel) {
   const words = (text) => text.split(/[,\n]/).map((w) => w.trim()).filter(Boolean);
 
   const kindChips = h('div', { class: 'chips', role: 'group', 'aria-label': '가릴 항목' });
-  const drawKinds = () => kindChips.replaceChildren(...view.kinds.map(([code, label]) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.on.has(code)),
+  const drawKinds = () => fill(kindChips, ...view.kinds.map(([code, label]) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view.on.has(code)),
     disabled: !!view.running, onclick: () => { view.on.has(code) ? view.on.delete(code) : view.on.add(code); save(); drawKinds(); } }, label)),
   h('button', { class: 'chip link', type: 'button', disabled: !!view.running, onclick: () => { view.on = new Set(view.kinds.filter((k) => k[2]).map((k) => k[0])); save(); drawKinds(); } }, '기본으로'));
   const check = (key, label, title) => h('label', { class: 'check-line', title }, h('input', { type: 'checkbox', checked: view[key],
@@ -1616,7 +1707,7 @@ function maskPanel(panel) {
   const text = (key, label, placeholder) => h('input', { class: 'input', type: 'text', value: view[key], placeholder, 'aria-label': label,
     oninput: (e) => { view[key] = e.target.value; }, onchange: save });
   const outLine = h('div', { class: 'checks out-dir' });
-  const drawOut = () => outLine.replaceChildren(h('span', { class: 'out-path', title: view.outDir }, view.outDir || '원본과 같은 폴더'),
+  const drawOut = () => fill(outLine, h('span', { class: 'out-path', title: view.outDir }, view.outDir || '원본과 같은 폴더'),
     h('button', { class: 'btn ghost', type: 'button', disabled: !!view.running, onclick: () => pickFolder((path) => { view.outDir = path; save(); drawOut(); }, '결과를 저장할 폴더 고르기', '여기에 저장') }, '바꾸기'),
     view.outDir ? h('button', { class: 'btn ghost', type: 'button', disabled: !!view.running, onclick: () => { view.outDir = ''; save(); drawOut(); } }, '원본과 같은 폴더로') : null);
   const optEl = h('div', { class: 'options' },
@@ -1785,7 +1876,7 @@ function pickOnPages(f, redraw) {
     if (mine !== seq || !box.isConnected) return;
     now = r;
     if (first) { first = false; if (r.found_on.length && !r.found_on.includes(r.page)) { show(r.found_on[0]); return; } }
-    sheet.replaceChildren(h('img', { src: r.image, alt: `${r.page + 1}쪽`, draggable: 'false' }));
+    fill(sheet, h('img', { src: r.image, alt: `${r.page + 1}쪽`, draggable: 'false' }));
     sheet.style.aspectRatio = String(1 / r.ratio);
     sheet.parentElement.scrollTop = 0;
     draw();
@@ -1829,7 +1920,7 @@ function shrinkPanel(panel) {
   const modes = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': '줄이는 방식' });
   const targetInput = h('input', { class: 'input mb', type: 'number', min: '0.5', step: '0.5', value: view.target, 'aria-label': '목표 용량 (MB)',
     oninput: (e) => { view.target = e.target.value; } });
-  const drawModes = () => modes.replaceChildren(...SHRINK_MODES.map(([key, label, hint]) => h('button', { class: 'chip', type: 'button', role: 'radio', title: hint,
+  const drawModes = () => fill(modes, ...SHRINK_MODES.map(([key, label, hint]) => h('button', { class: 'chip', type: 'button', role: 'radio', title: hint,
     'aria-checked': String(view.mode === key), 'aria-pressed': String(view.mode === key), disabled: !!view.running,
     onclick: () => { view.mode = key; drawModes(); if (key === 'target') targetInput.focus(); } }, label)),
   view.mode === 'target' ? h('span', { class: 'mb-box' }, targetInput, 'MB') : null,
@@ -1907,7 +1998,7 @@ function pickDocs(done, wholeFolder, tool) {    // 폴더를 돌아다니며 파
       done(res.files);
       if (res.truncated) toast('파일이 너무 많아 2,000개까지만 넣었습니다');
     };
-    body.replaceChildren(h('h2', null, wholeFolder ? '넣을 폴더 고르기' : '넣을 파일 고르기'), h('div', { class: 'path' }, r.path || '자주 쓰는 폴더와 드라이브'),
+    fill(body, h('h2', null, wholeFolder ? '넣을 폴더 고르기' : '넣을 파일 고르기'), h('div', { class: 'path' }, r.path || '자주 쓰는 폴더와 드라이브'),
       h('div', { class: 'dirs' }, r.parent != null ? h('button', { type: 'button', onclick: () => show(r.parent) }, '‹ 위 폴더로') : null,
         r.dirs.map((d) => h('button', { class: 'dir', type: 'button', onclick: () => show(d.path) }, d.name)),
         files.map((f, i) => h('label', { class: 'pick' }, checks[i], h('span', { class: 'grow' }, f.name), h('small', null, size(f.size)))),
@@ -1927,7 +2018,7 @@ const UPD = { result: null, polling: false };
 const autoUpdate = () => S.settings.update_auto !== '0';
 function drawAbout() {
   const r = UPD.result;
-  $('#about').replaceChildren(`v${S.version} · `, r?.state === 'new' ? h('strong', { class: 'new-version' }, `새 버전 ${r.release.version}`) : '이 PC 에만 저장');
+  fill($('#about'), `v${S.version} · `, r?.state === 'new' ? h('strong', { class: 'new-version' }, `새 버전 ${r.release.version}`) : '이 PC 에만 저장');
 }
 async function checkUpdate(quiet) {
   let r;
@@ -1967,7 +2058,7 @@ function openUpdate() {
       foot.splice(1, 0, h('button', { class: 'btn ghost', type: 'button', onclick: () => api('update_page').catch((e) => toast(e.message)) }, '릴리스 페이지'));
     }
     if (foot.length && !(r?.state === 'new')) foot.push(h('button', { class: 'btn primary', type: 'button', disabled: !!busy, onclick: async () => { draw(true); await checkUpdate(false); draw(); } }, '새 버전 확인'));
-    body.replaceChildren(h('h2', null, '서무비서 업데이트'), ...lines,
+    fill(body, h('h2', null, '서무비서 업데이트'), ...lines,
       up?.state === 'downloading' || up?.state === 'restarting' ? null : h('label', { class: 'check-line', style: 'margin:12px 0 0' },
         h('input', { type: 'checkbox', checked: autoUpdate(), onchange: (e) => setting('update_auto', e.target.checked ? '1' : '0') }), '켤 때 새 버전이 있는지 확인하기'),
       h('p', { class: 'fine', style: 'margin-top:10px' }, '버전 번호만 확인하며, 문서나 자료는 보내지 않습니다.'),
@@ -2029,7 +2120,7 @@ function openPalette() {
   const close = closeScrim;
   const pick = (i) => { const item = found[i]; if (item) { close(); item.run(); } };
   const draw = () => {
-    results.replaceChildren(...found.map((r, i) => h('button', { class: 'result', type: 'button', role: 'option', 'aria-selected': String(i === at), onclick: () => pick(i), onmousemove: () => { if (at !== i) { at = i; draw(); } } },
+    fill(results, ...found.map((r, i) => h('button', { class: 'result', type: 'button', role: 'option', 'aria-selected': String(i === at), onclick: () => pick(i), onmousemove: () => { if (at !== i) { at = i; draw(); } } },
       h('span', { class: 'kind' }, r.kind), h('span', { class: 't' }, highlight(r.title, input.value)), h('span', { class: 'd' }, r.desc || ''))));
     results.children[at]?.scrollIntoView({ block: 'nearest' });
   };
@@ -2069,7 +2160,7 @@ async function restoreBackup() {                 // 자동으로 남긴 백업�
       e.currentTarget.disabled = true;
       try { await flushAll(); done((await restore()).counts); } catch (err) { closeScrim(); toast(err.message); }
     };
-    box.replaceChildren(h('h2', null, '백업에서 되살리기'),
+    fill(box, h('h2', null, '백업에서 되살리기'),
       h('p', { style: 'margin:10px 0 4px' }, `지금 있는 메모·연락처·회의록을 모두 ‘${label}’ 의 내용으로 바꿉니다.`),
       h('p', { class: 'sub', style: 'margin:0 0 6px' }, '바꾸기 전의 자료는 자동으로 따로 남겨 둡니다.'),
       h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'),
@@ -2081,7 +2172,7 @@ async function restoreBackup() {                 // 자동으로 남긴 백업�
     if (file) confirm(file.name, async () => api('restore', null, await file.arrayBuffer()));
   } });
   const label = (b) => `${b.auto ? '자동 백업' : b.name.startsWith('합치기') ? '합치기 전 자료' : '되살리기 전 자료'} · ${dayLabel(stampOf(b.mtime))} ${stampOf(b.mtime).slice(11)}`;
-  box.replaceChildren(h('h2', null, '백업에서 되살리기'),
+  fill(box, h('h2', null, '백업에서 되살리기'),
     h('p', { class: 'sub', style: 'margin:0' }, saved.length ? '되돌릴 때를 고르세요. 날마다 한 번 자동으로 남기는 백업과, 되살리기 직전에 남겨 둔 자료입니다.' : '아직 자동으로 남긴 백업이 없습니다. 내려받아 둔 백업 파일이 있으면 고르세요.'),
     saved.length ? h('div', { class: 'dirs' }, saved.map((b) => h('button', { type: 'button', onclick: () => confirm(label(b), () => api('restore_saved', { name: b.name })) }, label(b), h('small', { class: 'sub', style: 'float:right' }, size(b.size))))) : null,
     h('div', { class: 'dialog-foot' }, picker, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'),
@@ -2110,7 +2201,7 @@ function openTransfer() {                        // 휴대폰판 ↔ PC: 옮기�
   const askPassword = (name, sealed) => {
     const input = h('input', { type: 'text', class: 'input', autocomplete: 'off', autocapitalize: 'off', spellcheck: false });
     const go = h('button', { class: 'btn primary', type: 'submit' }, '합치기');
-    box.replaceChildren(h('form', { class: 'move-form', onsubmit: (e) => {
+    fill(box, h('form', { class: 'move-form', onsubmit: (e) => {
       e.preventDefault();
       if (!input.value.trim()) { input.focus(); return; }
       busy(go, '여는 중…', async () => {
@@ -2148,7 +2239,7 @@ function openTransfer() {                        // 휴대폰판 ↔ PC: 옮기�
       toast('옮기기 파일을 보냈습니다');
     };
     const canShare = MOBILE && !!navigator.canShare?.({ files: [file] });
-    box.replaceChildren(h('h2', null, '옮기기 파일을 만들었습니다'),
+    fill(box, h('h2', null, '옮기기 파일을 만들었습니다'),
       h('p', { class: 'sub', style: 'margin:0' }, `${file.name} (${size(file.size)})`),
       password ? h('div', { class: 'move-pass' }, h('div', null, h('span', { class: 'sub' }, '파일 암호'), h('code', null, password)),
         h('button', { class: 'btn', type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(password); toast('암호를 복사했습니다'); } catch { toast('복사하지 못했습니다. 암호를 적어 두세요'); } } }, '암호 복사')) : null,
@@ -2165,7 +2256,7 @@ function openTransfer() {                        // 휴대폰판 ↔ PC: 옮기�
     const plain = h('input', { type: 'checkbox', onchange: () => { pass.disabled = auto.disabled = plain.checked; } });
     const auto = h('button', { class: 'btn', type: 'button', onclick: () => { pass.value = makePassword(); } }, '암호 만들기');
     const go = h('button', { class: 'btn primary', type: 'submit' }, '옮기기 파일 만들기');
-    box.replaceChildren(h('h2', null, title),
+    fill(box, h('h2', null, title),
       h('p', { class: 'sub', style: 'margin:0' }, '메모·연락처·회의록(손글씨 포함)·할 일을 파일 하나로 주고받습니다. 합치면 새 항목은 더하고, 같은 항목은 더 늦게 고친 쪽을 남기고, 한쪽에서 지운 항목은 다른 쪽에서도 지웁니다.'),
       h('form', { class: 'move-form move-box', onsubmit: (e) => {
         e.preventDefault();
@@ -2212,7 +2303,7 @@ if (MOBILE) {
   try {
     S = await api('boot');
   } catch (e) {
-    main.replaceChildren(h('div', { class: 'empty' }, h('strong', null, '자료를 불러오지 못했습니다'), '서무비서를 다시 실행해 주세요.'));
+    fill(main, h('div', { class: 'empty' }, h('strong', null, '자료를 불러오지 못했습니다'), '서무비서를 다시 실행해 주세요.'));
     return;
   }
   if (S.backup_dir && $('#backup')) $('#backup').title = `날마다 한 번 자동으로도 백업합니다 (최근 7일)\n${S.backup_dir}`;

@@ -66,7 +66,7 @@ function duplicatesPage() {
   function drawFoot() {
     const files = view.result && !view.job ? chosen() : [];
     foot.hidden = !view.result?.groups.length || !!view.job;
-    foot.replaceChildren(h('span', { class: 'grow' }, files.length ? `${files.length.toLocaleString()}개 고름, ${size(files.reduce((s, f) => s + f.size, 0))}` : '지울 파일을 고르세요'),
+    fill(foot, h('span', { class: 'grow' }, files.length ? `${files.length.toLocaleString()}개 고름, ${size(files.reduce((s, f) => s + f.size, 0))}` : '지울 파일을 고르세요'),
       h('button', { class: 'btn', type: 'button', onclick: () => { view.picks = new Set(view.result.groups.flatMap((g) => g.slice(1).map((f) => f.path))); draw(); } }, '추천한 것만 남기고 고르기'),
       files.length ? h('button', { class: 'btn ghost', type: 'button', onclick: () => { view.picks.clear(); draw(); } }, '고르기 풀기') : null,
       h('button', { class: 'btn primary', type: 'button', disabled: !files.length, onclick: clean }, '휴지통으로 옮기기'));
@@ -79,14 +79,14 @@ function duplicatesPage() {
     status.textContent = on ? `${r?.phase || '준비하는 중'}${r?.of ? ` (${r.at.toLocaleString()}/${r.of.toLocaleString()})` : r?.scanned ? ` (파일 ${r.scanned.toLocaleString()}개)` : ''}`
       : [view.result ? (view.result.groups.length ? `내용이 똑같은 파일 ${view.result.total.toLocaleString()}묶음을 찾았습니다.` : view.note.includes('옮겼') ? '' : '중복 파일이 없습니다.') : '', view.note].filter(Boolean).join(' ');
     const groups = view.result && !on ? view.result.groups : [];
-    list.replaceChildren(...groups.slice(0, view.limit).map((g) => h('section', { class: 'dupe-group' }, h('h2', null, `${g.length}개가 같습니다`, h('small', null, `하나에 ${size(g[0].size)}, 하나만 남기면 ${size(g[0].size * (g.length - 1))} 줄어듦`)), g.map((f, i) => row(g, f, i)))),
+    fill(list, ...groups.slice(0, view.limit).map((g) => h('section', { class: 'dupe-group' }, h('h2', null, `${g.length}개가 같습니다`, h('small', null, `하나에 ${size(g[0].size)}, 하나만 남기면 ${size(g[0].size * (g.length - 1))} 줄어듦`)), g.map((f, i) => row(g, f, i)))),
       ...(groups.length > view.limit ? [h('button', { class: 'btn', type: 'button', style: 'margin:14px auto;display:block', onclick: () => { view.limit += 100; draw(); } }, `더 보기 (${groups.length - view.limit}묶음 남음)`)] : []),
       ...(!view.result && !on ? [h('div', { class: 'empty' }, h('strong', null, '이름이 달라도 내용이 같으면 찾아냅니다'), '프로그램이 쓰는 파일(exe·dll 등)과 클라우드에만 있는 파일은 건드리지 않습니다. 고른 파일은 바로 지우지 않고 Windows 휴지통으로 옮깁니다.')] : []));
     drawFoot();
   }
   const startBtn = h('button', { class: 'btn primary', type: 'button', onclick: start });
   const choice = (key, v, name) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(view[key] === v), onclick: (e) => { view[key] = v; for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); } }, name);
-  main.replaceChildren(h('div', { class: 'page' },
+  fill(main, h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '중복 파일 정리')), h('p', { class: 'sub', style: 'margin:6px 0 0' }, `찾을 곳: ${folders().join(', ') || '폴더를 먼저 추가하세요'}`)),
       h('button', { class: 'btn', type: 'button', onclick: () => { V.files.dupes = false; filesPage(); } }, '파일 찾기로')),
     h('div', { class: 'options' }, h('div', { class: 'line' }, h('span', null, '종류'), h('div', { class: 'chips' }, Object.keys(S.file_types).map((t) => choice('type', t, t.replace(/ \(.*/, ''))))), h('div', { class: 'line' }, h('span', null, '크기'), h('div', { class: 'chips' }, DUPE_SIZES.map(([v, l]) => choice('min', v, l))))),

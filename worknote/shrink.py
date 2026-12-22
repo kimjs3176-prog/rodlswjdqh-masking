@@ -26,6 +26,7 @@ import os
 import re
 import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Callable
@@ -189,6 +190,13 @@ _SIGNED = re.compile(r"(^|/)(_xmlsignatures/|meta-inf/signatures?\b|meta-inf/[^/
 
 def _load(src: Path) -> _Package:
     try:
+        return _read(src)
+    except (zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError):
+        raise ValueError("한글(hwpx) 문서가 아니거나 손상된 파일입니다.") from None
+
+
+def _read(src: Path) -> _Package:
+    try:
         zin = zipfile.ZipFile(src)
     except zipfile.BadZipFile:
         raise ValueError("한글(hwpx) 문서가 아니거나 손상된 파일입니다.") from None
@@ -212,7 +220,7 @@ def _load(src: Path) -> _Package:
             raise ValueError("전자서명이 있는 문서입니다. 고치면 서명이 깨지므로 줄이지 않았습니다.")
         try:
             data = {i.filename: zin.read(i) for i in infos}
-        except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as e:
+        except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError) as e:
             raise ValueError(f"손상되었거나 보호된 문서입니다. ({e})") from None
 
     hpf_name = lower.get("contents/content.hpf")
@@ -280,7 +288,9 @@ def _shrink_image(data: bytes, fmt: str, use: _Use | None, step: Step, skip_smal
     limit_w = limit_h = step.max_px
     if use and not use.unknown and use.width_in > 0:
         limit_w, limit_h = min(step.max_px, round(use.width_in * step.dpi)), min(step.max_px, round(use.height_in * step.dpi))
-    scale = min(1.0, limit_w / w, limit_h / h)
+    # 가로세로를 다르게 늘린 그림은 더 크게 보이는 쪽에 맞춘다 (한쪽이 흐려지지 않게). 최대 크기는 언제나 지킨다
+    across, down = limit_w / w, limit_h / h
+    scale = min(1.0, max(across, down) if max(across, down) > min(across, down) * 1.25 else min(across, down), step.max_px / max(w, h))
     resized = False
     if scale < 0.9:                             # 조금 줄이는 것은 화질만 잃으므로 하지 않는다
         if img.mode in ("1", "P", "PA"):
@@ -422,7 +432,10 @@ def _verify(blob: bytes, original: _Package) -> None:
             raise broken(f"빠진 항목: {sorted(kept - names)[0]}")
         if original.hpf_name:
             text = z.read(original.hpf_name).decode("utf-8")
-            ET.fromstring(text)
+            try:
+                ET.fromstring(text)
+            except ET.ParseError:
+                raise broken("문서의 목록. 원본이 손상되었을 수 있습니다") from None
             for _, a in _manifest_items(text):
                 href = a.get("href", "")
                 if href.lower().startswith("bindata/"):

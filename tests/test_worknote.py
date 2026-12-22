@@ -894,9 +894,9 @@ def test_vcard_from_phone_export(store):
         "BEGIN:VCARD\r\nVERSION:2.1\r\nN:김;영희;;;\r\nTEL;CELL;PREF:+82 10-9876-5432\r\nTEL;WORK:031-555-0100\r\n"
         "EMAIL;HOME:kim@example.com\r\nORG:대한물산\r\nEND:VCARD\r\n"
         "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Smith;John;;;\r\nitem1.TEL:01055550101\r\nNOTE:긴 메모를 나눠\r\n  적었다\r\nEND:VCARD\r\n"
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nTEL:010-0000-0000\r\nEND:VCARD\r\n"                    # 이름 없는 것은 건너뛴다
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nTEL:010-0000-0000\r\nEND:VCARD\r\n"                    # 이름이 없어도 번호는 버리지 않는다
     )
-    assert store.import_contacts(card.encode()) == (2, 0)
+    assert store.import_contacts(card.encode()) == (3, 0)
     people = {c["name"]: c for c in store.all("contacts")}
     assert people["김영희"]["mobile"] == "010-9876-5432" and people["김영희"]["phone"] == "031-555-0100"
     assert people["김영희"]["org"] == "대한물산" and people["김영희"]["email"] == "kim@example.com"
@@ -1808,7 +1808,7 @@ def test_office_tools():
     index = (root / "worknote" / "web" / "index.html").read_text("utf-8")
     assert index.index("office.js") < index.index("officepage.js") < index.index("people.js") < index.index("costs.js") < index.index("costpage.js") < index.index("receiptpage.js") < index.index('"app.js"')
     tests = sorted((root / "tests" / "js").glob("*.test.mjs"))
-    pages = [root / "worknote" / "web" / f"{n}.js" for n in ("office", "officepage", "people", "costs", "costpage", "receipts", "receiptpage", "explorer", "duplicatespage")]
+    pages = [root / "worknote" / "web" / f"{n}.js" for n in ("office", "officepage", "repeat", "people", "costs", "costpage", "receipts", "receiptpage", "explorer", "duplicatespage")]
     assert len(tests) >= 4
     for path in [*pages, *tests, root / "worknote" / "receipts.py", root / "worknote" / "sheets.py", root / "worknote" / "tolls.py", root / "worknote" / "moving.py"]:
         assert not re.search(r"koat|농업기술진흥|농진원", path.read_text("utf-8"), re.I), path.name
@@ -2173,3 +2173,105 @@ def test_due_is_not_fraction_or_quarter():
     for line, task, due, owner in DUE_CASES:
         got = _organize.organize_text(f"할 일: {line}", _date(2026, 12, 21))["actions"][0]
         assert (got["task"], got["due"], got["owner"]) == (task, due, owner), line
+
+
+def test_screens_never_show_the_word_null():
+    """replaceChildren 은 null 을 글자로 넣는다. 화면을 바꿀 때는 null 을 걸러 주는 fill 을 쓴다."""
+    import re
+
+    web = Path(__file__).parent.parent / "worknote/web"
+    for page in web.glob("*.js"):
+        if page.name not in ("ink.js", "local.js"):
+            left = [line.strip()[:80] for line in page.read_text(encoding="utf-8").splitlines() if re.search(r"\.replaceChildren\((?!\))", line) and "const fill = " not in line]
+            assert not left, (page.name, left)
+
+
+def test_damaged_documents_say_so(tmp_path):
+    """압축 속이 망가진 문서: '프로그램 안의 문제'가 아니라 파일이 망가졌다고 알린다."""
+    import zipfile
+
+    from worknote import preview, shrink
+
+    path = tmp_path / "문서.hwpx"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("mimetype", "application/hwp+zip")
+        z.writestr("Contents/section0.xml", "<a>" + "글자 " * 3000 + "</a>")
+    data = bytearray(path.read_bytes())
+    at = data.index(b"Contents/section0.xml") + 25
+    data[at:at + 20] = b"\xff" * 20
+    path.write_bytes(data)
+    with pytest.raises(preview.PreviewError, match="망가져"):
+        preview.info(str(path))
+    with pytest.raises(ValueError, match="손상"):
+        shrink.shrink_hwpx(path)
+
+
+def test_a_healthy_file_is_never_set_aside(tmp_path):
+    """디스크가 찼거나 다른 프로그램이 잡고 있을 때, 멀쩡한 자료를 망가졌다고 치우지 않는다."""
+    import sqlite3
+
+    from worknote import app as launcher
+
+    store = Store(tmp_path / "worknote.db")
+    store.add("notes", title="오늘 메모")
+    store.db.execute("ALTER TABLE actions DROP COLUMN repeat")          # 옛 버전의 자료: 켤 때 열을 더하려고 쓴다
+    store.close()
+    other = sqlite3.connect(tmp_path / "worknote.db")
+    other.execute("BEGIN EXCLUSIVE")
+    with pytest.raises(sqlite3.OperationalError):
+        launcher.open_store(tmp_path)
+    other.close()
+    assert not list(tmp_path.glob("worknote_망가짐_*"))
+    store, notice = launcher.open_store(tmp_path)
+    assert notice == "" and [n["title"] for n in store.all("notes")] == ["오늘 메모"]
+    store.close()
+
+
+def test_import_keeps_every_person_and_number(tmp_path):
+    store = Store(tmp_path / "a.db")
+    assert store.import_contacts("이름,부서,사무실 전화\n김민수,총무팀,02-111-2222\n김민수,재무팀,02-111-3333\n".encode()) == (2, 0)
+    assert store.import_contacts("이름,부서,사무실 전화\n김민수,총무팀,02-111-2222\n".encode()) == (0, 1)
+    assert store.import_contacts("성,이름,회사\n홍,길동,가나상사\n홍,홍길순,가나상사\n,김가나,가나상사\n".encode()) == (3, 0)
+    assert store.import_contacts("이름,소속,전화\n,대표전화,1588-0000\n,번호 없음,\n,,\n".encode()) == (1, 0)
+    assert {c["name"] for c in store.all("contacts")} == {"김민수", "홍길동", "홍길순", "김가나", ""}
+    card = "BEGIN:VCARD\nFN:{}\n{}\nEND:VCARD\n"
+    store.import_contacts((card.format("가", "TEL;WORK:02-111-2222\nTEL;HOME:031-333-4444\nTEL;CELL:010-5555-6666\nEMAIL:a@example.com\nEMAIL:b@example.com")
+                           + card.format("나", "TEL;WORK;FAX:02-111-9999\nTEL;WORK;VOICE:02-111-2222\nTEL;CELL:010-5555-7777")
+                           + card.format("다", "TEL;CELL:010-1111-2222\nTEL;CELL:010-3333-4444") + card.format("라", "TEL;HOME:031-333-4444")).encode())
+    got = {c["name"]: (c["mobile"], c["phone"], c["memo"]) for c in store.all("contacts")}
+    assert got["가"] == ("010-5555-6666", "02-111-2222", "집: 031-333-4444\n메일: b@example.com")
+    assert got["나"] == ("010-5555-7777", "02-111-2222", "팩스: 02-111-9999")
+    assert got["다"] == ("010-1111-2222", "010-3333-4444", "") and got["라"] == ("", "031-333-4444", "")
+    store.close()
+
+
+@pytest.mark.parametrize("text, want", [
+    ("02-123-4567(12)", "02-123-4567(12)"), ("02-1234-5678(9)", "02-1234-5678(9)"), ("031-123-4567(8)", "031-123-4567(8)"), ("1588-1234 (5)", "1588-1234 (5)"),
+    ("0212345678", "02-1234-5678"), ("(02) 123-4567", "02-123-4567"), ("010 1234 5678", "010-1234-5678"), ("010-12345678", "010-1234-5678"), ("15881234", "1588-1234")])
+def test_phone_with_extension_is_left_alone(text, want):
+    from worknote.store import format_phone
+
+    assert format_phone(text) == want
+
+
+def test_moving_while_the_first_index_is_built(tmp_path, monkeypatch):
+    """처음 훑는 중에 파일을 옮겨도 나머지 파일의 폴더가 바뀌지 않는다."""
+    from worknote import filesearch
+
+    big, dst = tmp_path / "big", tmp_path / "dst"
+    big.mkdir(), dst.mkdir()
+    for i in range(4):
+        (big / f"f{i}.txt").write_text("x")
+    (dst / "m.txt").write_text("x")
+    index = filesearch.Index()
+
+    def walk(folders, progress=None):
+        for i in range(4):
+            if i == 2:
+                index.moved(str(big / "m.txt"), str(dst / "m.txt"))
+            yield f"f{i}.txt", str(big), 1, 0.0, False
+
+    monkeypatch.setattr(filesearch, "walk", walk)
+    index.ensure([str(tmp_path)])
+    index.wait()
+    assert {index.dirs[e[2]] for e in index.entries if e[1].startswith("f")} == {str(big)}

@@ -225,6 +225,13 @@ def ai_organize(images: list[str], fields: dict, key: str = "", today: date | No
     return clean(data) | {"source": "ai"}
 
 
+def _real_date(text: str) -> bool:
+    try:
+        return bool(re.fullmatch(r"\d{4}-\d\d-\d\d", text)) and bool(date.fromisoformat(text))
+    except ValueError:
+        return False
+
+
 def clean(data: dict) -> dict:
     """정리 결과를 화면에 넘길 모양으로 다듬는다 (모르는 값은 버린다)."""
     def strings(v):
@@ -235,6 +242,6 @@ def clean(data: dict) -> dict:
         if isinstance(a, dict) and str(a.get("task") or "").strip():
             due = str(a.get("due") or "").strip()
             actions.append({"task": str(a["task"]).strip(), "owner": str(a.get("owner") or "").strip(),
-                            "due": due if re.fullmatch(r"\d{4}-\d\d-\d\d", due) else ""})
+                            "due": due if _real_date(due) else ""})
     return {"agenda": strings(data.get("agenda")), "content": str(data.get("content") or "").strip(),
             "decisions": strings(data.get("decisions")), "actions": actions, "unclear": strings(data.get("unclear"))}

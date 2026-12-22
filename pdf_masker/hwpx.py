@@ -44,7 +44,28 @@ def _blank_png() -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixel) + chunk(b"IEND", b"")
 
 
-_SPACE_TAGS = {"tab", "br", "cr", "lineBreak", "noBreakHyphen"}
+_SPACE_TAGS = {"tab", "br", "cr", "lineBreak", "nbSpace", "fwSpace", "ptab"}
+_HYPHEN_TAGS = {"noBreakHyphen", "hyphen"}
+# 변경 추적: 넣은 글과 지운 글 (워드는 감싸는 태그, 한글은 시작·끝 표시)
+_LAYERS = {"ins": "new", "moveTo": "new", "del": "old", "moveFrom": "old"}
+_MARKS = {"insertBegin": "new", "deleteBegin": "old", "insertEnd": None, "deleteEnd": None}
+# 글자 밖에 든 내용: 콤보 상자 항목, 책갈피·누름틀 이름, 설명
+_HWPX_ATTRS = re.compile(r'(\s(?:displayText|name|value|text|caption|helpText|title|prompt|command)=")([^"]*)(")')
+_CHANGE_AUTHOR = re.compile(r'(<(?:[\w.\-]+:)?trackChangeAuthor\b[^>]*?\sname=")([^"]*)(")')
+_OLE = re.compile(r"BinData/.+\.ole$", re.I)
+
+
+def _mask_hwpx_attrs(xml: str, opts: MaskOptions, result: MaskResult, section: int) -> str:
+    def fix(m: re.Match) -> str:
+        value = html.unescape(m.group(2))
+        matches = detect(value, opts) if len(value) > 5 else []
+        for found in matches:
+            result.findings.append(Finding(section, found.kind, _preview(found.text), "글자 밖의 내용"))
+        return m.group(1) + html.escape(mask_text(value, matches, opts.partial), quote=True) + m.group(3) if matches else m.group(0)
+
+    if opts.clear_metadata:
+        xml = _CHANGE_AUTHOR.sub(r"\1Author\3", xml)
+    return _HWPX_ATTRS.sub(fix, xml)
 
 
 def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, where: str,
@@ -57,21 +78,37 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
     edits: list[tuple[int, int]] = []
     prev: list[str | None] = [None]   # 바로 앞 문단 (표의 '성명' 칸 다음 칸 이름 찾기용)
 
-    def flush(chars: list[tuple[str, int | None, int | None]]) -> None:
-        text = "".join(c for c, _, _ in chars)
+    def flush(chars: list[tuple[str, int | None, int | None, str | None]]) -> None:
+        layers = {c[3] for c in chars}
+        if "old" in layers:
+            # 변경 추적: 고친 뒤의 글과 고치기 전의 글을 따로 본다. 이어 붙이면 두 번호가 한 덩어리가 되어 놓친다
+            known = look([c for c in chars if c[3] != "old"], set())
+            look([c for c in chars if c[3] != "new"], known)
+        else:
+            look(chars, set())
+
+    def look(chars, known: set) -> set:
+        text = "".join(c[0] for c in chars)
         for m in detect(text, opts, prev[0]):
+            place = tuple(c[1] for c in chars[m.start:m.end])
+            if place in known:
+                continue
+            known.add(place)
             result.findings.append(Finding(section, m.kind, _preview(m.text), where))
             s, e = (m.mask_start, m.mask_end) if opts.partial else (m.start, m.end)
-            for ch, start, end in chars[s:e]:
+            for ch, start, end, _ in chars[s:e]:
                 if start is not None and ch not in _KEEP and ch not in m.keep:
                     edits.append((start, end))
         if text.strip() and "\n" not in text:
             prev[0] = text
+        return known
+
+    layer: list[str | None] = [None]
 
     def chars_of(raw: str, offset: int):
         for c in _CHAR.finditer(raw):
             ch = html.unescape(c.group())
-            yield (ch if len(ch) == 1 else " ", offset + c.start(), offset + c.end())
+            yield (ch if len(ch) == 1 else " ", offset + c.start(), offset + c.end(), layer[0])
 
     paragraphs: list[list] = []   # 중첩된 문단(표 안의 문단 등)을 위한 스택
     in_text = 0
@@ -94,13 +131,18 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
                 in_text = 0
             else:
                 if paragraphs:
-                    paragraphs[-1].append(("\n", None, None))  # 바깥 문단과 이어지지 않게
+                    paragraphs[-1].append(("\n", None, None, None))  # 바깥 문단과 이어지지 않게
                 paragraphs.append([])
         elif name in text_tags and not empty:
             in_text = max(in_text + (-1 if closing else 1), 0)
-        elif paragraphs and not closing and (in_text or name in _SPACE_TAGS):
-            # 글 사이의 탭·줄바꿈 등은 공백으로 본다 (워드는 탭이 글 조각 밖에 있음)
-            paragraphs[-1].append(("\n" if name in ("lineBreak", "br", "cr") else " ", None, None))
+        elif name in _LAYERS and not empty:
+            layer[0] = None if closing else _LAYERS[name]
+        elif name in _MARKS:
+            layer[0] = _MARKS[name]
+        elif paragraphs and not closing and (name in _SPACE_TAGS or name in _HYPHEN_TAGS):
+            # 글 사이의 탭·줄바꿈 등은 공백으로 본다 (워드는 탭이 글 조각 밖에 있음).
+            # 형광펜 시작처럼 자리를 차지하지 않는 표시는 없는 것으로 본다. 번호 가운데에 있어도 이어서 찾게
+            paragraphs[-1].append(("-" if name in _HYPHEN_TAGS else "\n" if name in ("lineBreak", "br", "cr") else " ", None, None, layer[0]))
     while paragraphs:
         flush(paragraphs.pop())
 
@@ -157,6 +199,7 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions, recheck: bool = Fal
     from .images import ImageMasker, is_image
 
     images = ImageMasker(opts, result, apply=dst is not None)
+    objects = 0
     with zin:
         for info in zin.infolist():
             data = zin.read(info)
@@ -172,7 +215,8 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions, recheck: bool = Fal
                         "암호가 걸린 한글 파일입니다. 한글에서 암호를 해제해 다시 저장한 뒤 시도하세요."
                     ) from None
                 where = "바탕쪽" if is_master else Path(name).stem
-                data = _mask_xml(xml, opts, result, max(result.pages, 1), where).encode("utf-8")
+                data = _mask_xml(xml, opts, result, max(result.pages, 1), where)
+                data = _mask_hwpx_attrs(data, opts, result, max(result.pages, 1)).encode("utf-8")
             elif name.lower() == "preview/prvtext.txt":
                 # 미리보기 글에도 본문이 들어 있다. 본문에서 이미 센 것이므로 건수에는 넣지 않고,
                 # 저장 후 재검사(recheck)에서만 남은 것을 센다.
@@ -188,8 +232,23 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions, recheck: bool = Fal
                     break
             elif name.lower().startswith("preview/") and name.lower().endswith(".png"):
                 data = _blank_png()  # 첫 쪽이 그대로 찍힌 미리보기 그림은 빈 그림으로 바꾼다
-            elif name.lower() == "contents/content.hpf" and opts.clear_metadata:
-                data = _PERSON_META.sub(r"\1/>", data.decode("utf-8")).encode("utf-8")
+            elif name.lower() == "contents/content.hpf":
+                xml = data.decode("utf-8")
+                if opts.clear_metadata:
+                    xml = _PERSON_META.sub(r"\1/>", xml)
+                # 제목은 한글이 본문 첫 줄로 채우는 일이 많아 내용도 본다
+                data = _mask_xml(xml, opts, result, 1, "문서 정보").encode("utf-8")
+            elif name.lower().endswith(".xml") and not name.lower().startswith("meta-inf/"):
+                try:                                   # 차트, 머리 정보, 설정 등 나머지
+                    xml = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    pass
+                else:
+                    new = _mask_hwpx_attrs(_mask_xml(xml, opts, result, 1, "차트" if "chart" in name.lower() else "문서 설정"), opts, result, 1)
+                    if new != xml:
+                        data = new.encode("utf-8")
+            elif _OLE.search(name):
+                objects += 1
             elif is_image(name):
                 data = images(name, data)
             out.append((info, data))
@@ -197,6 +256,8 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions, recheck: bool = Fal
     if result.pages == 0:
         raise ValueError("한글 파일에서 본문을 찾을 수 없습니다. hwpx 형식이 맞는지 확인하세요.")
     images.notes()
+    if objects:
+        result.notes.append(f"문서에 붙여 넣은 개체(엑셀 표 등) {objects}개는 검사하지 않았습니다.")
 
     if dst is not None:
         dst.parent.mkdir(parents=True, exist_ok=True)

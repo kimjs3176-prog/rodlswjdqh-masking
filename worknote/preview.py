@@ -12,6 +12,8 @@ import io
 import os
 import re
 import zipfile
+import zlib
+from xml.etree.ElementTree import ParseError
 
 from . import filesearch
 from .hwp import Cfb
@@ -27,6 +29,7 @@ _THUMBS = ("docprops/thumbnail.png", "docprops/thumbnail.jpeg", "docprops/thumbn
 _MAGIC = ((b"\x89PNG", "image/png"), (b"\xff\xd8", "image/jpeg"), (b"GIF8", "image/gif"), (b"BM", "image/bmp"))
 
 
+BROKEN = (zipfile.BadZipFile, zlib.error, ParseError, NotImplementedError, EOFError, RuntimeError)      # 망가진 문서를 읽다 나는 오류
 MAX_ROWS, MAX_COLS, MAX_SHEETS = 200, 30, 8
 _PARTS = {      # 미리보기에 보일 본문 (머리말·꾸밈새·번호 모양 정의 같은 것은 빼고 순서대로)
     ".hwpx": re.compile(r"contents/section(\d+)\.xml$"),
@@ -151,6 +154,22 @@ def _sheets(path: str) -> list[dict] | None:
 
 
 def info(path: str) -> dict:
+    """미리보기 화면에 그릴 것. 망가진 문서면 그렇게 알린다."""
+    try:
+        return _info(path)
+    except BROKEN:
+        raise PreviewError("파일이 망가져 있어 읽을 수 없습니다.") from None
+
+
+def image(path: str, page: int = 0, width: int = 900) -> tuple[str, bytes]:
+    """미리보기 그림 (mime, 내용). PDF 는 page 쪽(0부터), 문서는 안에 든 미리보기 그림."""
+    try:
+        return _image(path, page, width)
+    except BROKEN:
+        raise PreviewError("파일이 망가져 있어 읽을 수 없습니다.") from None
+
+
+def _info(path: str) -> dict:
     """미리보기 화면에 그릴 것: kind(pdf·image·doc·text·none), 글자, 쪽 수, 미리보기 그림이 있는지."""
     if not os.path.isfile(path):
         raise PreviewError("파일이 없습니다. 옮겨졌거나 지워졌는지 확인해 주세요.")
@@ -205,8 +224,7 @@ def info(path: str) -> dict:
     return out
 
 
-def image(path: str, page: int = 0, width: int = 900) -> tuple[str, bytes]:
-    """미리보기 그림 (mime, 내용). PDF 는 page 쪽(0부터), 문서는 안에 든 미리보기 그림."""
+def _image(path: str, page: int, width: int) -> tuple[str, bytes]:
     width = max(200, min(int(width), MAX_WIDTH))
     ext = os.path.splitext(path)[1].lower()
     if not os.path.isfile(path):

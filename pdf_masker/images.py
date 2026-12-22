@@ -25,6 +25,16 @@ def is_image(name: str) -> bool:
 
 
 def _find(pix: fitz.Pixmap, opts: MaskOptions):
+    """투명한 그림은 흰 바탕과 검은 바탕에 한 번씩 놓고 찾는다. 어느 색 글자든 읽히게."""
+    hits = _find_on(pix, opts, None)
+    if pix.alpha:
+        for m, rects in _find_on(pix, opts, (0, 0, 0)):
+            if not any(r.intersects(x) for r in rects for _, old in hits for x in old):
+                hits.append((m, rects))
+    return hits
+
+
+def _find_on(pix: fitz.Pixmap, opts: MaskOptions, ground):
     """그림에서 개인정보를 찾아 (Match, 픽셀 사각형 목록) 을 돌려준다.
 
     글자 인식은 쪽을 300dpi 로 그려서 하므로, 그림 한 픽셀이 그대로 한 픽셀이 되도록 쪽 크기를 맞춘다.
@@ -33,6 +43,8 @@ def _find(pix: fitz.Pixmap, opts: MaskOptions):
     scale = 72 / ocr.DPI
     doc = fitz.open()
     page = doc.new_page(width=pix.width * scale, height=pix.height * scale)
+    if ground is not None:
+        page.draw_rect(page.rect, color=ground, fill=ground)
     page.insert_image(page.rect, pixmap=pix)
     hits = [(m, [fitz.Rect(r.x0 / scale, r.y0 / scale, r.x1 / scale, r.y1 / scale) for r in rects])
             for m, rects in _hits(page, opts, ocr.ocr_textpage(page))]
@@ -62,8 +74,8 @@ class ImageMasker:
             return data
         if min(pix.width, pix.height) < MIN_SIDE:
             return data
-        if pix.alpha:
-            pix = fitz.Pixmap(pix, 0)          # 투명도 정보는 버리고 색만 남긴다
+        if pix.alpha and min(pix.samples[pix.n - 1::pix.n]) == 255:
+            pix = fitz.Pixmap(pix, 0)          # 실제로 비치는 곳이 없으면 투명도 정보는 버린다
         if pix.colorspace and pix.colorspace.n not in (1, 3):
             pix = fitz.Pixmap(fitz.csRGB, pix)
         try:
@@ -78,7 +90,7 @@ class ImageMasker:
         if not hits or not self.apply:
             return data
 
-        black = (0,) * pix.n
+        black = (0,) * (pix.n - pix.alpha) + (255,) * pix.alpha
         for _, rects in hits:
             for r in rects:
                 area = (fitz.Rect(r) & fitz.Rect(pix.irect)).irect   # 그림 밖으로 나간 부분은 잘라 낸다

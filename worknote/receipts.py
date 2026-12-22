@@ -336,6 +336,8 @@ def table_text(name: str, data: bytes) -> str:
 
         try:
             book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            for sheet in book.worksheets:               # 파일에 적힌 표 크기가 틀린 것이 있어(카드사 내려받기) 끝까지 읽는다
+                sheet.reset_dimensions()
             sheets = [[[cell(v) for v in row] for _, row in zip(range(MAX_ROWS), sheet.iter_rows(values_only=True))] for sheet in book.worksheets]
         except Exception:                       # noqa: BLE001
             raise ReceiptError("엑셀 파일을 읽지 못했습니다. 표를 복사해 붙여 넣어 주세요.") from None
@@ -349,8 +351,10 @@ def table_text(name: str, data: bytes) -> str:
             table.feed(text)
             rows = [[cell(v) for v in row] for row in table.rows]
         else:
+            lines = [line for line in text.splitlines() if line.strip()]
+            tabbed = sum("\t" in line for line in lines) * 2 > len(lines)      # 금액의 쉼표가 많아도 탭으로 나눈 표는 탭으로
             try:
-                rows = [[cell(v) for v in row] for row in csv.reader(io.StringIO(text), delimiter="\t" if text.count("\t") > text.count(",") else ",")]
+                rows = [[cell(v) for v in row] for row in csv.reader(io.StringIO(text), delimiter="\t" if tabbed else ",")]
             except csv.Error:
                 raise ReceiptError("표로 읽을 수 없는 파일입니다.") from None
     return "\n".join("\t".join(row).rstrip("\t") for row in rows[:MAX_ROWS] if any(row))
