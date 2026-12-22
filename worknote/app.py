@@ -216,6 +216,7 @@ def run() -> int:
         api.jobs.close()
         api.dupes.stop()
         api.receipts.close()
+        api.dock.close()
         with api.lock:
             store.purge_empty()
             store.close()

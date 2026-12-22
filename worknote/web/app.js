@@ -2300,6 +2300,7 @@ function openPalette() {
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),
     ...Object.entries(OFFICE_TABS).map(([key, t]) => ({ kind: '도구', title: t.find, run: () => openOffice(key) })),
     { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', run: () => openWeekly() },
+    ...(S.dock_ok ? [{ kind: '설정', title: '화면에 붙이기 · 투명도 (패널, 항상 위)', run: openDock }] : []),
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
     ...(MOBILE ? [] : [
       { kind: '자료', title: '자료 백업 (내려받기, 다른 곳에도 남기기)', run: openBackup },
@@ -2529,6 +2530,7 @@ window.addEventListener('beforeunload', (e) => { if (docRunning()) e.preventDefa
 window.addEventListener('dragover', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });    // 창 아무 데나 놓아도 파일이 브라우저로 열리지 않게
 window.addEventListener('drop', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });
 $('#transfer').addEventListener('click', openTransfer);
+for (const id of ['#dock', '#dock-mini']) $(id)?.addEventListener('click', openDock);
 $('#trash').addEventListener('click', () => openTrash().catch((e) => toast(e.message)));
 if (MOBILE) {
   window.addEventListener('pagehide', () => { flushAll(); });
@@ -2549,6 +2551,7 @@ if (MOBILE) {
   if (MOBILE) $('#about').textContent = `v${S.version} · 이 기기에만 저장`; else drawAbout();
   applyTheme();
   render();
+  startDock();
   const notice = sessionStorage.getItem('notice');
   if (notice) { sessionStorage.removeItem('notice'); toast(notice); }
   if (S.notice) toast(S.notice, '알겠습니다', () => {}, 60000);

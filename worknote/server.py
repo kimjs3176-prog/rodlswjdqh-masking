@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, doctools, dragout, duplicates, filesearch, forms, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
+from . import __version__, company, dock, doctools, dragout, duplicates, filesearch, forms, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone, now
 
 WEB = Path(__file__).parent / "web"
@@ -82,6 +82,7 @@ class Api:
         self.web_opener = webbrowser.open
         self.updates = updates                              # 시험할 때 바꿔 끼운다
         self.reminder = remind.Reminder()
+        self.dock = dock.Dock(self._docked)
         self.release: updates.Release | None = None         # 마지막으로 확인한 새 버전
         self.update: dict = {"state": "idle"}               # 내려받는 중인 업데이트의 상태
         self.restart_to: Path | None = None                 # 업데이트를 마쳤으면 다시 켤 exe (app.run 이 본다)
@@ -98,6 +99,7 @@ class Api:
         data["today"] = date.today().isoformat()
         data["file_types"] = {k: list(v) for k, v in filesearch.TYPES.items()}
         data["remind_ok"] = self.reminder.ready()
+        data["dock_ok"] = self.dock.ready()
         data["native_drag"] = sys.platform == "win32"
         data["pdf_ok"] = filesearch.PDF_OK
         data["data_path"] = str(self.store.path or "")
@@ -183,6 +185,26 @@ class Api:
         with self.lock:
             self.store.set_setting(str(body["key"]), str(body["value"]))
         return {}
+
+    def _docked(self, options: dict) -> None:
+        with self.lock:
+            self.store.set_setting("dock", json.dumps(options))
+
+    def do_dock(self, body):
+        """창을 화면 한쪽에 붙이고 비치는 정도를 정한다. mark 는 창을 찾으려고 제목 끝에 잠깐 붙인 표시."""
+        options, mark = body.get("options"), str(body.get("mark") or "")
+        if not isinstance(options, dict) or len(mark) < 6:
+            raise ApiError("값의 모양이 맞지 않습니다.")
+        try:
+            got = self.dock.set(options, mark, body.get("boot") is True)
+        except ValueError as e:
+            raise ApiError(str(e)) from e
+        if not got.get("other"):                # 창을 하나 더 연 것이면 먼저 붙은 창의 설정을 건드리지 않는다
+            self._docked(got)
+        return {"dock": got}
+
+    def do_dock_state(self, _):
+        return {"dock": self.dock.options}
 
     def do_remind(self, body):
         """기한 알림 켜기·끄기. at 은 'HH:MM', 끌 때는 빈 글."""
