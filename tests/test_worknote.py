@@ -1,6 +1,7 @@
 """업무수첩(worknote)의 저장·찾기 시험. 창은 띄우지 않는다."""
 
 import os
+import re
 import shutil
 import threading
 import time
@@ -1580,6 +1581,22 @@ def test_mobile_build(tmp_path):
     sw = (out / "sw.js").read_text("utf-8")
     cached = json.loads(sw.split("const FILES = ", 1)[1].split(";\n", 1)[0])
     assert all((out / f).is_file() for f in cached if f != "./") and __version__ in sw
+
+
+def test_office_tools():
+    """사무 도구: 셈법 시험(node)과, 공개 저장소에 특정 기관 이름이 섞이지 않았는지."""
+    root = Path(__file__).resolve().parent.parent
+    index = (root / "worknote" / "web" / "index.html").read_text("utf-8")
+    assert index.index("office.js") < index.index("officepage.js") < index.index('"app.js"')
+    for path in (root / "worknote" / "web" / "office.js", root / "worknote" / "web" / "officepage.js", root / "tests" / "js" / "office.test.mjs"):
+        assert not re.search(r"koat|농업기술진흥|농진원|서무비서", path.read_text("utf-8"), re.I), path.name
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 가 없어 셈법 시험은 건너뜁니다")
+    done = subprocess.run([node, "--test", "tests/js/office.test.mjs"], cwd=root, capture_output=True, timeout=300)
+    assert done.returncode == 0, done.stdout.decode("utf-8", "replace")[-4000:]
 
 
 def test_organize_does_not_mistake_numbers_or_headings():
