@@ -203,6 +203,10 @@ class Api:
             self._docked(got)
         return {"dock": got}
 
+    def do_show(self, _):
+        """서무비서를 다시 켰을 때: 숨은 패널이 있으면 새 창 대신 그것을 부른다."""
+        return {"shown": self.dock.show()}
+
     def do_dock_state(self, _):
         return {"dock": self.dock.options}
 

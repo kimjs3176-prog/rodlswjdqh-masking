@@ -1331,13 +1331,15 @@ function filesPage() {
   }
   const together = (f) => { if (!picked.has(f.path)) pick(f); return chosen(); };       // 고른 것 가운데 하나를 잡으면 고른 것 모두
   let slow = null;                               // 고른 파일의 이름을 한 번 더 누르면 (두 번 누르기가 아니면) 이름 바꾸기
+  const pin = async (f) => { await setting('file_pins', JSON.stringify(pins().includes(f.path) ? pins().filter((p) => p !== f.path) : [f.path, ...pins()].slice(0, 30))); draw(); };
   const menuFor = (box, f, x, y) => {
     const fs = together(f), one = fs.length === 1;
     fileMenu(x, y, [
       one ? { label: '열기', key: 'Enter', run: () => open(f) } : null, one ? { label: '폴더에서 보기', run: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) } : null, one ? null : undefined,
       one ? { label: '이름 바꾸기', key: 'F2', run: () => renameFile(box, f, renamed) } : { label: '이름 한꺼번에 바꾸기', key: 'F2', run: () => renameMany(fs, renamedMany) },
       { label: '다른 폴더로 옮기기', run: () => moveFile(fs, left) }, { label: '잘라내기', key: 'Ctrl+X', run: () => toClipboard(fs, left) }, { label: '복사', key: 'Ctrl+C', run: () => toClipboard(fs, left, true) },
-      { label: '경로 복사', run: () => copy(fs.map((x) => x.path).join('\n'), '경로를') }, null,
+      { label: '경로 복사', run: () => copy(fs.map((x) => x.path).join('\n'), '경로를') },
+      one ? { label: pins().includes(f.path) ? '고정 풀기' : '자주 쓰는 파일로 고정', run: () => pin(f) } : undefined, null,
       one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, one && fits('shrink', f.name) ? { label: '용량 줄이기', run: () => sendToTool('shrink', f.path) } : undefined, fs.every((x) => fits('bind', x.name)) ? { label: one ? 'PDF 합치기·나누기' : 'PDF로 합치기', run: () => sendToTool('bind', fs.map((x) => x.path)) } : undefined,
       { label: '휴지통으로', key: 'Delete', danger: true, run: () => trashFile(fs, left) },
     ].filter((it, i, all) => it !== undefined && (it || all.slice(0, i).some(Boolean))), box);
@@ -1346,7 +1348,7 @@ function filesPage() {
     const ext = (f.name.includes('.') ? f.name.split('.').pop() : '').toLowerCase();
     const pinned = pins().includes(f.path);
     const star = h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(pinned), title: pinned ? '고정 풀기' : '자주 쓰는 파일로 고정', 'aria-label': pinned ? `${f.name} 고정 풀기` : `${f.name} 고정`,
-      onclick: async () => { await setting('file_pins', JSON.stringify(pinned ? pins().filter((p) => p !== f.path) : [f.path, ...pins()].slice(0, 30))); draw(); } }, pinned ? '★' : '☆');
+      onclick: () => pin(f) }, pinned ? '★' : '☆');
     const box = h('div', { class: 'file', tabindex: '0', 'data-path': f.path, 'aria-current': view.preview === f.path ? 'true' : null, ondblclick: (e) => { clearTimeout(slow); if (!e.target.closest('button, input')) open(f); },
       onclick: (e) => {
         if (e.target.closest('button, a, input')) return;
@@ -1373,7 +1375,8 @@ function filesPage() {
       h('div', { style: 'min-width:0' },
         h('div', { class: 'n' }, highlight(f.name, view.text.replace(/(^|\s)-\S+/g, ' ')), f.where === '내용' ? h('span', { class: 'badge' }, '내용에 있음') : null),
         f.snippet ? h('div', { class: 'snip' }, highlight(f.snippet, view.text)) : null,
-        h('div', { class: 'p', title: f.folder }, f.folder)),
+        h('div', { class: 'p', title: f.folder }, f.folder),
+        f.mtime ? h('div', { class: 'short-meta' }, `${when(stampOf(f.mtime))} · ${size(f.size)}`) : null),
       h('div', { class: 'acts' }, f.mtime ? h('span', { class: 'meta' }, when(stampOf(f.mtime)), h('br'), size(f.size)) : null, star,
         h('button', { class: 'btn', type: 'button', onclick: () => open(f) }, '열기'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
@@ -1381,7 +1384,8 @@ function filesPage() {
         h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', 'aria-label': `${f.name} 옮기기`, onclick: () => moveFile([f], left) }, '옮기기'),
         fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
         fits('shrink', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null,
-        h('button', { class: 'btn ghost danger', type: 'button', title: 'Windows 휴지통으로 옮깁니다', 'aria-label': `${f.name} 삭제`, onclick: () => trashFile([f], left) }, '삭제')));
+        h('button', { class: 'btn ghost danger', type: 'button', title: 'Windows 휴지통으로 옮깁니다', 'aria-label': `${f.name} 삭제`, onclick: () => trashFile([f], left) }, '삭제'),
+        h('button', { class: 'btn ghost more-acts', type: 'button', 'aria-haspopup': 'menu', title: '더 보기', 'aria-label': `${f.name} 더 보기`, onclick: (e) => { const at = e.currentTarget.getBoundingClientRect(); menuFor(box, f, at.right - 220, at.bottom + 4); } }, '⋯')));
     dragFile(box, () => { clearTimeout(slow); return together(f); }, left);
     return box;
   };

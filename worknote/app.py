@@ -53,16 +53,33 @@ def open_window(url: str) -> subprocess.Popen | None:
     return None
 
 
+def _ask(url: str, token: str, what: str) -> dict | None:
+    request = urllib.request.Request(f"{url}/api/{what}", data=b"{}", headers={"X-Token": token})
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))       # 회사 프록시로 돌아가지 않게
+    with direct.open(request, timeout=1.5) as response:
+        return json.loads(response.read()) if response.status == 200 else None
+
+
+def show_hidden(address: str) -> bool:
+    """켜져 있는 서무비서의 패널이 숨어 있으면 앞으로 부른다."""
+    url, token = address.split("/?t=")
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)       # 방금 누른 것은 이쪽이라, 저쪽이 창을 앞으로 내도 된다고 허락한다
+    try:
+        return bool((_ask(url, token, "show") or {}).get("shown"))
+    except (OSError, ValueError):               # 앞 버전이 켜져 있다
+        return False
+
+
 def _running_instance() -> str | None:
     """이미 켜져 있으면 그 주소를 돌려준다 (두 번 실행하면 창만 하나 더 연다)."""
     try:
         info = json.loads((data_dir() / "running.json").read_text(encoding="utf-8"))
         url = f"http://127.0.0.1:{int(info['port'])}"
-        request = urllib.request.Request(f"{url}/api/ping", data=b"{}", headers={"X-Token": info["token"]})
-        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))       # 회사 프록시로 돌아가지 않게
-        with direct.open(request, timeout=1.5) as response:
-            if response.status == 200:
-                return f"{url}/?t={info['token']}"
+        if _ask(url, info["token"], "ping") is not None:
+            return f"{url}/?t={info['token']}"
     except (OSError, ValueError, KeyError):
         pass
     return None
@@ -162,7 +179,8 @@ def run() -> int:
         for _ in range(40):
             existing = _running_instance()
             if existing:
-                open_window(existing)
+                if not show_hidden(existing):
+                    open_window(existing)
                 return 0
             time.sleep(0.25)
         tell("서무비서가 이미 켜져 있는데 응답하지 않습니다.\n잠시 뒤 다시 실행해 주세요. 계속 그러면 PC 를 다시 시작해 주세요.")

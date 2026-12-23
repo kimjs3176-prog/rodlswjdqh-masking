@@ -665,13 +665,13 @@ body.inking { overflow: hidden; }
 /* ---------- 산출내역서·출장 증빙 */
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .check-line { display: flex; gap: 8px; align-items: center; font-size: 14px; }
-.cost, .receipt { display: grid; gap: 18px; }
+.cost, .receipt { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .cost-top, .cost-fit { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
 .cost-pick { display: flex; gap: 6px; align-items: center; }
-.cost-pick .input, .cost-fit .input { width: auto; }
+.cost-pick .input, .cost-fit .input { width: auto; max-width: 100%; }
 .cost-fit { padding: 12px 14px; background: var(--pen-soft); border-radius: 10px; }
 .cost-fit .office-why { flex-basis: 100%; margin: 0; }
-.cost-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 14px; }
+.cost-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 10px 14px; }
 .cost-group { display: grid; gap: 6px; }
 .cost-group h2, .receipt h2 { font-size: 15.5px; margin: 0; }
 .cost-row { display: grid; grid-template-columns: minmax(110px, 1.7fr) 46px minmax(96px, 1.1fr) 60px 60px 66px minmax(92px, 1fr) minmax(80px, 1fr) 34px; gap: 6px; align-items: center; }
@@ -890,3 +890,19 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
   #nav .nav-more[aria-current] { color: var(--ink); } #nav .nav-more[aria-current] svg { color: var(--pen); }
   .tool-tabs { gap: 14px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding-inline: 3px; } .tool-tab { font-size: 15px; white-space: nowrap; flex: none; }
 }
+
+/* 파일 찾기: 줄이 좁으면 이름을 먼저 보이고, 단추는 ‘열기’와 ⋯ 만 둔다 */
+.files { container-type: inline-size; }
+.file .more-acts, .file .short-meta { display: none; }
+@container (max-width: 860px) {
+  .file[data-path] .acts .btn.ghost:not(.more-acts, [aria-pressed]) { display: none; }
+  .file .acts .btn.more-acts { display: inline-flex; }
+}
+@container (max-width: 520px) {
+  .file[data-path] .acts .meta, .file[data-path] .acts .btn[aria-pressed="false"] { display: none; }
+  .file .short-meta { display: block; font-size: 12.5px; color: var(--faint); }
+  .file[data-path] { gap: 10px; padding-inline: 4px; }
+}
+@media (max-width: 480px) { .grid2 > :has(> .with-copy, > input[type="datetime-local"]) { grid-column: 1 / -1; } }
+:root[data-theme="dark"] .toast button { color: #7A5B00; }
+.dock-line select { width: auto; }
