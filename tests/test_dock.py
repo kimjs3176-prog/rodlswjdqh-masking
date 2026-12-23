@@ -209,7 +209,7 @@ def test_docks_a_real_window(api, tmp_path):
 
         def paper(geometry, full):              # 빨간 창을 띄우고 눌러서 그 프로그램을 쓰는 것처럼 한다
             code = f"import tkinter as t; r=t.Tk(); r.title('RedPaper'); r.configure(bg='#ff0000'); r.geometry('{geometry}'); r.attributes('-fullscreen', {full}); r.mainloop()"
-            p = subprocess.Popen([sys.executable, "-c", code])
+            p = subprocess.Popen([sys.executable, "-c", code], creationflags=0x08000000)       # 명령창이 딸려 나와 가리지 않게
             others.append(p)
             assert wait(lambda: find("RedPaper"))
             time.sleep(1)
@@ -222,6 +222,14 @@ def test_docks_a_real_window(api, tmp_path):
         def under():                            # 패널 한가운데를 누르면 눌리는 창
             r = seen(hwnd)
             return user.GetAncestor(user.WindowFromPoint(wintypes.POINT((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)), 2)
+
+        def behind():                           # 실패했을 때 볼 것: 패널 자리에 보이는 창과 지금 쓰는 창
+            names = []
+            for w in (under(), user.GetForegroundWindow()):
+                t = ctypes.create_unicode_buffer(300)
+                user.GetWindowTextW(wintypes.HWND(w), t, 300)
+                names.append(t.value)
+            return pixel(), names, seen(hwnd), work(), api.dock.options
 
         def clear():                            # 바탕색이 그대로 보인다. 너비가 바뀌면 몇 점은 글자나 메뉴 위에 놓인다
             return pixel().count(solid[0]) >= 3 and red not in pixel()
@@ -238,26 +246,26 @@ def test_docks_a_real_window(api, tmp_path):
         free_now = work()
         ask(hide=True)
         user.SetCursorPos(wide - 200, high // 2)
-        assert wait(lambda: pixel() == [red] * 5, 8), pixel()
+        assert wait(lambda: pixel() == [red] * 5, 8), behind()
         assert under() != hwnd and 3 <= work()[0] <= 12 < free_now[0], (work(), free_now)
         dc = user.GetDC(None)
         assert gdi.GetPixel(dc, 2, high // 2) == 0x4AE1FF, hex(gdi.GetPixel(dc, 2, high // 2))
         user.SetCursorPos(1, high // 2)
-        assert wait(lambda: clear() and under() == hwnd, 5), (solid, pixel())
+        assert wait(lambda: clear() and under() == hwnd, 5), behind()
         user.SetCursorPos(150, high // 2)       # 나온 창 안에 있는 동안은 그대로
         time.sleep(1.2)
-        assert clear()
+        assert clear(), behind()
         user.SetCursorPos(wide - 200, high // 2)
-        assert wait(lambda: pixel() == [red] * 5, 5), pixel()
+        assert wait(lambda: pixel() == [red] * 5, 5), behind()
         ask(hide=False)
-        assert wait(lambda: clear() and abs(work()[0] - free_now[0]) <= 2, 5), (work(), free_now)
+        assert wait(lambda: clear() and abs(work()[0] - free_now[0]) <= 2, 5), (behind(), free_now)
         first.kill()
 
         # 화면을 가득 채운 창(발표)은 가리지 않고, 끝나면 돌아온다
         show = paper(f"{wide}x{high}+0+0", True)
-        assert wait(lambda: pixel() == [red] * 5, 5), pixel()
+        assert wait(lambda: pixel() == [red] * 5, 5), behind()
         show.kill()
-        assert wait(lambda: clear(), 8), (solid, pixel())
+        assert wait(lambda: clear(), 8), behind()
 
         # 겹쳐 두기: 자리를 비우지 않는다. 떼면 보통 창이 된다
         ask(reserve=False)
