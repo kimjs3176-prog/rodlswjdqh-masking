@@ -9,8 +9,10 @@ import threading
 import time
 
 WIDTHS, OPACITY = (320, 1000), (40, 100)      # 너무 옅으면 창을 잃어버린다
-DEFAULT = {"side": "", "width": 420, "reserve": True, "opacity": 100, "clear": True, "was": None}
+DEFAULT = {"side": "", "width": 420, "reserve": True, "opacity": 100, "clear": True, "hide": False, "was": None}
 TICK = 0.1
+LINE = 5                # 숨었을 때 화면 끝에 남는 줄의 두께
+DWELL, LINGER = 0.15, 0.5       # 줄에 이만큼 머물면 나오고, 창에서 벗어난 지 이만큼 지나면 숨는다
 PREVIEW = 1.5           # 투명도를 고르는 동안은 마우스가 창 위에 있어도 고른 만큼 비쳐 보인다
 
 
@@ -22,7 +24,7 @@ def clean(options: dict) -> dict:
     for key, (low, high) in (("width", WIDTHS), ("opacity", OPACITY)):
         if isinstance(options.get(key), (int, float)) and not isinstance(options.get(key), bool):
             out[key] = int(min(max(options[key], low), high))
-    for key in ("reserve", "clear"):
+    for key in ("reserve", "clear", "hide"):
         if isinstance(options.get(key), bool):
             out[key] = options[key]
     was = options.get("was")
@@ -97,7 +99,13 @@ class Dock:
                         ask[3].put(panel.take(*ask[:3]))
                     except (ValueError, OSError) as e:
                         ask[3].put(e)
-                panel.tick()
+                    except Exception:           # 생각하지 못한 탈: 창을 비친 채, 맨 위에 둔 채 버려두지 않는다
+                        panel.drop()
+                        ask[3].put(ValueError("창을 옮기지 못했습니다. 다시 해 주세요."))
+                try:
+                    panel.tick()
+                except Exception:
+                    panel.drop()
                 with self.starting:
                     if not panel.busy() and self.asks.empty():
                         self.thread = None
@@ -150,6 +158,7 @@ class _Panel:
             ("SetWindowPos", [hwnd, hwnd, *[c_int] * 4, wintypes.UINT], wintypes.BOOL), ("MonitorFromWindow", [hwnd, wintypes.DWORD], wintypes.HANDLE),
             ("MonitorFromRect", [rect, wintypes.DWORD], wintypes.HANDLE), ("GetMonitorInfoW", [wintypes.HANDLE, POINTER(Monitor)], wintypes.BOOL),
             ("GetWindowLongW", [hwnd, c_int], ctypes.c_long), ("SetWindowLongW", [hwnd, c_int, ctypes.c_long], ctypes.c_long),
+            ("GetAncestor", [hwnd, wintypes.UINT], hwnd),
             ("SetLayeredWindowAttributes", [hwnd, wintypes.DWORD, ctypes.c_ubyte, wintypes.DWORD], wintypes.BOOL),
         ):
             call = getattr(user, name)
@@ -168,7 +177,10 @@ class _Panel:
         self.barred, self.bar = False, None     # 자리를 비워 달라고 등록했는지, 비워 받은 자리
         self.placed = self.last = None
         self.dirty = self.behind = False
-        self.alpha, self.preview = 100, 0.0
+        self.look, self.preview = (100, False), 0.0         # (비치는 정도, 비칠 수 있는 창으로 바꿔 두었는지)
+        self.strip = None                       # 숨었을 때 줄이 남을 자리
+        self.tucked = self.poked = False
+        self.used = self.hover = 0.0
         restarted = user.RegisterWindowMessageW("TaskbarCreated")
 
         @proc_type
@@ -177,6 +189,8 @@ class _Panel:
                 self.barred, self.bar, self.dirty = False, None, True
             elif msg in (0x8002, 0x001A, 0x007E):              # 작업 표시줄·화면 설정이 바뀌었다
                 self.dirty = True
+            elif msg == 0x0201:                 # 남은 줄을 눌렀다
+                self.poked = True
             return user.DefWindowProcW(window, msg, w, low)
 
         self.proc = on_message                  # 창이 있는 동안 버려지지 않게
@@ -184,7 +198,11 @@ class _Panel:
         if not user.RegisterClassW(byref(WindowClass(proc=on_message, instance=self.here, name=self.name))):
             raise OSError("창을 붙일 준비를 하지 못했습니다.")
         self.own = user.CreateWindowExW(0x80, self.name, None, 0x80000000, 0, 0, 0, 0, None, None, self.here, None)      # 보이지 않는 창: 자리 등록과 소식 받기
-        if not self.own:
+        gdi = ctypes.WinDLL("gdi32")
+        gdi.CreateSolidBrush.restype = wintypes.HBRUSH
+        user.RegisterClassW(byref(WindowClass(proc=on_message, instance=self.here, name=self.name + "Line", brush=gdi.CreateSolidBrush(0x4AE1FF))))         # 노란 줄
+        self.line = user.CreateWindowExW(0x08000088, self.name + "Line", None, 0x80000000, 0, 0, 0, 0, None, None, self.here, None)       # 눌러도 켜지지 않고 작업 표시줄에도 없다
+        if not self.own or not self.line:
             raise OSError("창을 붙일 준비를 하지 못했습니다.")
 
     # ------------------------------------------------------------ 재기
@@ -243,8 +261,9 @@ class _Panel:
                 return {**self.options, "side": "", "opacity": 100, "other": True}
             self.let_go()
         if self.window != window:
-            self.window, self.options, self.alpha = window, dict(DEFAULT), 100
+            self.window, self.options, self.look = window, dict(DEFAULT), (100, False)
         before, self.options = self.options, options
+        self.tucked, self.used = False, time.monotonic()    # 바꾼 모습을 먼저 보여 주고 숨는다
         if not boot or before["was"]:
             options["was"] = before["was"]
         if options["side"]:
@@ -253,6 +272,7 @@ class _Panel:
             self.put()
         elif before["side"]:
             self.back()
+        self.draw_line(False)
         if options["opacity"] != before["opacity"] and not boot:
             self.preview = time.monotonic() + PREVIEW
         self.fade()
@@ -291,12 +311,16 @@ class _Panel:
         if self.user.IsZoomed(self.window) or self.user.IsIconic(self.window):
             self.user.ShowWindow(self.window, 9)
         whole, work = self.screen()
-        width = round(self.options["width"] * self.scale())
+        width, hide = round(self.options["width"] * self.scale()), self.options["hide"]
         if not self.options["reserve"]:
             self.reserve(None)
             whole, work = self.screen()         # 비웠던 자리를 돌려준 뒤의 넓이
         for _ in range(3):
-            to = (self.reserve(beside(whole, self.options["side"], width)) if self.options["reserve"] else None) or beside(work, self.options["side"], width)
+            take = round(LINE * self.scale()) if hide else width            # 숨는 창은 줄만큼만 비운다
+            to = (self.reserve(beside(whole, self.options["side"], take)) if self.options["reserve"] else None) or beside(work, self.options["side"], take)
+            if hide:
+                self.strip, wide = to, min(width, (whole[2] - whole[0]) * 6 // 10)
+                to = (to[0], to[1], to[0] + wide, to[3]) if self.options["side"] == "left" else (to[2] - wide, to[1], to[2], to[3])
             outer, inner = self.rect(), self.seen()
             edge = [i - o for i, o in zip(inner, outer)]
             self.user.SetWindowPos(self.window, self.w.HWND(-1), to[0] - edge[0], to[1] - edge[1],
@@ -320,26 +344,62 @@ class _Panel:
         self.options["was"] = self.placed = None
 
     def show(self, alpha: int) -> None:
-        if alpha == self.alpha:
+        glass = alpha < 100 or bool(self.options["side"] and self.options["hide"])
+        if (alpha, glass) == self.look:
             return
-        style = self.user.GetWindowLongW(self.window, -20)
-        if alpha < 100:
-            if not style & 0x80000:
-                self.user.SetWindowLongW(self.window, -20, style | 0x80000)          # WS_EX_LAYERED
+        style = self.user.GetWindowLongW(self.window, -20) & ~0x80020
+        if glass:                               # WS_EX_LAYERED. 숨으면 WS_EX_TRANSPARENT 도: 누르면 뒤의 창이 눌린다
+            self.user.SetWindowLongW(self.window, -20, style | 0x80000 | (0 if alpha else 0x20))
             self.user.SetLayeredWindowAttributes(self.window, 0, round(alpha * 2.55), 2)
         else:
             self.user.SetLayeredWindowAttributes(self.window, 0, 255, 2)
-            self.user.SetWindowLongW(self.window, -20, style & ~0x80000)
-        self.alpha = alpha
+            self.user.SetWindowLongW(self.window, -20, style)
+        self.look = (alpha, glass)
 
     def fade(self) -> None:
-        want = self.options["opacity"]
-        if want < 100 and self.options["clear"] and time.monotonic() > self.preview:
-            at, r = self.w.POINT(), self.rect()
-            self.user.GetCursorPos(self.ref(at))
-            if (r[0] <= at.x < r[2] and r[1] <= at.y < r[3]) or self.user.GetForegroundWindow() == self.window:
-                want = 100
+        want = 0 if self.tucked else self.options["opacity"]
+        if 0 < want < 100 and self.options["clear"] and time.monotonic() > self.preview and (self.over(self.rect()) or self.active()):
+            want = 100
         self.show(want)
+
+    def over(self, r: tuple) -> bool:
+        """마우스가 그 자리에 있는지."""
+        at = self.w.POINT()
+        self.user.GetCursorPos(self.ref(at))
+        return r[0] <= at.x < r[2] and r[1] <= at.y < r[3]
+
+    def active(self) -> bool:
+        """쓰고 있는 창인지. 이 창이 띄운 파일 고르기 창도 친다."""
+        front = self.user.GetForegroundWindow()
+        return bool(front) and self.user.GetAncestor(front, 3) == self.window
+
+    def tuck(self, front) -> None:
+        """자동 숨김: 안 쓰는 동안 창을 감추고 화면 끝에 줄만 남긴다. 창을 옮기지 않고 투명하게 하므로 옆 모니터로 넘어가지 않는다."""
+        now, was, poked, self.poked = time.monotonic(), self.tucked, self.poked, False
+        if not self.options["hide"]:
+            self.tucked = False
+        elif front:
+            self.tucked = True
+        else:
+            if was and self.over(self.strip):
+                self.hover = self.hover or now
+            else:
+                self.hover = 0.0
+            pressed = self.user.GetAsyncKeyState(1) & 0x8000
+            if self.active() or now < self.preview or poked or (self.hover and now - self.hover >= DWELL) or (not was and (pressed or self.over(self.rect()))):
+                self.tucked, self.used = False, now
+            elif now - self.used > LINGER:
+                self.tucked = True
+        if was and not self.tucked:
+            self.user.SetWindowPos(self.window, self.w.HWND(-1), 0, 0, 0, 0, 0x13)
+        self.draw_line(self.tucked and not front)
+
+    def draw_line(self, on: bool) -> None:
+        if not on:
+            self.user.ShowWindow(self.line, 0)
+        elif self.strip:
+            r = self.strip
+            self.user.SetWindowPos(self.line, self.w.HWND(-1), r[0], r[1], r[2] - r[0], r[3] - r[1], 0x50)
 
     def covered(self):
         """발표·동영상처럼 화면을 가득 채운 앞 창. 그 위를 가리지 않는다."""
@@ -362,16 +422,20 @@ class _Panel:
             return
         if not self.user.IsWindow(self.window):
             self.reserve(None)
+            self.draw_line(False)
             self.window = None
             return
         if self.user.IsIconic(self.window):     # 내려 둔 동안은 자리를 돌려준다
             self.reserve(None)
-            self.placed = None
+            self.draw_line(False)
+            self.placed, self.tucked = None, False
             return
-        self.fade()
         if not self.options["side"]:
+            self.fade()
             return
         front = self.covered()
+        self.tuck(front)
+        self.fade()
         if bool(front) != self.behind:
             self.behind = bool(front)
             self.user.SetWindowPos(self.window, front or self.w.HWND(-1), 0, 0, 0, 0, 0x13)
@@ -400,14 +464,28 @@ class _Panel:
 
     def let_go(self) -> None:
         """맡던 창을 보통 창으로 돌려놓는다."""
+        self.draw_line(False)
+        self.tucked = False
         if self.window and self.user.IsWindow(self.window):
+            self.options = {**self.options, "hide": False}
             self.show(100)
             if self.options["side"]:
                 self.back()
         self.reserve(None)
         self.window = None
 
+    def drop(self) -> None:
+        """탈이 났을 때: 할 수 있는 만큼 되돌리고 손을 뗀다."""
+        try:
+            self.let_go()
+        except Exception:
+            self.window = None
+        self.dock.options = dict(DEFAULT)
+
     def end(self) -> None:
+        self.drop()
         self.reserve(None)
+        self.user.DestroyWindow(self.line)
+        self.user.UnregisterClassW(self.name + "Line", self.here)
         self.user.DestroyWindow(self.own)
         self.user.UnregisterClassW(self.name, self.here)
