@@ -22,8 +22,34 @@ EDGE = next((p for p in (os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge
 def test_options_are_checked():
     assert dock.clean({}) == dock.DEFAULT
     got = dock.clean({"side": "top", "width": 9999, "opacity": 3, "reserve": "x", "clear": False, "was": [1, 2, 3]})
-    assert got == {"side": "", "width": 1000, "reserve": True, "opacity": 40, "clear": False, "was": None}
+    assert got == {"side": "", "width": 1000, "reserve": True, "opacity": 40, "clear": False, "hide": False, "was": None}
     assert dock.clean({"side": "left", "width": True, "was": [0, 0, 900, 700]}) == {**dock.DEFAULT, "side": "left", "was": [0, 0, 900, 700]}
+
+
+def test_lets_go_after_a_surprise(monkeypatch):
+    """생각하지 못한 탈이 나면 창을 되돌리고, 다음 부탁은 다시 받는다."""
+    log = []
+
+    class Panel:
+        def __init__(self, _): self.on = False
+        def take(self, options, mark, boot):
+            if options["width"] == 999: raise TypeError("탈")
+            self.on = True
+            return options
+        def tick(self):
+            if self.on and log[-1:] != ["tick"]: log.append("tick"); raise RuntimeError("탈")
+        def drop(self): self.on = False; log.append("drop")
+        def busy(self): return self.on
+        def end(self): log.append("end")
+
+    monkeypatch.setattr(dock, "_Panel", Panel)
+    d = dock.Dock()
+    monkeypatch.setattr(d, "ready", lambda: True)
+    with pytest.raises(ValueError, match="다시 해 주세요"):
+        d.set({"side": "left", "width": 999}, " #abcdefgh")
+    assert wait(lambda: d.thread is None, 5) and log == ["drop", "end"]
+    assert d.set({"side": "left", "hide": True}, " #abcdefgh")["hide"] is True
+    assert wait(lambda: d.thread is None, 5) and log == ["drop", "end", "tick", "drop", "end"]
 
 
 def test_places():
@@ -122,6 +148,7 @@ def test_docks_a_real_window(api, tmp_path):
     free = work()
     api.store.set_setting("dock", json.dumps({"side": "right", "width": 520}))      # 지난번에 붙여 두었다: 켜면 저절로 붙는다
     edge = subprocess.Popen([EDGE, f"--app={api.url}", f"--user-data-dir={tmp_path / 'edge'}", "--no-first-run", "--window-position=40,30", "--window-size=700,600", "--disable-features=msEdgeSidebarV2"])
+    others = []
     try:
         assert wait(lambda: api.dock.options["side"] == "right", 60), find("서무비서")
         assert wait(lambda: any(t for t in find("서무비서")))
@@ -174,6 +201,60 @@ def test_docks_a_real_window(api, tmp_path):
         warnings.warn(f"좁게(360): 실제 {r[2] - r[0]}, 화면 {wide}x{high}", stacklevel=1)
         assert r[2] - r[0] < width and abs(work()[0] - r[2]) <= 2 and abs(r[0]) <= 2, (r, work())
 
+        # 다른 프로그램을 쓰는 동안: 비치다가 마우스를 올리면 또렷해진다
+        user.mouse_event.argtypes = [wintypes.DWORD] * 4 + [ctypes.c_size_t]
+        user.WindowFromPoint.argtypes, user.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+        user.GetAncestor.argtypes, user.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
+        red = 0x0000FF
+
+        def paper(geometry, full):              # 빨간 창을 띄우고 눌러서 그 프로그램을 쓰는 것처럼 한다
+            code = f"import tkinter as t; r=t.Tk(); r.title('RedPaper'); r.configure(bg='#ff0000'); r.geometry('{geometry}'); r.attributes('-fullscreen', {full}); r.mainloop()"
+            p = subprocess.Popen([sys.executable, "-c", code])
+            others.append(p)
+            assert wait(lambda: find("RedPaper"))
+            time.sleep(1)
+            user.SetCursorPos(wide - 200, high // 2)
+            user.mouse_event(2, 0, 0, 0, 0)
+            user.mouse_event(4, 0, 0, 0, 0)
+            time.sleep(0.5)
+            return p
+
+        def under():                            # 패널 한가운데를 누르면 눌리는 창
+            r = seen(hwnd)
+            return user.GetAncestor(user.WindowFromPoint(wintypes.POINT((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)), 2)
+
+        ask(opacity=40, clear=True)
+        first = paper(f"{wide}x{high - 150}+0+0", False)
+        assert wait(lambda: all(a != b for a, b in zip(pixel(), solid)), 5), (solid, pixel())
+        user.SetCursorPos(100, high // 2)
+        assert wait(lambda: pixel() == solid, 5), (solid, pixel())
+        ask(opacity=100)
+
+        # 자동 숨김: 다른 창을 쓰면 줄만 남고 누르면 뒤의 창이 눌린다. 줄에 마우스를 대면 나온다
+        free_now = work()
+        ask(hide=True)
+        user.SetCursorPos(wide - 200, high // 2)
+        assert wait(lambda: pixel() == [red] * 5, 8), pixel()
+        assert under() != hwnd and 3 <= work()[0] <= 12 < free_now[0], (work(), free_now)
+        dc = user.GetDC(None)
+        assert gdi.GetPixel(dc, 2, high // 2) == 0x4AE1FF, hex(gdi.GetPixel(dc, 2, high // 2))
+        user.SetCursorPos(1, high // 2)
+        assert wait(lambda: pixel() == solid and under() == hwnd, 5), (solid, pixel())
+        user.SetCursorPos(150, high // 2)       # 나온 창 안에 있는 동안은 그대로
+        time.sleep(1.2)
+        assert pixel() == solid
+        user.SetCursorPos(wide - 200, high // 2)
+        assert wait(lambda: pixel() == [red] * 5, 5), pixel()
+        ask(hide=False)
+        assert wait(lambda: pixel() == solid and abs(work()[0] - free_now[0]) <= 2, 5), (work(), free_now)
+        first.kill()
+
+        # 화면을 가득 채운 창(발표)은 가리지 않고, 끝나면 돌아온다
+        show = paper(f"{wide}x{high}+0+0", True)
+        assert wait(lambda: pixel() == [red] * 5, 5), pixel()
+        show.kill()
+        assert wait(lambda: pixel() == solid, 8), (solid, pixel())
+
         # 겹쳐 두기: 자리를 비우지 않는다. 떼면 보통 창이 된다
         ask(reserve=False)
         assert wait(lambda: work() == free) and abs(seen(hwnd)[0]) <= 2, (work(), seen(hwnd))
@@ -188,4 +269,6 @@ def test_docks_a_real_window(api, tmp_path):
         user.PostMessageW(hwnd, 0x10, 0, 0)
         assert wait(lambda: work() == free and api.dock.thread is None), work()
     finally:
+        for p in others:
+            p.kill()
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(edge.pid)], capture_output=True)

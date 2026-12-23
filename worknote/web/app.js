@@ -27,6 +27,7 @@ const ICONS = {
   office: '<path d="M5 20h14M7 16.500 16 7.500l2.500 2.500L9.500 19H7z"/><path d="M5 5h7M5 9h4"/>',
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   forms: '<rect x="5" y="4" width="14" height="16" rx="1.500"/><path d="M8.500 8h7M8.500 11.500h7v5h-7zM12 11.500v5"/>',
+  more: '<circle cx="5.500" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.500" cy="12" r="1"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
 const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'], ['files', '파일 찾기'], ['forms', '서식'], ['tools', '문서 도구']]
@@ -337,11 +338,18 @@ const sorted = {
 };
 const openTasks = () => S.actions.filter((a) => !a.done);
 
+const MORE = MOBILE ? [] : ['office', 'company', 'forms', 'tools'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
+function openMore(e) {
+  const now = route().page, { dock_ok: dock } = S;
+  openMenu(e.currentTarget, [...PAGES.filter(([key]) => MORE.includes(key)).map(([key, label]) => ({ label, hint: key === now ? '보는 중' : key === 'forms' && S.forms?.new.length ? `새 서식 ${S.forms.new.length}` : '', run: () => go(key) })),
+    ...['theme', ...(dock ? ['dock'] : []), 'backup', 'trash', 'transfer'].map((id) => ({ label: $(`#${id}`).textContent, run: () => $(`#${id}`).click() }))]);
+}
 function drawNav() {
   const { page } = route();
   const counts = { home: openTasks().length, notes: S.notes.length, contacts: S.contacts.length, meetings: openTasks().filter((a) => a.meeting_id).length, forms: S.forms?.new.length };
-  fill($('#nav'), ...PAGES.map(([key, label]) => h('a', { href: `#/${key}`, 'aria-current': key === page ? 'page' : null, title: key === 'home' ? '숫자는 남은 할 일' : key === 'meetings' ? '숫자는 회의에서 정한 일 중 남은 것' : key === 'forms' && counts.forms ? '숫자는 새로 들어온 서식' : null },
-    icon(key), h('span', { class: 'label' }, label), counts[key] ? h('span', { class: 'count' }, counts[key]) : null)));
+  fill($('#nav'), ...PAGES.map(([key, label]) => h('a', { href: `#/${key}`, class: MORE.includes(key) ? 'more-page' : null, 'aria-current': key === page ? 'page' : null, title: key === 'home' ? '숫자는 남은 할 일' : key === 'meetings' ? '숫자는 회의에서 정한 일 중 남은 것' : key === 'forms' && counts.forms ? '숫자는 새로 들어온 서식' : null },
+    icon(key), h('span', { class: 'label' }, label), counts[key] ? h('span', { class: 'count' }, counts[key]) : null)),
+    MORE.length ? h('button', { type: 'button', class: 'nav-more', 'aria-haspopup': 'menu', 'aria-current': MORE.includes(page) ? 'page' : null, onclick: openMore }, icon('more'), h('span', { class: 'label' }, '더보기')) : null);
 }
 function render() {
   const { page, id } = route();

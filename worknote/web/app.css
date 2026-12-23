@@ -879,3 +879,14 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
   .dock-open::before { content: ""; width: 18px; height: 14px; border: 1.7px solid currentColor; border-radius: 3px; background: linear-gradient(90deg, transparent 62%, currentColor 62%); }
 }
 @media (max-width: 640px) { .dock-open:not([hidden]) { order: 3; margin: 0; padding: 6px 2px; width: 40px; flex: none; flex-direction: column; gap: 4px; font-size: 11px; } .dock-open span { display: block; } }
+
+/* 패널처럼 아주 좁은 창: 메뉴 몇 개를 ‘더보기’로 묶는다 */
+.nav-more { display: none; }
+@media (max-width: 480px) {
+  #nav a.more-page { display: none; }
+  #nav .nav-more { display: flex; flex: 1; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 4px; border: 0; background: none; color: var(--sub); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
+  #nav .nav-more svg { width: 18px; height: 18px; }
+  #nav .nav-more .label { display: block; white-space: nowrap; }
+  #nav .nav-more[aria-current] { color: var(--ink); } #nav .nav-more[aria-current] svg { color: var(--pen); }
+  .tool-tabs { gap: 14px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding-inline: 3px; } .tool-tab { font-size: 15px; white-space: nowrap; flex: none; }
+}
