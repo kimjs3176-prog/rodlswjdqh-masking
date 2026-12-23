@@ -1376,7 +1376,7 @@ function filesPage() {
         h('div', { class: 'n' }, highlight(f.name, view.text.replace(/(^|\s)-\S+/g, ' ')), f.where === '내용' ? h('span', { class: 'badge' }, '내용에 있음') : null),
         f.snippet ? h('div', { class: 'snip' }, highlight(f.snippet, view.text)) : null,
         h('div', { class: 'p', title: f.folder }, f.folder),
-        f.mtime ? h('div', { class: 'p short-meta' }, `${when(stampOf(f.mtime))} · ${size(f.size)}`) : null),
+        f.mtime ? h('div', { class: 'short-meta' }, `${when(stampOf(f.mtime))} · ${size(f.size)}`) : null),
       h('div', { class: 'acts' }, f.mtime ? h('span', { class: 'meta' }, when(stampOf(f.mtime)), h('br'), size(f.size)) : null, star,
         h('button', { class: 'btn', type: 'button', onclick: () => open(f) }, '열기'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
