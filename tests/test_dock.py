@@ -208,7 +208,7 @@ def test_docks_a_real_window(api, tmp_path):
         red = 0x0000FF
 
         def paper(geometry, full):              # 빨간 창을 띄우고 눌러서 그 프로그램을 쓰는 것처럼 한다
-            code = f"import tkinter as t; r=t.Tk(); r.title('RedPaper'); r.configure(bg='#ff0000'); r.geometry('{geometry}'); r.attributes('-fullscreen', {full}); r.mainloop()"
+            code = f"import tkinter as t; r=t.Tk(); r.title('RedPaper'); r.configure(bg='#ff0000'); r.geometry('{geometry}'); r.attributes('-fullscreen', {full}); r.attributes('-topmost', True); r.after(400, lambda: r.attributes('-topmost', False)); r.mainloop()"
             p = subprocess.Popen([sys.executable, "-c", code], creationflags=0x08000000)       # 명령창이 딸려 나와 가리지 않게
             others.append(p)
             assert wait(lambda: find("RedPaper"))
@@ -217,6 +217,9 @@ def test_docks_a_real_window(api, tmp_path):
             user.mouse_event(2, 0, 0, 0, 0)
             user.mouse_event(4, 0, 0, 0, 0)
             time.sleep(0.5)
+            t = ctypes.create_unicode_buffer(300)
+            user.GetWindowTextW(wintypes.HWND(user.GetForegroundWindow()), t, 300)
+            assert t.value == "RedPaper", t.value       # 빌드 컴퓨터에 원래 떠 있는 창보다 앞에 있어야 한다
             return p
 
         def under():                            # 패널 한가운데를 누르면 눌리는 창
