@@ -223,11 +223,15 @@ def test_docks_a_real_window(api, tmp_path):
             r = seen(hwnd)
             return user.GetAncestor(user.WindowFromPoint(wintypes.POINT((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)), 2)
 
+        def clear():                            # 바탕색이 그대로 보인다. 너비가 바뀌면 몇 점은 글자나 메뉴 위에 놓인다
+            return pixel().count(solid[0]) >= 3 and red not in pixel()
+
+        assert len(set(solid)) == 1, solid
         ask(opacity=40, clear=True)
         first = paper(f"{wide}x{high - 150}+0+0", False)
-        assert wait(lambda: all(a != b for a, b in zip(pixel(), solid)), 5), (solid, pixel())
+        assert wait(lambda: solid[0] not in pixel() and red not in pixel(), 5), (solid, pixel())
         user.SetCursorPos(100, high // 2)
-        assert wait(lambda: pixel() == solid, 5), (solid, pixel())
+        assert wait(lambda: clear(), 5), (solid, pixel())
         ask(opacity=100)
 
         # 자동 숨김: 다른 창을 쓰면 줄만 남고 누르면 뒤의 창이 눌린다. 줄에 마우스를 대면 나온다
@@ -239,21 +243,21 @@ def test_docks_a_real_window(api, tmp_path):
         dc = user.GetDC(None)
         assert gdi.GetPixel(dc, 2, high // 2) == 0x4AE1FF, hex(gdi.GetPixel(dc, 2, high // 2))
         user.SetCursorPos(1, high // 2)
-        assert wait(lambda: pixel() == solid and under() == hwnd, 5), (solid, pixel())
+        assert wait(lambda: clear() and under() == hwnd, 5), (solid, pixel())
         user.SetCursorPos(150, high // 2)       # 나온 창 안에 있는 동안은 그대로
         time.sleep(1.2)
-        assert pixel() == solid
+        assert clear()
         user.SetCursorPos(wide - 200, high // 2)
         assert wait(lambda: pixel() == [red] * 5, 5), pixel()
         ask(hide=False)
-        assert wait(lambda: pixel() == solid and abs(work()[0] - free_now[0]) <= 2, 5), (work(), free_now)
+        assert wait(lambda: clear() and abs(work()[0] - free_now[0]) <= 2, 5), (work(), free_now)
         first.kill()
 
         # 화면을 가득 채운 창(발표)은 가리지 않고, 끝나면 돌아온다
         show = paper(f"{wide}x{high}+0+0", True)
         assert wait(lambda: pixel() == [red] * 5, 5), pixel()
         show.kill()
-        assert wait(lambda: pixel() == solid, 8), (solid, pixel())
+        assert wait(lambda: clear(), 8), (solid, pixel())
 
         # 겹쳐 두기: 자리를 비우지 않는다. 떼면 보통 창이 된다
         ask(reserve=False)
