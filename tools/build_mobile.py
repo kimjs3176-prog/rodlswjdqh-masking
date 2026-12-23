@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from worknote import __version__  # noqa: E402
 
 ICONS = ["icon-32.png", "icon-192.png", "icon-512.png", "apple-touch-icon.png"]      # tools/make_icons.py 가 그린 것
-FILES = ["app.css", "app.js", "vault.js", "ink.js", "office.js", "officepage.js", "repeat.js", "calendar.js", "weekly.js", "people.js", "costs.js", "receipts.js", "costpage.js", "receiptpage.js", "renames.js", "explorer.js", "duplicatespage.js", "bindpage.js", "local.js", *ICONS, "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2", "fonts/OFL.txt", "fonts/OFL-NanumPen.txt"]
+FILES = ["app.css", "app.js", "vault.js", "ink.js", "office.js", "officepage.js", "repeat.js", "calendar.js", "weekly.js", "people.js", "costs.js", "receipts.js", "costpage.js", "receiptpage.js", "renames.js", "explorer.js", "dockpage.js", "duplicatespage.js", "bindpage.js", "local.js", *ICONS, "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2", "fonts/OFL.txt", "fonts/OFL-NanumPen.txt"]
 BG = "#F2F3EE"
 
 CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; "
@@ -44,7 +44,7 @@ def page() -> str:
     html = html.replace('content="width=device-width, initial-scale=1"',
                         'content="width=device-width, initial-scale=1, viewport-fit=cover"')
     # PC 에만 있는 단추(백업 파일·되살리기)는 뺀다. 자료 옮기기는 'PC와 주고받기'.
-    html = re.sub(r'\s*<button[^>]*id="(backup|restore)"[^>]*>[^<]*</button>', "", html)
+    html = re.sub(r'\s*<button[^>]*id="(backup|restore|dock|dock-mini)"[^>]*>[^<]*</button>', "", html)
     html = html.replace(">휴대폰과 주고받기<", ">PC와 주고받기<")
     html = html.replace('<script src="ink.js"></script>',
                         '<script src="local.js"></script>\n<script src="ink.js"></script>')

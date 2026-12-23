@@ -15,9 +15,11 @@
   <aside class="rail">
     <a class="brand" href="#/home">서무비서</a>
     <button class="search-open" id="palette-open" type="button"><span>검색</span><kbd>Ctrl K</kbd></button>
+    <button class="dock-open" id="dock-mini" type="button" title="화면에 붙이기 · 투명도" aria-label="화면에 붙이기 · 투명도" hidden><span>패널</span></button>
     <nav id="nav" aria-label="기능"></nav>
     <div class="rail-foot">
       <button type="button" id="theme" class="quiet"></button>
+      <button type="button" class="quiet" id="dock" hidden>화면에 붙이기 · 투명도</button>
       <button type="button" class="quiet" id="backup">자료 백업</button>
       <button type="button" class="quiet" id="restore">백업에서 되살리기</button>
       <button type="button" class="quiet" id="trash">지운 항목</button>
@@ -45,6 +47,7 @@
 <script src="renames.js"></script>
 <script src="explorer.js"></script>
 <script src="duplicatespage.js"></script>
+<script src="dockpage.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
