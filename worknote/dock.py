@@ -9,7 +9,8 @@ import threading
 import time
 
 WIDTHS, OPACITY = (320, 1000), (40, 100)      # 너무 옅으면 창을 잃어버린다
-DEFAULT = {"side": "", "width": 420, "reserve": True, "opacity": 100, "clear": True, "hide": False, "was": None}
+DEFAULT = {"side": "", "width": 420, "reserve": True, "opacity": 100, "clear": True, "hide": False, "key": "", "was": None}
+KEYS = ("S", "W", "Q")     # Ctrl+Alt 와 함께 누르는 글쇠
 TICK = 0.1
 LINE = 5                # 숨었을 때 화면 끝에 남는 줄의 두께
 DWELL, LINGER = 0.15, 0.5       # 줄에 이만큼 머물면 나오고, 창에서 벗어난 지 이만큼 지나면 숨는다
@@ -27,6 +28,8 @@ def clean(options: dict) -> dict:
     for key in ("reserve", "clear", "hide"):
         if isinstance(options.get(key), bool):
             out[key] = options[key]
+    if options.get("key") in KEYS:
+        out["key"] = options["key"]
     was = options.get("was")
     if isinstance(was, (list, tuple)) and len(was) == 4 and all(type(x) is int and abs(x) < 100000 for x in was) and was[2] - was[0] > 200 and was[3] - was[1] > 200:
         out["was"] = list(was)
@@ -54,6 +57,8 @@ class Dock:
         self.asks: queue.Queue = queue.Queue()
         self.starting = threading.Lock()
         self.thread: threading.Thread | None = None
+        self.hidden = False                     # 숨었거나 내려 두었다
+        self.call = threading.Event()           # 앞으로 나오라는 부탁
 
     def ready(self) -> bool:
         return sys.platform == "win32"
@@ -75,6 +80,13 @@ class Dock:
         if isinstance(got, Exception):
             raise ValueError(str(got)) from got
         return got
+
+    def show(self) -> bool:
+        """숨어 있는 패널을 앞으로 부른다. 숨은 패널이 없으면 False."""
+        if not self.hidden or self.thread is None or not self.thread.is_alive():
+            return False
+        self.call.set()
+        return True
 
     def close(self) -> None:
         """비워 둔 자리를 돌려준다."""
@@ -158,7 +170,8 @@ class _Panel:
             ("SetWindowPos", [hwnd, hwnd, *[c_int] * 4, wintypes.UINT], wintypes.BOOL), ("MonitorFromWindow", [hwnd, wintypes.DWORD], wintypes.HANDLE),
             ("MonitorFromRect", [rect, wintypes.DWORD], wintypes.HANDLE), ("GetMonitorInfoW", [wintypes.HANDLE, POINTER(Monitor)], wintypes.BOOL),
             ("GetWindowLongW", [hwnd, c_int], ctypes.c_long), ("SetWindowLongW", [hwnd, c_int, ctypes.c_long], ctypes.c_long),
-            ("GetAncestor", [hwnd, wintypes.UINT], hwnd),
+            ("GetAncestor", [hwnd, wintypes.UINT], hwnd), ("SetForegroundWindow", [hwnd], wintypes.BOOL), ("GetShellWindow", [], hwnd),
+            ("RegisterHotKey", [hwnd, c_int, wintypes.UINT, wintypes.UINT], wintypes.BOOL), ("UnregisterHotKey", [hwnd, c_int], wintypes.BOOL),
             ("SetLayeredWindowAttributes", [hwnd, wintypes.DWORD, ctypes.c_ubyte, wintypes.DWORD], wintypes.BOOL),
         ):
             call = getattr(user, name)
@@ -181,6 +194,7 @@ class _Panel:
         self.strip = None                       # 숨었을 때 줄이 남을 자리
         self.tucked = self.poked = False
         self.used = self.hover = 0.0
+        self.key, self.pressed, self.before = "", False, None       # 맡아 둔 단축키, 눌렸는지, 패널로 오기 전에 쓰던 창
         restarted = user.RegisterWindowMessageW("TaskbarCreated")
 
         @proc_type
@@ -191,6 +205,8 @@ class _Panel:
                 self.dirty = True
             elif msg == 0x0201:                 # 남은 줄을 눌렀다
                 self.poked = True
+            elif msg == 0x0312:                 # 단축키
+                self.pressed = True
             return user.DefWindowProcW(window, msg, w, low)
 
         self.proc = on_message                  # 창이 있는 동안 버려지지 않게
@@ -262,6 +278,9 @@ class _Panel:
             self.let_go()
         if self.window != window:
             self.window, self.options, self.look = window, dict(DEFAULT), (100, False)
+        if not self.listen(options["key"] if options["side"] else "") and not boot:
+            self.listen(self.options["key"] if self.options["side"] else "")
+            raise ValueError(f"Ctrl+Alt+{options['key']} 는 다른 프로그램이 쓰고 있습니다. 다른 키를 골라 주세요.")
         before, self.options = self.options, options
         self.tucked, self.used = False, time.monotonic()    # 바꾼 모습을 먼저 보여 주고 숨는다
         if not boot or before["was"]:
@@ -278,6 +297,38 @@ class _Panel:
         self.fade()
         self.dock.options = dict(self.options)
         return dict(self.options)
+
+    def listen(self, key: str) -> bool:
+        """어느 프로그램을 쓰고 있든 Ctrl+Alt+key 를 받는다. 다른 프로그램이 먼저 맡았으면 False."""
+        if key == self.key:
+            return True
+        if self.key:
+            self.user.UnregisterHotKey(self.own, 1)
+            self.key = ""
+        if key:
+            if not self.user.RegisterHotKey(self.own, 1, 0x4003, ord(key)):
+                return False
+            self.key = key
+        return True
+
+    def come(self) -> None:
+        """패널을 앞으로 부르고 바로 쓸 수 있게 한다."""
+        front = self.user.GetForegroundWindow()
+        if front and front != self.window:
+            self.before = front
+        if self.user.IsIconic(self.window):
+            self.user.ShowWindow(self.window, 9)
+        self.user.SetForegroundWindow(self.window)
+        self.poked = True
+
+    def leave(self) -> None:
+        """단축키를 다시 눌렀다: 숨기고 쓰던 창으로 돌아간다."""
+        if self.options["hide"]:
+            self.tucked, self.used = True, 0.0
+            back = self.before if self.before and self.user.IsWindow(self.before) and not self.user.IsIconic(self.before) else self.user.GetShellWindow()
+            self.user.SetForegroundWindow(back)
+        else:
+            self.user.ShowWindow(self.window, 6)
 
     def reserve(self, area: tuple | None) -> tuple | None:
         """화면 끝의 그 자리를 비워 받는다 (다른 창을 크게 해도 겹치지 않는다). None 이면 돌려준다."""
@@ -418,6 +469,13 @@ class _Panel:
 
     def tick(self) -> None:
         self.pump()
+        self.step()
+        self.dock.hidden = bool(self.window and self.options["side"] and (self.tucked or self.user.IsIconic(self.window)))
+
+    def step(self) -> None:
+        pressed, self.pressed = self.pressed, False
+        called = self.dock.call.is_set()
+        self.dock.call.clear()
         if not self.window:
             return
         if not self.user.IsWindow(self.window):
@@ -425,6 +483,11 @@ class _Panel:
             self.draw_line(False)
             self.window = None
             return
+        if self.options["side"] and (pressed or called):
+            if called or self.tucked or self.user.IsIconic(self.window) or not self.active():
+                self.come()
+            else:
+                self.leave()
         if self.user.IsIconic(self.window):     # 내려 둔 동안은 자리를 돌려준다
             self.reserve(None)
             self.draw_line(False)
@@ -465,7 +528,8 @@ class _Panel:
     def let_go(self) -> None:
         """맡던 창을 보통 창으로 돌려놓는다."""
         self.draw_line(False)
-        self.tucked = False
+        self.listen("")
+        self.tucked = self.dock.hidden = False
         if self.window and self.user.IsWindow(self.window):
             self.options = {**self.options, "hide": False}
             self.show(100)

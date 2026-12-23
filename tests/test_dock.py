@@ -22,7 +22,7 @@ EDGE = next((p for p in (os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge
 def test_options_are_checked():
     assert dock.clean({}) == dock.DEFAULT
     got = dock.clean({"side": "top", "width": 9999, "opacity": 3, "reserve": "x", "clear": False, "was": [1, 2, 3]})
-    assert got == {"side": "", "width": 1000, "reserve": True, "opacity": 40, "clear": False, "hide": False, "was": None}
+    assert got == {"side": "", "width": 1000, "reserve": True, "opacity": 40, "clear": False, "hide": False, "key": "", "was": None}
     assert dock.clean({"side": "left", "width": True, "was": [0, 0, 900, 700]}) == {**dock.DEFAULT, "side": "left", "was": [0, 0, 900, 700]}
 
 
@@ -84,6 +84,16 @@ def test_api(api, monkeypatch):
     assert json.loads(api.store.get_setting("dock"))["width"] == 500
     api.do_dock({"options": {"side": ""}, "mark": " #abcdefgh", "boot": True})      # 두 번째 창은 설정을 바꾸지 않는다
     assert json.loads(api.store.get_setting("dock"))["side"] == "left"
+
+
+def test_second_start_calls_the_hidden_panel(api):
+    from worknote import app as launcher
+
+    assert launcher.show_hidden(api.url) is False       # 숨은 패널이 없으면 창을 하나 더 연다
+    api.dock.hidden, api.dock.thread = True, threading.current_thread()
+    assert launcher.show_hidden(api.url) is True and api.dock.call.is_set()
+    api.dock.hidden, api.dock.thread = False, None
+    assert launcher.show_hidden("http://127.0.0.1:9/?t=x") is False
 
 
 def wait(ok, seconds=20):
@@ -281,7 +291,33 @@ def test_docks_a_real_window(api, tmp_path):
         assert clear(), behind()
         user.SetCursorPos(wide - 200, high // 2)
         assert wait(lambda: pixel() == [red] * 5, 5), behind()
-        ask(hide=False)
+
+        # 단축키와 다시 켜기: 숨은 패널을 불러 바로 쓰고, 다시 누르면 쓰던 창으로 돌아간다
+        def press(letter):
+            for k, up in ((0x11, 0), (0x12, 0), (ord(letter), 0), (ord(letter), 2), (0x12, 2), (0x11, 2)):
+                user.keybd_event(k, 0, up, 0)
+
+        sheet = find("RedPaper")[0]
+        assert user.RegisterHotKey(None, 9, 0x4003, ord("Q"))               # 다른 프로그램이 맡은 키
+        with pytest.raises(ApiError, match="다른 키"):
+            ask(key="Q")
+        user.UnregisterHotKey(None, 9)
+        ask(key="S")
+        assert wait(lambda: pixel() == [red] * 5, 8), behind()
+        for _ in range(2):
+            press("S")
+            assert wait(lambda: clear() and user.GetForegroundWindow() == hwnd, 5), behind()
+            time.sleep(1)
+            assert clear(), behind()            # 마우스가 밖에 있어도 쓰는 동안은 숨지 않는다
+            press("S")
+            assert wait(lambda: pixel() == [red] * 5 and user.GetForegroundWindow() == sheet, 5), behind()
+        assert wait(lambda: api.dock.hidden, 3)
+        from worknote import app as launcher
+        assert launcher.show_hidden(api.url) is True
+        assert wait(lambda: clear() and not api.dock.hidden, 5), behind()
+        press("S")
+        assert wait(lambda: pixel() == [red] * 5, 5), behind()
+        ask(hide=False, key="")
         assert wait(lambda: clear() and abs(work()[0] - free_now[0]) <= 2, 5), (behind(), free_now)
         first.kill()
 
