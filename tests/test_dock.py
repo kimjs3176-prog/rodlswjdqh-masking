@@ -202,24 +202,45 @@ def test_docks_a_real_window(api, tmp_path):
         assert r[2] - r[0] < width and abs(work()[0] - r[2]) <= 2 and abs(r[0]) <= 2, (r, work())
 
         # 다른 프로그램을 쓰는 동안: 비치다가 마우스를 올리면 또렷해진다
-        user.mouse_event.argtypes = [wintypes.DWORD] * 4 + [ctypes.c_size_t]
         user.WindowFromPoint.argtypes, user.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
         user.GetAncestor.argtypes, user.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
         red = 0x0000FF
 
-        def paper(geometry, full):              # 빨간 창을 띄우고 눌러서 그 프로그램을 쓰는 것처럼 한다
-            code = f"import tkinter as t; r=t.Tk(); r.title('RedPaper'); r.configure(bg='#ff0000'); r.geometry('{geometry}'); r.attributes('-fullscreen', {full}); r.attributes('-topmost', True); r.after(400, lambda: r.attributes('-topmost', False)); r.mainloop()"
-            p = subprocess.Popen([sys.executable, "-c", code], creationflags=0x08000000)       # 명령창이 딸려 나와 가리지 않게
+        user.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, wintypes.DWORD, ctypes.c_size_t]
+
+        def stack():                            # 보이는 창을 앞에서부터: 이름, 항상 위인지, 자리
+            out = []
+
+            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            def look(w, _):
+                if user.IsWindowVisible(wintypes.HWND(w)):
+                    t = ctypes.create_unicode_buffer(300)
+                    user.GetWindowTextW(wintypes.HWND(w), t, 300)
+                    out.append((t.value[-24:], bool(user.GetWindowLongW(w, -20) & 8), outer(w)))
+                return True
+            user.EnumWindows(look, 0)
+            return out[:12]
+
+        def paper(geometry, full):              # 빨간 창을 띄워 그 프로그램을 쓰는 것처럼 한다
+            code = f"import tkinter as t; r=t.Tk(); r.title('RedPaper'); r.configure(bg='#ff0000'); r.geometry('{geometry}'); r.attributes('-fullscreen', {full}); r.mainloop()"
+            p = subprocess.Popen([sys.executable, "-c", code], creationflags=0x08000000)
             others.append(p)
             assert wait(lambda: find("RedPaper"))
             time.sleep(1)
+            sheet = find("RedPaper")[0]
             user.SetCursorPos(wide - 200, high // 2)
-            user.mouse_event(2, 0, 0, 0, 0)
-            user.mouse_event(4, 0, 0, 0, 0)
-            time.sleep(0.5)
-            t = ctypes.create_unicode_buffer(300)
-            user.GetWindowTextW(wintypes.HWND(user.GetForegroundWindow()), t, 300)
-            assert t.value == "RedPaper", t.value       # 빌드 컴퓨터에 원래 떠 있는 창보다 앞에 있어야 한다
+
+            def use():
+                user.SetWindowPos(sheet, -1, 0, 0, 0, 0, 0x13)              # 빌드 컴퓨터에 원래 떠 있는 창보다 앞에
+                user.keybd_event(0x12, 0, 0, 0)                             # Alt 를 눌러야 다른 프로그램을 앞으로 부를 수 있다
+                user.SetForegroundWindow(sheet)
+                user.keybd_event(0x12, 0, 2, 0)
+                time.sleep(0.2)
+                return user.GetForegroundWindow() == sheet
+            assert wait(use, 8), stack()
+            if not full:
+                user.SetWindowPos(sheet, hwnd, 0, 0, 0, 0, 0x13)            # 패널 바로 뒤에
             return p
 
         def under():                            # 패널 한가운데를 누르면 눌리는 창
@@ -232,7 +253,7 @@ def test_docks_a_real_window(api, tmp_path):
                 t = ctypes.create_unicode_buffer(300)
                 user.GetWindowTextW(wintypes.HWND(w), t, 300)
                 names.append(t.value)
-            return pixel(), names, seen(hwnd), work(), api.dock.options
+            return pixel(), names, seen(hwnd), work(), stack()
 
         def clear():                            # 바탕색이 그대로 보인다. 너비가 바뀌면 몇 점은 글자나 메뉴 위에 놓인다
             return pixel().count(solid[0]) >= 3 and red not in pixel()
