@@ -710,6 +710,18 @@ class Api:
         except ValueError as e:
             raise ApiError(str(e)) from None
 
+    def do_photo_look(self, body):
+        """사진을 스캔본으로: 원본과 찾은 모서리, 보정한 모습."""
+        from . import photoscan
+
+        path = str(body.get("path") or "")
+        if not path.lower().endswith(photoscan.EXTS):
+            raise ApiError("이 기능에서 다룰 수 없는 파일입니다.")
+        try:
+            return photoscan.look(path, body.get("corners"), body.get("crop", True) is not False, str(body.get("mode") or ""), int(body.get("turn") or 0))
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+
     def do_doc_stop(self, _):
         self.jobs.stop()
         return {}
