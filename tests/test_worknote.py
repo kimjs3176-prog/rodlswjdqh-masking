@@ -1005,6 +1005,42 @@ def test_doc_locate_dropped_files(web, tmp_path):
     assert body["files"] == [None]
 
 
+def test_dropped_files_not_in_the_index(web, tmp_path, monkeypatch):
+    """색인을 만든 뒤에 생긴 파일, 사진 폴더의 파일, 아예 모르는 곳의 파일."""
+    from worknote import doctools, forms
+
+    monkeypatch.setattr(doctools.Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("OneDrive", raising=False)
+    monkeypatch.setattr(forms, "default_folder", lambda: str(tmp_path / "home" / "Documents" / "서식"))
+    root, shots = tmp_path / "찾을 곳", tmp_path / "home" / "Pictures" / "Screenshots"
+    for folder in (root, shots):
+        folder.mkdir(parents=True)
+
+    def ask(path):
+        st = path.stat()
+        return web("doc_locate", {"folders": [str(root)], "files": [{"name": path.name, "size": st.st_size, "mtime": st.st_mtime * 1000}]})[1]["files"][0]
+
+    (root / "먼저.jpg").write_bytes(b"1")
+    assert ask(root / "먼저.jpg")
+    for path in (root / "나중.jpg", shots / "화면.png"):
+        path.write_bytes(b"22")
+        assert ask(path)["path"] == str(path)
+    shutil.copy2(root / "나중.jpg", shots / "나중.jpg")
+    assert ask(root / "나중.jpg") is None                          # 어느 것인지 알 수 없다
+
+    api, kept = web.api, tmp_path / "home" / "Documents" / "서무비서 받은 파일"
+    first = api.do_doc_receive(b"photo", "a/사진.jpg", 1_700_000_000.5)
+    assert first["file"]["path"] == str(kept / "a_사진.jpg") and first["folder"] == str(kept)
+    assert abs((kept / "a_사진.jpg").stat().st_mtime - 1_700_000_000.5) < 1
+    assert api.do_doc_receive(b"photo", "a_사진.jpg")["file"]["path"] == first["file"]["path"]      # 같은 것은 또 만들지 않는다
+    assert api.do_doc_receive(b"other", "a_사진.jpg")["file"]["name"] == "a_사진 (2).jpg"
+    from worknote.server import ApiError
+
+    with pytest.raises(ApiError):
+        api.do_doc_receive(b"x", "나쁜.exe")
+    assert len(list(kept.iterdir())) == 2
+
+
 # ---------------------------------------------------------------- 문서 도구: 개인정보 가리기
 
 @pytest.fixture

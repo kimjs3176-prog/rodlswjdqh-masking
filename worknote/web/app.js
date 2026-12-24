@@ -10,10 +10,13 @@ let S = null;                                   // 받아 온 자료 전체
 const V = {                                     // 화면마다 기억할 것 (찾을 말, 고른 태그 등)
   notes: { q: '', tag: '' }, contacts: { q: '' }, meetings: { q: '' }, capture: 'notes', company: { text: '', result: null, running: false },
   files: { text: '', type: '모든 파일', period: '', content: false, sort: 'new', limit: 200, hits: [], deep: [], total: 0, counts: {}, indexed: 0, building: false, note: '', running: false, job: null },
-  forms: { q: '', group: '', open: null },
-  tools: { tab: 'shrink',
+  forms: { tab: 'forms', q: '', group: '', open: null },
+  image: { tab: 'image' },
+  tools: { tab: 'edit',
+    image: { files: [], running: false, job: null, open: null },
     mask: { files: [], kinds: null, running: false, job: null, open: null },
     shrink: { files: [], mode: 'standard', target: 10, skip: true, running: false, job: null, open: null },
+    hwp: { files: [], mode: 'standard', target: 10, skip: true, running: false, job: null, open: null },
     bind: { files: [], mode: 'join', every: 1, name: '', made: null, running: false, job: null, open: null },
     photo: { files: [], mode: 'color', output: 'pdf', crop: true, name: '', made: null, running: false, job: null, open: null },
     edit: { files: [], running: false, job: null, open: null } },
@@ -32,14 +35,14 @@ const ICONS = {
   more: '<circle cx="5.500" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.500" cy="12" r="1"/>',
   cost: '<rect x="5" y="3.500" width="14" height="17" rx="1.500"/><path d="M8 7h8v3H8zM8.500 13.500h.01M12 13.500h.01M15.500 13.500h.01M8.500 17h.01M12 17h.01M15.500 17h.01"/>',
   receipt: '<path d="M6 3.500v17l2-1.300 2 1.300 2-1.300 2 1.300 2-1.300 2 1.300v-17z"/><path d="M9 8h6M9 11.500h6M9 15h3"/>',
+  image: '<rect x="4" y="5" width="16" height="14" rx="1.500"/><circle cx="9" cy="10" r="1.500"/><path d="m5 17.500 4.500-4 3 2.500 3.500-4 3.500 3.500"/>',
   mask: '<path d="M12 3.500 5 6v5.500c0 4.300 2.900 7.300 7 9 4.100-1.700 7-4.700 7-9V6z"/><path d="M8.500 11.500h7"/>',
-  edit: '<path d="M18 11V8l-4-4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4"/><path d="m12.500 20 .5-2.500 5-5 2 2-5 5z"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
 const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['cost', '산출내역서'], ['receipt', '출장 증빙'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'],
-  ['files', '파일 찾기'], ['forms', '서식'], ['mask', '개인정보 가리기'], ['edit', 'PDF 편집'], ['tools', '문서 도구']]
+  ['files', '파일 찾기'], ['forms', '한글 도구'], ['tools', 'PDF 도구'], ['image', '이미지 편집'], ['mask', '개인정보 가리기']]
   .filter(([key]) => !MOBILE || ['home', 'notes', 'contacts', 'meetings', 'office'].includes(key));      // 나머지는 PC 에서만. 휴대폰은 아래 탭이 좁아 산출내역서를 ‘도구’ 안에 둔다
-const OWN = MOBILE ? [] : ['cost', 'receipt', 'mask', 'edit'];      // 사무 도구·문서 도구의 탭이지만 할 일이 많아 메뉴에 따로 낸 것
+const OWN = MOBILE ? [] : ['cost', 'receipt'];      // 사무 도구의 탭이지만 할 일이 많아 메뉴에 따로 낸 것
 const tabKeys = (tabs) => Object.keys(tabs).filter((key) => !OWN.includes(key));
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'orange', 'lilac'];
 const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', orange: '살구', lilac: '보라' };
@@ -345,10 +348,10 @@ const sorted = {
   contacts: () => [...S.contacts].sort((a, b) => b.favorite - a.favorite || a.name.localeCompare(b.name, 'ko') || a.id - b.id),
   meetings: () => [...S.meetings].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id),
 };
-const navBusy = (key) => (key === 'tools' ? tabKeys(DOC_TOOLS).some((k) => V.tools[k].running) : !!V.tools[key]?.running);      // 처리 중인 문서가 있는 메뉴
+const navBusy = (key) => (TOOL_GROUPS[key]?.tabs || [key]).some((k) => V.tools[k]?.running);      // 처리 중인 문서가 있는 메뉴
 const openTasks = () => S.actions.filter((a) => !a.done);
 
-const MORE = MOBILE ? [] : ['cost', 'receipt', 'mask', 'edit', 'office', 'company', 'forms', 'tools'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
+const MORE = MOBILE ? [] : ['cost', 'receipt', 'office', 'company', 'forms', 'tools', 'image', 'mask'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
 function openMore(e) {
   const now = route().page, { dock_ok: dock } = S;
   openMenu(e.currentTarget, [...PAGES.filter(([key]) => MORE.includes(key)).map(([key, label]) => ({ label, hint: key === now ? '보는 중' : key === 'forms' && S.forms?.new.length ? `새 서식 ${S.forms.new.length}` : '', run: () => go(key) })),
@@ -358,7 +361,7 @@ function drawNav() {
   const { page } = route();
   const counts = { home: openTasks().length, notes: S.notes.length, contacts: S.contacts.length, meetings: openTasks().filter((a) => a.meeting_id).length, forms: S.forms?.new.length };
   fill($('#nav'), ...PAGES.map(([key, label]) => h('a', { href: `#/${key}`, class: MORE.includes(key) ? 'more-page' : null, 'aria-current': key === page ? 'page' : null, title: key === 'home' ? '숫자는 남은 할 일' : key === 'meetings' ? '숫자는 회의에서 정한 일 중 남은 것' : key === 'forms' && counts.forms ? '숫자는 새로 들어온 서식' : label },
-    icon(key), h('span', { class: 'label' }, label), counts[key] ? h('span', { class: 'count' }, counts[key]) : null, navBusy(key) ? h('span', { class: 'busy-dot', title: '처리 중' }) : null)),
+    icon(key), h('span', { class: 'label' }, label), counts[key] ? h('span', { class: 'count' }, counts[key]) : null, navBusy(key) ? busyDot() : null)),
     MORE.length ? h('button', { type: 'button', class: 'nav-more', 'aria-haspopup': 'menu', 'aria-current': MORE.includes(page) ? 'page' : null, onclick: openMore }, icon('more'), h('span', { class: 'label' }, '더보기')) : null);
 }
 function render() {
@@ -370,7 +373,7 @@ function render() {
   if (page !== 'forms') V.forms.open = null;
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)[1]} · 서무비서`;
-  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, cost: () => officePage('cost'), receipt: () => officePage('receipt'), office: () => officePage(), company: companyPage, files: filesPage, forms: formsPage, mask: () => toolsPage('mask'), edit: () => toolsPage('edit'), tools: () => toolsPage() })[page](id);
+  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, cost: () => officePage('cost'), receipt: () => officePage('receipt'), office: () => officePage(), company: companyPage, files: filesPage, forms: () => (V.forms.tab === 'forms' ? formsPage() : toolsPage('forms')), tools: () => toolsPage('tools'), image: () => toolsPage('image'), mask: () => toolsPage('mask') })[page](id);
 }
 
 // 목록 + 편집 화면의 틀
@@ -1350,8 +1353,9 @@ function filesPage() {
       { label: '다른 폴더로 옮기기', run: () => moveFile(fs, left) }, { label: '잘라내기', key: 'Ctrl+X', run: () => toClipboard(fs, left) }, { label: '복사', key: 'Ctrl+C', run: () => toClipboard(fs, left, true) },
       { label: '경로 복사', run: () => copy(fs.map((x) => x.path).join('\n'), '경로를') },
       one ? { label: pins().includes(f.path) ? '고정 풀기' : '자주 쓰는 파일로 고정', run: () => pin(f) } : undefined, null,
-      one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, one && fits('shrink', f.name) ? { label: '용량 줄이기', run: () => sendToTool('shrink', f.path) } : undefined, fs.every((x) => fits('bind', x.name)) ? { label: one ? 'PDF 합치기·나누기' : 'PDF로 합치기', run: () => sendToTool('bind', fs.map((x) => x.path)) } : undefined,
+      one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, one && shrinkerOf(f.name) ? { label: '용량 줄이기', run: () => sendToTool(shrinkerOf(f.name), f.path) } : undefined, fs.every((x) => fits('bind', x.name)) ? { label: one ? 'PDF 합치기·나누기' : 'PDF로 합치기', run: () => sendToTool('bind', fs.map((x) => x.path)) } : undefined,
       one && fits('edit', f.name) ? { label: 'PDF 편집', run: () => sendToTool('edit', f.path) } : undefined,
+      one && fits('image', f.name) ? { label: '이미지 편집', run: () => sendToTool('image', f.path) } : undefined,
       fs.every((x) => fits('photo', x.name)) ? { label: '스캔본으로 보정', run: () => sendToTool('photo', fs.map((x) => x.path)) } : undefined,
       { label: '휴지통으로', key: 'Delete', danger: true, run: () => trashFile(fs, left) },
     ].filter((it, i, all) => it !== undefined && (it || all.slice(0, i).some(Boolean))), box);
@@ -1395,7 +1399,7 @@ function filesPage() {
         h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
         h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', 'aria-label': `${f.name} 옮기기`, onclick: () => moveFile([f], left) }, '옮기기'),
         fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
-        fits('shrink', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null,
+        shrinkerOf(f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '이 파일의 용량을 줄입니다', onclick: () => sendToTool(shrinkerOf(f.name), f.path) }, '용량 줄이기') : null,
         h('button', { class: 'btn ghost danger', type: 'button', title: 'Windows 휴지통으로 옮깁니다', 'aria-label': `${f.name} 삭제`, onclick: () => trashFile([f], left) }, '삭제'),
         h('button', { class: 'btn ghost more-acts', type: 'button', 'aria-haspopup': 'menu', title: '더 보기', 'aria-label': `${f.name} 더 보기`, onclick: (e) => { const at = e.currentTarget.getBoundingClientRect(); menuFor(box, f, at.right - 220, at.bottom + 4); } }, '⋯')));
     dragFile(box, () => { clearTimeout(slow); return together(f); }, left);
@@ -1581,7 +1585,7 @@ function filesPage() {
       h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
       h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', onclick: () => moveFile([f], left) }, '옮기기'),
       fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
-      fits('shrink', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null);
+      shrinkerOf(f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '이 파일의 용량을 줄입니다', onclick: () => sendToTool(shrinkerOf(f.name), f.path) }, '용량 줄이기') : null);
     fill(body, tools, ...parts.filter(Boolean));
     body.scrollTop = 0;
     body.querySelector('mark')?.scrollIntoView({ block: 'center' });   // 찾은 말이 있는 곳으로
@@ -1722,18 +1726,18 @@ function formsPage() {
   }, '사본을 둘 폴더 고르기', '이 폴더에 두기') }, '바꾸기');
 
   fill(main, h('div', { class: 'page' },
-    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '서식')),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, TOOL_GROUPS.forms.title)),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, '공공기관용 한글(hwpx) 서식입니다. 사본을 만들어 쓰므로 원본은 바뀌지 않습니다.')), saveAll),
-    input, chips,
+    groupTabs('forms'), h('div', { id: 'tool-panel', role: 'tabpanel', 'aria-labelledby': 'tab-forms' }, input, chips,
     h('div', { class: 'form-bar' }, status, h('p', { class: 'status form-folder' }, `사본을 두는 곳: ${S.forms.folder} `, folder)),
-    grid, pane));
+    grid), pane));
   document.body.classList.remove('previewing');
   draw();
   const again = all.find((f) => f.file === view.open);
   if (again) { show(again); grid.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' }); }
 }
 
-// ====================================================================== 문서 도구 (개인정보 가리기 · 용량 줄이기)
+// ====================================================================== 문서를 다루는 도구 (한글 도구 · PDF 도구 · 이미지 편집 · 개인정보 가리기)
 
 const SHRINK_MODES = [
   ['quality', '화질 우선', '인쇄해도 또렷하게 (300 dpi)'],
@@ -1746,19 +1750,29 @@ const MASK_EXTS = ['.pdf', '.hwpx', '.xlsx', '.xlsm', '.docx', '.docm', '.pptx',
 const DOC_TOOLS = {
   mask: { title: '개인정보 가리기', exts: MASK_EXTS, word: 'PDF·한글·엑셀·워드·파워포인트',
     intro: '주민등록번호·전화번호·계좌번호 같은 개인정보를 찾아 지웁니다. 가린 글자는 복사·검색으로도 되살릴 수 없습니다.' },
-  shrink: { title: '용량 줄이기', exts: ['.hwpx', '.pdf'], word: '한글(hwpx)·PDF',
-    intro: '한글(hwpx)·PDF 문서 속 큰 그림을 문서에 보이는 크기에 맞춰 줄여, 메일로 보내기 쉬운 용량으로 만듭니다.' },
-  bind: { title: 'PDF 합치기·나누기', exts: ['.pdf', '.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff'], word: 'PDF·사진',
+  shrink: { title: 'PDF 용량 줄이기', tab: '용량 줄이기', exts: ['.pdf'], word: 'PDF',
+    intro: 'PDF 속 큰 그림을 쪽에 보이는 크기에 맞춰 줄여, 메일로 보내기 쉬운 용량으로 만듭니다.' },
+  hwp: { title: '한글 용량 줄이기', tab: '용량 줄이기', exts: ['.hwpx'], word: '한글(hwpx)',
+    intro: '한글(hwpx) 문서 속 큰 그림을 문서에 보이는 크기에 맞춰 줄여, 메일로 보내기 쉬운 용량으로 만듭니다.' },
+  bind: { title: 'PDF 합치기·나누기', tab: '합치기·나누기', exts: ['.pdf', '.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff'], word: 'PDF·사진',
     intro: '여러 PDF와 사진을 하나로 묶고, 필요한 쪽만 뽑거나 여러 파일로 나눕니다.' },
-  photo: { title: '사진을 스캔본으로', exts: ['.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp'], word: '사진(JPG·PNG 등)',
+  photo: { title: '사진을 스캔본으로', tab: '사진을 스캔본으로', exts: ['.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp'], word: '사진(JPG·PNG 등)',
     intro: '휴대전화로 찍은 문서를 반듯하게 펴고 그늘을 걷어 내, 스캔한 것처럼 만듭니다.' },
-  edit: { title: 'PDF 편집', exts: ['.pdf'], word: 'PDF',
+  image: { title: '이미지 편집', tab: '편집', exts: ['.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp'], word: '사진·그림(JPG·PNG 등)',
+    intro: '사진과 그림을 자르고 돌리고 반듯하게 펴며, 밝기를 맞추고 글·표시·도장을 넣거나 일부를 가립니다.' },
+  edit: { title: 'PDF 편집', tab: '편집', exts: ['.pdf'], word: 'PDF',
     intro: '쪽을 옮기고 돌리고 빼며, 글·표시·도장을 넣고 있던 글을 고치거나 지웁니다.' },
+};
+const TOOL_GROUPS = {                           // 메뉴 하나에 탭으로 모은 도구. forms(서식)만 DOC_TOOLS 밖의 화면이다
+  forms: { title: '한글 도구', tabs: ['forms', 'hwp'] },
+  tools: { title: 'PDF 도구', tabs: ['edit', 'bind', 'shrink'] },
+  image: { title: '이미지 편집', tabs: ['image', 'photo'] },
 };
 const pct = (before, after) => (before ? Math.round((1 - after / before) * 100) : 0);
 const sameFile = (a, b) => a.toLowerCase() === b.toLowerCase();
 const extOf = (name) => (name.includes('.') ? name.split('.').pop() : '').toLowerCase();
 const fits = (tool, name) => DOC_TOOLS[tool].exts.includes(`.${extOf(name)}`);
+const shrinkerOf = (name) => ['shrink', 'hwp'].find((tool) => fits(tool, name));      // 그 파일의 용량을 줄이는 도구
 const docRunning = () => Object.values(V.tools).some((t) => t.running);
 
 function oldFormat(names) {                      // 옛 형식이면 새 형식으로 저장하라고 알려 줄 말
@@ -1780,7 +1794,7 @@ function addDocs(tool, files, quiet) {
   return added;
 }
 
-async function sendToTool(tool, paths) {          // 파일 찾기에서 문서 도구로 넘긴다
+async function sendToTool(tool, paths) {          // 파일 찾기에서 도구로 넘긴다
   let r;
   try { r = await api('doc_files', { paths: [].concat(paths), exts: DOC_TOOLS[tool].exts }); } catch (e) { toast(e.message); return; }
   if (!r.files.length) { toast('파일을 찾을 수 없습니다'); return; }
@@ -1788,7 +1802,11 @@ async function sendToTool(tool, paths) {          // 파일 찾기에서 문서 
   addDocs(tool, r.files, true);
   openTool(tool);
 }
-function openTool(tool) { if (OWN.includes(tool)) go(tool); else { V.tools.tab = tool; go('tools'); } }
+function openTool(tool) {
+  const page = Object.keys(TOOL_GROUPS).find((key) => TOOL_GROUPS[key].tabs.includes(tool));
+  if (page) V[page].tab = tool;
+  go(page || tool);
+}
 
 // 맡긴 일을 서버에 보내고, 끝날 때까지 파일마다의 상태를 받아 온다
 async function runDocJob(view, tool, options, finished, targets = view.files) {
@@ -1817,26 +1835,23 @@ async function runDocJob(view, tool, options, finished, targets = view.files) {
   if (view.job === job) { view.running = false; view.redraw(); }
 }
 
-function toolsPage(own) {                        // own: 메뉴에 따로 낸 도구. 탭 없이 그것만 보인다
-  const tab = own || V.tools.tab;
-  const tabs = own ? null : h('div', { class: 'tool-tabs', role: 'tablist', 'aria-label': '문서 도구' },
-    tabKeys(DOC_TOOLS).map((key) => h('button', { class: 'tool-tab', type: 'button', role: 'tab', id: `tab-${key}`, 'aria-selected': String(key === tab),
-      'aria-controls': 'tool-panel', tabindex: key === tab ? '0' : '-1',
-      onclick: () => { V.tools.tab = key; toolsPage(); },
-      onkeydown: (e) => {
-        if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-        const keys = tabKeys(DOC_TOOLS);
-        V.tools.tab = keys[(keys.indexOf(key) + (e.key === 'ArrowRight' ? 1 : keys.length - 1)) % keys.length];
-        toolsPage();
-        $(`#tab-${V.tools.tab}`)?.focus();
-      } },
-    DOC_TOOLS[key].title, V.tools[key].running ? h('span', { class: 'busy-dot', title: '처리 중' }) : null)));
-  const panel = h('div', own ? { id: 'tool-panel' } : { id: 'tool-panel', role: 'tabpanel', 'aria-labelledby': `tab-${tab}` });
+const busyDot = () => h('span', { class: 'busy-dot', title: '처리 중' });
+function groupTabs(page) {                      // 한 메뉴에 모은 도구들의 탭
+  const group = TOOL_GROUPS[page], now = V[page].tab;
+  const pick = (key) => { V[page].tab = key; V.forms.open = null; document.body.classList.remove('previewing'); (key === 'forms' ? formsPage : () => toolsPage(page))(); $(`#tab-${key}`)?.focus(); };
+  return h('div', { class: 'tool-tabs', role: 'tablist', 'aria-label': group.title }, group.tabs.map((key, i) => h('button', { class: 'tool-tab', type: 'button', role: 'tab', id: `tab-${key}`, 'aria-selected': String(key === now),
+    'aria-controls': 'tool-panel', tabindex: key === now ? '0' : '-1', onclick: () => pick(key),
+    onkeydown: (e) => { if (['ArrowLeft', 'ArrowRight'].includes(e.key)) pick(group.tabs[(i + (e.key === 'ArrowRight' ? 1 : group.tabs.length - 1)) % group.tabs.length]); } },
+  key === 'forms' ? '서식' : DOC_TOOLS[key].tab, V.tools[key]?.running ? busyDot() : null)));
+}
+function toolsPage(page) {                      // page: 도구를 모은 메뉴(TOOL_GROUPS)이거나, 혼자 한 메뉴인 도구
+  const group = TOOL_GROUPS[page], tab = group ? V[page].tab : page;
+  const panel = h('div', group ? { id: 'tool-panel', role: 'tabpanel', 'aria-labelledby': `tab-${tab}` } : { id: 'tool-panel' });
   fill(main, h('div', { class: 'page' },
-    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, own ? DOC_TOOLS[own].title : '문서 도구')),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, (group || DOC_TOOLS[page]).title)),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, DOC_TOOLS[tab].intro))),
-    tabs || [], panel));
-  ({ mask: maskPanel, shrink: shrinkPanel, bind: bindPanel, photo: photoPanel, edit: editPanel })[tab](panel);
+    group ? groupTabs(page) : [], panel));
+  ({ mask: maskPanel, edit: editPanel, bind: bindPanel, shrink: shrinkPanel, photo: photoPanel, image: imagePanel, hwp: (el) => shrinkPanel(el, 'hwp') })[tab](panel);
 }
 
 // 두 도구가 함께 쓰는 틀: 끌어다 놓는 곳, 도구 줄, 파일 목록
@@ -1847,31 +1862,35 @@ function docFrame(tool, panel, { options, buttons, row, summary, empty }) {
   const status = h('p', { class: 'status', 'aria-live': 'polite' });
   const clearBtn = h('button', { class: 'btn ghost', type: 'button', onclick: () => { view.files = []; view.open = null; draw(); } }, '목록 비우기');
   const add = (files) => { addDocs(tool, files); draw(); };
-  const drop = h('div', { class: 'dropzone', tabindex: '-1',
-    ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); },
-    ondragleave: () => drop.classList.remove('over'),
-    ondrop: async (e) => {
-      e.preventDefault(); drop.classList.remove('over');
-      if (view.running) { toast('처리가 끝난 뒤 넣어 주세요'); return; }
-      const files = [...e.dataTransfer.files];
-      const good = files.filter((f) => fits(tool, f.name));
-      if (!good.length) { toast(oldFormat(files.map((f) => f.name)) || `${cfg.word} 파일만 넣을 수 있습니다`); return; }
-      toast('파일 위치를 찾는 중…');
-      let r;
-      try { r = await api('doc_locate', { folders: folders(), files: good.map((f) => ({ name: f.name, size: f.size, mtime: f.lastModified })) }); } catch (err) { toast(err.message); return; }
-      const added = addDocs(tool, r.files.filter(Boolean), true);
-      const missing = r.files.filter((f) => !f).length;
-      const skipped = files.length - good.length;
-      toast([added ? `파일 ${added}개를 넣었습니다` : '',
-        missing ? `${missing}개는 위치를 찾지 못했습니다. ‘파일 고르기’로 넣어 주세요 (파일 찾기에 그 폴더를 추가하면 끌어다 놓기로도 됩니다)` : '',
-        skipped ? `다룰 수 없는 파일 ${skipped}개는 뺐습니다` : ''].filter(Boolean).join(' · ') || '새로 넣은 파일이 없습니다', null, null, missing || skipped ? 7000 : 0);
-      draw();
-    } },
+  const drop = h('div', { class: 'dropzone', tabindex: '-1' },
   h('strong', null, `${cfg.word} 파일을 여기에 끌어다 놓으세요`),
   h('span', null, '여러 파일을 한꺼번에 놓아도 됩니다. 원본은 그대로 두고 결과를 따로 저장합니다.'),
   h('div', { class: 'chips', style: 'justify-content:center' },
     h('button', { class: 'btn', type: 'button', onclick: () => pickDocs(add, false, tool) }, '파일 고르기'),
     h('button', { class: 'btn ghost', type: 'button', onclick: () => pickDocs(add, true, tool) }, '폴더째 넣기')));
+  // 점선 칸뿐 아니라 목록 위에 놓아도 받는다. 목록에서 차례를 바꾸려고 끄는 것(파일이 아님)은 건드리지 않는다
+  const hasFiles = (e) => [...e.dataTransfer?.types || []].includes('Files');
+  panel.addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); drop.classList.add('over'); } });
+  panel.addEventListener('dragleave', (e) => { if (!panel.contains(e.relatedTarget)) drop.classList.remove('over'); });
+  panel.addEventListener('drop', async (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); drop.classList.remove('over');
+    if (view.running) { toast('처리가 끝난 뒤 넣어 주세요'); return; }
+    const files = [...e.dataTransfer.files], good = files.filter((f) => fits(tool, f.name));
+    if (!good.length) { toast(oldFormat(files.map((f) => f.name)) || (files.length ? `${cfg.word} 파일만 넣을 수 있습니다` : '파일을 받지 못했습니다. 바탕 화면 같은 폴더에 저장한 뒤 넣어 주세요')); return; }
+    toast('파일을 넣는 중…');
+    let found = [];
+    try { found = (await api('doc_locate', { folders: folders(), files: good.map((f) => ({ name: f.name, size: f.size, mtime: f.lastModified })) })).files; } catch (err) { if (err.offline) { toast(err.message); return; } }
+    let copies = 0, folder = '', trouble = '';
+    for (const [i, f] of good.entries()) {        // 위치를 모르면 내용을 받아 사본으로 넣는다
+      if (found[i]) continue;
+      try { const r = await api(`doc_receive?name=${encodeURIComponent(f.name)}&mtime=${f.lastModified}`, null, f); found[i] = r.file; folder = r.folder; copies++; } catch (err) { trouble = `‘${f.name}’: ${err.message}`; }
+    }
+    const added = addDocs(tool, found.filter(Boolean), true), skipped = files.length - good.length;
+    toast([added ? `파일 ${added}개를 넣었습니다` : trouble ? '' : '새로 넣은 파일이 없습니다', added && copies ? `${copies === added ? '' : `그중 ${copies}개는 `}원래 폴더를 알 수 없어 ‘서무비서 받은 파일’ 폴더에 사본을 두었습니다. 결과도 그 폴더에 저장합니다` : '', trouble,
+      skipped ? `다룰 수 없는 파일 ${skipped}개는 뺐습니다` : ''].filter(Boolean).join(' · '), added && copies ? '폴더 열기' : null, added && copies ? () => api('open', { path: folder }).catch((err) => toast(err.message)) : null, copies || skipped || trouble ? 9000 : 0);
+    if (list.isConnected) draw(); else view.redraw?.();
+  });
 
   function draw() {
     clearBtn.hidden = !!view.running || !view.files.length;
@@ -1880,7 +1899,7 @@ function docFrame(tool, panel, { options, buttons, row, summary, empty }) {
     status.textContent = summary();
     fill(list, ...(view.files.length ? view.files.map((f) => row(f, draw)) : [h('div', { class: 'empty' }, ...empty)]));
   }
-  view.redraw = () => { if (list.isConnected) draw(); const dot = $(`#tab-${tool}`); if (dot && !!dot.querySelector('.busy-dot') !== !!view.running) toolsPage(); if (document.querySelectorAll('#nav .busy-dot').length !== PAGES.filter(([key]) => navBusy(key)).length) drawNav(); };
+  view.redraw = () => { if (list.isConnected) draw(); const dot = $(`#tab-${tool}`); if (dot && !!dot.querySelector('.busy-dot') !== !!view.running) { if (view.running) dot.append(busyDot()); else dot.querySelector('.busy-dot').remove(); } if (document.querySelectorAll('#nav .busy-dot').length !== PAGES.filter(([key]) => navBusy(key)).length) drawNav(); };
   fill(panel, drop, options.el, h('div', { class: 'tool-bar' }, status, h('span', { class: 'grow' }), ...buttons.extra || [], clearBtn, ...buttons.el), list);
   draw();
 }
@@ -2147,8 +2166,8 @@ function pickOnPages(f, redraw) {
 
 // ---------------------------------------------------------------------- 용량 줄이기 (한글·PDF)
 
-function shrinkPanel(panel) {
-  const view = V.tools.shrink;
+function shrinkPanel(panel, tool = 'shrink') {   // tool: shrink(PDF) 나 hwp(한글). 줄이는 일은 프로그램이 확장자를 보고 나눈다
+  const view = V.tools[tool];
   const modes = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': '줄이는 방식' });
   const targetInput = h('input', { class: 'input mb', type: 'number', min: '0.5', step: '0.5', value: view.target, 'aria-label': '목표 용량 (MB)',
     oninput: (e) => { view.target = e.target.value; } });
@@ -2205,8 +2224,8 @@ function shrinkPanel(panel) {
       done.length ? `줄인 파일 ${done.length}개: ${size(before)} → ${size(after)} (−${pct(before, after)}%)` : '',
       bad ? `오류 ${bad}개` : ''].filter(Boolean).join(' · ');
   };
-  docFrame('shrink', panel, { options, buttons, row, summary,
-    empty: [h('strong', null, '줄일 한글(hwpx)이나 PDF 파일을 넣어 주세요'), '사진이 많이 들어간 문서일수록 많이 줄어듭니다. 원본은 그대로 두고 ‘이름_용량줄임’ 으로 따로 저장합니다.'] });
+  docFrame(tool, panel, { options, buttons, row, summary,
+    empty: [h('strong', null, `줄일 ${DOC_TOOLS[tool].word} 파일을 넣어 주세요`), '사진이 많이 들어간 문서일수록 많이 줄어듭니다. 원본은 그대로 두고 ‘이름_용량줄임’ 으로 따로 저장합니다.'] });
 }
 
 function pickDocs(done, wholeFolder, tool) {    // 폴더를 돌아다니며 파일을 골라 넣는다
@@ -2325,7 +2344,7 @@ function openPalette() {
     { kind: '도구', title: '겹치는 연락처 합치기 (중복 정리)', run: () => { go('contacts'); requestAnimationFrame(() => mergeContacts()); } },
     { kind: '이동', title: '포스트잇 판', run: () => { S.settings.note_view = 'board'; setting('note_view', 'board').catch(() => {}); go('notes'); } },
     { kind: '만들기', title: '새 회의록', run: async () => { const d = new Date(); go('meetings', (await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
-    ...(MOBILE ? [] : tabKeys(DOC_TOOLS).map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, run: () => openTool(key) }))),
+    ...(MOBILE ? [] : [{ kind: '도구', title: '한글 서식', run: () => openTool('forms') }, ...Object.keys(DOC_TOOLS).filter((key) => key !== 'mask').map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, run: () => openTool(key) }))]),
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),
     ...tabKeys(OFFICE_TABS).map((key) => ({ kind: '도구', title: OFFICE_TABS[key].find, run: () => openOffice(key) })),
     { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', run: () => openWeekly() },
@@ -2347,7 +2366,7 @@ function openPalette() {
     for (const m of sorted.meetings()) if (matches(textOf(m, ['title', 'date', 'place', 'attendees', 'agenda', 'content', 'decisions']), q)) out.push({ kind: '회의록', title: m.title || '제목 없는 회의', desc: dayLabel(m.date), run: () => go('meetings', m.id) });
     for (const a of S.actions) if (matches(`${a.task} ${a.owner}`, q)) out.push({ kind: '할 일', title: a.task, desc: [a.owner, a.done ? '완료' : ''].filter(Boolean).join(' · '), run: () => (a.meeting_id ? go('meetings', a.meeting_id) : go('home')) });
     out.sort((x, y) => matches(y.title, q) - matches(x.title, q));      // 이름·제목에 맞는 것을 먼저 (나머지 순서는 그대로)
-    for (const f of S.forms?.list || []) if (matches(formText(f), q)) out.push({ kind: '서식', title: f.name, desc: f.desc, run: () => { Object.assign(V.forms, { q: '', group: '', open: f.file }); go('forms'); } });
+    for (const f of S.forms?.list || []) if (matches(formText(f), q)) out.push({ kind: '서식', title: f.name, desc: f.desc, run: () => { Object.assign(V.forms, { tab: 'forms', q: '', group: '', open: f.file }); go('forms'); } });
     if (!MOBILE) out.push({ kind: '파일', title: `‘${q.trim()}’ 파일 찾기`, desc: '내 PC 에서', run: () => { Object.assign(V.files, { text: q.trim(), hits: [], deep: [], limit: 200 }); go('files'); } });
     return out.slice(0, 40);
   };
@@ -2555,7 +2574,7 @@ $('#theme').addEventListener('click', toggleTheme);
 $('#backup')?.addEventListener('click', openBackup);
 $('#restore')?.addEventListener('click', restoreBackup);
 $('#about').addEventListener('click', () => (MOBILE ? openTransfer() : openUpdate()));
-window.addEventListener('beforeunload', (e) => { if (docRunning()) e.preventDefault(); });     // 문서 도구가 처리 중일 때 닫으면 묻는다
+window.addEventListener('beforeunload', (e) => { if (docRunning()) e.preventDefault(); });     // 문서를 처리하는 중일 때 닫으면 묻는다
 window.addEventListener('dragover', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });    // 창 아무 데나 놓아도 파일이 브라우저로 열리지 않게
 window.addEventListener('drop', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });
 $('#transfer').addEventListener('click', openTransfer);

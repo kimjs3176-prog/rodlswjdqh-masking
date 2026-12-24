@@ -15,6 +15,7 @@ import secrets
 import shutil
 import tempfile
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, wait
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
@@ -888,11 +889,15 @@ class Jobs:
         return bool(self.job and not self.job["done"])
 
 
+RECEIVED = "서무비서 받은 파일"
+
+
 def locate(index, folders: list[str], files: list[dict], wait: float = 5.0) -> list[str | None]:
     """창에 끌어다 놓은 파일의 위치를 찾는다.
 
     브라우저 창은 놓은 파일의 경로를 알려 주지 않는다. 그래서 파일 찾기 색인에서 이름·크기·고친 때가
-    같은 파일을 찾는다. 하나로 정해지지 않으면 None.
+    같은 파일을 찾는다. 색인을 만든 뒤에 생긴 파일은 아는 폴더들에서 바로 찾아본다. 하나로 정해지지 않으면 None
+    (그때는 화면이 receive 로 내용을 보낸다).
     """
     if folders:
         index.ensure(folders)
@@ -909,6 +914,57 @@ def locate(index, folders: list[str], files: list[dict], wait: float = 5.0) -> l
         same = [e for e in by_name.get(str(f.get("name", "")), []) if e[3] == size]
         if mtime:                               # 이름·크기가 같은 다른 사본을 잘못 고르지 않게 고친 때까지 맞춘다
             same = [e for e in same if abs(e[4] - mtime) < 2.5]
-        path = os.path.join(dirs[same[0][2]], same[0][1]) if len(same) == 1 else None
-        out.append(path if path and Path(path).is_file() else None)
+        found = {os.path.join(dirs[e[2]], e[1]) for e in same}
+        found = {p for p in found if os.path.isfile(p)}
+        if not found and mtime:
+            found = _fresh(str(f.get("name", "")), size, mtime, [*dirs, *_picture_folders()])
+        out.append(found.pop() if len(found) == 1 else None)
     return out
+
+
+def _picture_folders() -> list[str]:
+    """사진이 흔히 있는 곳. 파일 찾기의 기본 폴더에는 들어 있지 않다."""
+    roots = [Path.home(), *([Path(os.environ["OneDrive"])] if os.environ.get("OneDrive") else [])]
+    return [str(r / n / s) if s else str(r / n) for r in roots for n in ("Pictures", "사진") for s in ("", "Screenshots", "스크린샷", "Camera Roll", "카메라 앨범") if (r / n / s).is_dir()]
+
+
+def _fresh(name: str, size: int, mtime: float, folders: list[str]) -> set[str]:
+    if not name or os.path.basename(name) != name or name in (".", ".."):
+        return set()
+    out, until = set(), time.monotonic() + 3        # 느린 공유 폴더에서 오래 붙들리지 않게
+    for folder in dict.fromkeys(folders):
+        if time.monotonic() > until:
+            return set()                        # 다 보지 못했으면 다른 사본이 있는지 알 수 없다
+        path = os.path.join(folder, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if st.st_size == size and abs(st.st_mtime - mtime) < 2.5:
+            out.add(path)
+    return out
+
+
+def receive(data: bytes, name: str, mtime: float = 0) -> str:
+    """위치를 알 수 없는 놓은 파일을 '서무비서 받은 파일' 폴더에 사본으로 둔다. 똑같은 사본이 있으면 그것을 쓴다."""
+    from .forms import _copy_new, default_folder, safe_name
+
+    if not name.lower().endswith(tuple({e for exts in TOOLS.values() for e in exts})):
+        raise ValueError("이 기능에서 다룰 수 없는 파일입니다.")
+    folder, plain = Path(default_folder()).parent / RECEIVED, Path(safe_name(name))
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            made, n = Path(tmp) / "file", 1
+            made.write_bytes(data)
+            while True:
+                dest = folder / f"{plain.stem}{f' ({n})' if n > 1 else ''}{plain.suffix}"
+                if dest.is_file() and dest.stat().st_size == len(data) and dest.read_bytes() == data:
+                    return str(dest)
+                if _copy_new(made, dest):
+                    if mtime > 0:
+                        os.utime(dest, (mtime, mtime))
+                    return str(dest)
+                n += 1
+    except OSError as e:
+        raise ValueError(f"파일을 받아 두지 못했습니다. ‘파일 고르기’로 넣어 주세요. ({e.strerror or e})") from None
