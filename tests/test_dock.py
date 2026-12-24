@@ -83,13 +83,14 @@ def test_notices_a_drag(steps, dropped, monkeypatch):
     monkeypatch.setattr(dock.time, "monotonic", lambda: clock[0])
     p.user, p.window, p.rest, p.grab, p.big, p.moved, p.used_it, p.freed, p.at, p.still = type("User", (), {"IsZoomed": lambda self, w: False})(), 1, None, None, False, False, False, 0.0, [], (None, 0.0)
     p.rect, p.held, p.mouse, p.active, p.scale = lambda: rects[state["rect"]], lambda: state["held"], lambda: (state["x"], 60), lambda: True, lambda: 1.0
-    seen = 0
+    seen = []
     for times, rect, held, x in steps:
         state.update(rect=rect, held=held, x=x)
         for _ in range(times):
-            seen += p.follow()
+            if p.follow():
+                seen.append(p.rest)             # 끌기 전의 자리를 기억하고 있어야 떼었을 때 돌아간다
             clock[0] += dock.DRAG
-    assert seen == dropped and p.rest == rects["A" if dropped else steps[-1][1]]
+    assert seen == [rects["A"]] * dropped
 
 def test_pulled_out_window_stays_under_the_mouse():
     work = (0, 0, 1920, 1040)
