@@ -335,6 +335,22 @@ def test_api_rejects_strangers(web):
     assert web("nope")[0] == 404 and web("_table")[0] == 404 and web("store")[0] == 404
 
 
+@pytest.mark.parametrize("path, size, code", [("boot", 300_000, b" 403 "), ("add", 21 * 1024 * 1024, b" 413 ")])
+def test_refusal_reaches_a_client_that_is_still_sending(web, path, size, code):
+    """본문을 읽지 않고 연결을 끊으면 거절하는 답까지 함께 사라질 수 있다 (Windows 에서 WinError 10053)."""
+    import socket
+
+    host, port = web.base.removeprefix("http://").split(":")
+    token = "wrong" if code == b" 403 " else web.api.token
+    with socket.create_connection((host, int(port)), timeout=10) as s:
+        s.sendall(f"POST /api/{path} HTTP/1.1\r\nHost: {host}:{port}\r\nX-Token: {token}\r\nContent-Length: {size}\r\n\r\n".encode())
+        time.sleep(0.3)                         # 서버는 벌써 거절했다
+        for _ in range(size // 100_000):
+            s.sendall(b"x" * 100_000)
+        time.sleep(0.2)
+        assert code in s.recv(200)
+
+
 def test_api_edits_records(web, store):
     status, note = web("add", {"table": "notes", "values": {"title": "서버로 만든 메모"}})
     assert status == 200 and note["id"] and note["title"] == "서버로 만든 메모"

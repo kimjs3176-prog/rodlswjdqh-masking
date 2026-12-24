@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import secrets
+import socket
 import sqlite3
 import string
 import subprocess
@@ -1050,6 +1051,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, target.read_bytes(), MIME[target.suffix])
         self._send(404, b"", MIME[".txt"])
 
+    def _drain(self):
+        """거절한 뒤 보내던 본문을 잠깐 받아 버린다. 받지 않고 끊으면 거절하는 답까지 함께 사라질 수 있다."""
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(1)
+            until = time.monotonic() + 5
+            while time.monotonic() < until and self.rfile.read1(1 << 16):
+                pass
+        except OSError:
+            pass
+
     def do_POST(self):                          # noqa: N802
         url = urlsplit(self.path)
         # 창이 닫힐 때 보내는 신호(sendBeacon)는 머리글을 붙일 수 없어 주소로 암호를 받는다
@@ -1062,8 +1075,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._allowed(token) or not 0 <= length <= limit:
             self.close_connection = True        # 본문을 읽지 않았으니 이 연결은 더 쓰지 않는다
             if length > limit:
-                return self._json({"error": f"파일이 너무 큽니다. ({limit >> 20}MB 까지)"}, 413)
-            return self._json({"error": "허용되지 않은 요청입니다."}, 403)
+                self._json({"error": f"파일이 너무 큽니다. ({limit >> 20}MB 까지)"}, 413)
+            else:
+                self._json({"error": "허용되지 않은 요청입니다."}, 403)
+            return self._drain()
         raw = self.rfile.read(length)
         name = url.path.removeprefix("/api/")
         method = getattr(self.api, f"do_{name}", None) if url.path.startswith("/api/") and name.isidentifier() else None
