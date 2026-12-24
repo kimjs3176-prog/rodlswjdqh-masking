@@ -60,7 +60,7 @@ def manifest() -> str:
     return json.dumps({
         "name": "서무비서",
         "short_name": "서무비서",
-        "description": "메모·연락처·회의록을 이 기기에 적어 두는 서무비서",
+        "description": "메모·연락처·할 일을 이 기기에 적어 두는 서무비서",
         "lang": "ko",
         "start_url": "./#/home",
         "scope": "./",
