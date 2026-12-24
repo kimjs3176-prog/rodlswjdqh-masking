@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""문서 도구: 여러 파일을 차례로 처리하는 일(용량 줄이기, 개인정보 가리기, PDF 합치기·나누기, 사진을 스캔본으로)을 뒤에서 돌리고, 화면이 진행 상황을 받아 간다.
+"""문서 도구: 여러 파일을 차례로 처리하는 일(용량 줄이기, 개인정보 가리기, PDF 합치기·나누기, 사진을 스캔본으로, PDF 편집)을 뒤에서 돌리고, 화면이 진행 상황을 받아 간다.
 
 한 번에 하나의 일만 돈다 (가리기는 파일 여러 개를 여러 프로세스로 나눠 한꺼번에 처리한다). 화면은 start 로 일을 맡기고 poll 로 파일마다의 상태를 받아 가며,
 stop 으로 멈춘다. 용량 줄이기는 바로 멈추고(결과 파일을 만들지 않는다), 가리기는 처리 중이던 파일까지 마친다.
@@ -20,7 +20,7 @@ from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Callable
 
-from . import bindpdf, photoscan, shrink
+from . import bindpdf, editpdf, photoscan, shrink
 
 MAX_FILES = 2000
 
@@ -382,7 +382,7 @@ def ledger_xlsx() -> tuple[int, bytes]:
         return rows, target.read_bytes()
 
 
-TOOLS: dict[str, tuple[str, ...]] = {"shrink": (".hwpx", ".pdf"), "scan": MASK_EXTS, "mask": MASK_EXTS, "bind": bindpdf.EXTS, "photo": photoscan.EXTS}
+TOOLS: dict[str, tuple[str, ...]] = {"shrink": (".hwpx", ".pdf"), "scan": MASK_EXTS, "mask": MASK_EXTS, "bind": bindpdf.EXTS, "photo": photoscan.EXTS, "edit": (".pdf",)}
 
 
 class Jobs:
@@ -422,6 +422,9 @@ class Jobs:
                     self._bind_all(job, ready, options, files or {})
                 elif tool == "photo":
                     self._photo_all(job, ready, options, files or {})
+                elif tool == "edit":
+                    for item in ready[:1]:
+                        self._edit(job, item, options, str((files or {}).get(item["path"], {}).get("password") or ""))
                 else:
                     self._mask_all(job, ready, options, files or {})
             finally:
@@ -493,6 +496,51 @@ class Jobs:
 
                 workers.terminate(job["pool"])
                 job["pool"] = None
+
+    @staticmethod
+    def _edit(job: dict, item: dict, options: dict, password: str) -> None:
+        """편집 창에서 고친 PDF 하나를 새 파일로."""
+        from pdf_masker import workers
+
+        from .filesearch import _pdf_lock
+
+        path = item["path"]
+        item["status"], item["pct"], item["message"] = "처리 중", -1, "저장하는 중"
+        try:
+            if not os.path.isfile(path):
+                raise ValueError("파일을 찾을 수 없습니다. 옮기거나 지운 것 같습니다.")
+            if options.get("stamp") != _stamp(path):
+                raise ValueError("편집하는 사이 원본 파일이 바뀌었습니다. 목록에서 뺐다가 다시 넣어 주세요.")
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                made = Path(tmp) / "out.pdf"
+                call = editpdf.save, path, password, list(options.get("pages") or []), dict(options.get("images") or {}), str(made)
+                job["pool"] = _start_pool(1)
+                try:
+                    if job["pool"] is None:
+                        with _pdf_lock:
+                            done = call[0](*call[1:])
+                    else:
+                        task = job["pool"].submit(*call)
+                        while not wait([task], timeout=0.2).done:
+                            if job["cancel"].is_set():
+                                raise shrink.Cancelled
+                        done = task.result()
+                finally:
+                    if job["pool"]:
+                        workers.terminate(job["pool"])
+                        job["pool"] = None
+                if job["cancel"].is_set():
+                    raise shrink.Cancelled
+                saved = _keep_new([str(made)], Path(path), f"{Path(path).stem}_편집")[0]
+            item["result"] = {**done, "output": str(saved), "name": saved.name, "size": saved.stat().st_size}
+            item["status"], item["pct"] = "완료", 100
+        except shrink.Cancelled:
+            item["status"], item["message"] = "취소됨", "멈췄습니다. 원본은 그대로입니다."
+        except BrokenProcessPool:
+            item["status"], item["error"] = "오류", "처리하다 멈췄습니다. 손상된 파일인 것 같습니다. 원본은 그대로입니다."
+        except Exception as e:                  # noqa: BLE001
+            item["status"], item["locked"] = "오류", isinstance(e, editpdf.Locked)
+            item["error"] = str(e) if isinstance(e, ValueError) else f"처리하지 못했습니다. ({type(e).__name__}: {e})"
 
     @staticmethod
     def _photo_all(job: dict, items: list[dict], options: dict, files: dict) -> None:

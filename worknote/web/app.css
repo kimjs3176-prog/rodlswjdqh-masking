@@ -856,6 +856,36 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .corner:active { cursor: grabbing; } .corner:focus-visible { outline: 3px solid #fff; box-shadow: 0 0 0 6px #1d4ed8; }
 @media (max-width: 640px) { .corner-two { grid-template-columns: 1fr; } .corner-two img { max-height: 44vh; } .corner-dialog .dialog-foot { flex-wrap: wrap; } }
 
+/* ---- 문서 도구: PDF 편집 */
+.scrim:has(.edit-dialog) { padding-top: 0; place-items: center; }
+.dialog.edit-dialog { width: 97vw; height: 95vh; grid-template-rows: auto auto auto minmax(0, 1fr); gap: 8px; padding: 14px 18px; }
+.edit-top, .edit-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .edit-top h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .edit-top .grow { flex: 1; }
+.edit-extra { min-height: 32px; } .edit-help { margin: 0; font-size: 13px; }
+.edit-color { width: 24px; height: 24px; padding: 0; border: 2px solid var(--surface); border-radius: 50%; box-shadow: 0 0 0 1px var(--line); } .edit-color[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--pen); }
+.edit-body { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 12px; min-height: 0; }
+.edit-side { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; min-height: 0; } .edit-side-bar { display: flex; flex-wrap: wrap; gap: 2px; } .edit-side-bar .btn { padding: 4px 8px; }
+.edit-thumbs { overflow: auto; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px; background: var(--sunk); border-radius: 10px; }
+.edit-thumb { display: grid; gap: 3px; justify-items: center; flex: none; width: 132px; padding: 7px; border: 2px solid transparent; border-radius: 8px; background: none; }
+.edit-thumb[aria-selected="true"] { background: var(--pen-soft); } .edit-thumb[aria-current] { border-color: var(--pen); }
+.edit-thumb.to-before { box-shadow: 0 -3px 0 var(--pen); } .edit-thumb.to-after { box-shadow: 0 3px 0 var(--pen); }
+.edit-paper { display: block; width: 100%; background: #fff; border: 1px solid var(--line); overflow: hidden; } .edit-paper img { display: block; width: 100%; } .edit-paper img:not([src]) { visibility: hidden; }
+.edit-desk { overflow: auto; padding: 18px; background: var(--sunk); border-radius: 10px; }
+.edit-stage { position: relative; margin: 0 auto; background: #fff; box-shadow: var(--shadow); overflow: hidden; user-select: none; touch-action: none; }
+.edit-stage[data-tool="text"] { cursor: text; } .edit-stage:is([data-tool="mark"], [data-tool="pen"], [data-tool="frame"], [data-tool="erase"]) { cursor: crosshair; }
+.edit-page { display: block; width: 100%; height: 100%; pointer-events: none; } .edit-page:not([src]) { visibility: hidden; }
+.edit-layers { position: absolute; inset: 0; pointer-events: none; } .edit-layer { position: absolute; left: 50%; top: 50%; }
+.edit-item { position: absolute; pointer-events: auto; border-radius: 0; } .edit-item > i { display: block; width: 100%; height: 100%; }
+.edit-stage:is([data-tool="mark"], [data-tool="pen"], [data-tool="frame"], [data-tool="erase"]) .edit-item { pointer-events: none; }
+.edit-stage:is([data-tool="pick"], [data-tool="fix"]) .edit-item { cursor: move; }
+.edit-item.on { outline: 1.5px dashed #1d4ed8; outline-offset: 2px; } .edit-item:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; border-radius: 0; }
+.edit-text { white-space: pre; line-height: 1.3; min-width: 6px; min-height: 1.3em; font-family: "Malgun Gothic", "Droid Sans Fallback", "Pretendard", sans-serif; } .edit-text.typing { user-select: text; cursor: text; outline: 2px solid #1d4ed8; background: rgb(255 255 255 / .75); caret-color: #1d4ed8; }
+.edit-over { position: absolute; background: #fff; } .edit-erase > i { background: #fff; } .edit-erase { outline: 1px dashed #9aa1ad; }
+.edit-item > img { display: block; width: 100%; height: 100%; }
+.edit-ink { position: absolute; inset: 0; width: 100%; height: 100%; }
+.edit-grip { position: absolute; right: -8px; bottom: -8px; width: 16px; height: 16px; border: 2px solid #1d4ed8; border-radius: 50%; background: #fff; cursor: nwse-resize; }
+.edit-line { position: absolute; padding: 0; border: 1px solid rgb(29 78 216 / .45); border-radius: 2px; background: rgb(37 99 235 / .07); pointer-events: auto; cursor: text; } .edit-line:hover { background: rgb(37 99 235 / .22); }
+@media (max-width: 700px) { .edit-body { grid-template-columns: 1fr; grid-template-rows: 150px minmax(0, 1fr); } .edit-side { grid-template-rows: auto minmax(0, 1fr); } .edit-side > .sub { display: none; } .edit-thumbs { flex-direction: row; align-items: flex-start; } .edit-thumb { width: 74px; } .edit-desk { padding: 8px; } }
+
 /* ---- 파일 찾기: 여러 파일 이름 한꺼번에 바꾸기 */
 .rename-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
 .rename-field { display: grid; gap: 4px; min-width: 0; } .rename-field > span { font-size: 12.5px; color: var(--sub); } .rename-field select.input { width: auto; } .rename-field .checks { flex-wrap: nowrap; align-items: center; }
