@@ -92,6 +92,14 @@ def test_notices_a_drag(steps, dropped, monkeypatch):
             clock[0] += dock.DRAG
     assert seen == [rects["A"]] * dropped
 
+def test_the_room_a_panel_keeps_is_not_the_edge():
+    whole, work, bar = (0, 0, 1024, 768), (420, 0, 1024, 720), (0, 0, 420, 720)
+    assert dock.with_bar(work, bar, whole) == (0, 0, 1024, 720) and dock.with_bar((0, 0, 604, 720), (604, 0, 1024, 720), whole) == (0, 0, 1024, 720)
+    assert dock.drop_side((512, 100), (420, 0, 722, 360), whole, dock.with_bar(work, bar, whole), 12) == ""       # 끌어낸 창이 비워 둔 자리 옆에 놓였다
+    assert dock.with_bar((1024, 0, 2048, 720), bar, (1024, 0, 2048, 768)) == (1024, 0, 2048, 720)                 # 다른 화면
+    assert dock.with_bar(work, None, whole) == work
+
+
 def test_pulled_out_window_stays_under_the_mouse():
     work = (0, 0, 1920, 1040)
     assert dock.pulled_out((1200, 800), (700, 50, 1120, 1090), (910, 60), work) == (310, 50, 1510, 850)

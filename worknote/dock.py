@@ -58,6 +58,13 @@ def drop_side(at: tuple, seen: tuple, whole: tuple, work: tuple, gap: float) -> 
     return "" if left == right else "left" if left else "right"         # 화면만큼 넓은 창은 어느 쪽도 아니다
 
 
+def with_bar(work: tuple, bar: tuple | None, whole: tuple) -> tuple:
+    """패널이 비워 둔 자리(bar)까지 넣은 작업 영역. 그 경계는 화면 끝이 아니다."""
+    if not bar or bar[0] < whole[0] or bar[2] > whole[2]:
+        return work
+    return (min(work[0], bar[0]), work[1], max(work[2], bar[2]), work[3])
+
+
 def pulled_out(size: tuple, held: tuple, at: tuple, work: tuple) -> tuple:
     """끌어낸 패널(held)이 원래 크기로 돌아갈 자리. 잡고 있던 곳이 마우스 밑에 남는다."""
     wide, high = min(size[0], work[2] - work[0]), min(size[1], work[3] - work[1])
@@ -494,7 +501,7 @@ class _Panel:
         for at in self.at:
             monitor = self.user.MonitorFromRect(self.ref(self.w.RECT(at[0], at[1], at[0] + 1, at[1] + 1)), 2)
             whole, work = self.screen(monitor)
-            side = drop_side(at, self.seen(), whole, work, gap)
+            side = drop_side(at, self.seen(), whole, with_bar(work, self.bar, whole), gap)
             if side:
                 break
         now = self.rect()
