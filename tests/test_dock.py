@@ -430,27 +430,11 @@ def test_docks_a_real_window(api, tmp_path, monkeypatch):
         time.sleep(1)
         assert saved()["side"] == "" and work() == free and outer(hwnd) != start, (start, outer(hwnd), saved(), stack())
         start = outer(hwnd)
-        for x, side in ((0, "left"), (wide - 1, "right")):
+        full = ctypes.c_int()                   # '끄는 동안 창 내용 표시': 서버는 꺼져 있고 보통 PC 는 켜져 있다. 둘 다 본다
+        user.SystemParametersInfoW(0x26, 0, ctypes.byref(full), 0)
+        for x, side, show_window in ((0, "left", 0), (wide - 1, "right", 0), (0, "left", 1), (wide - 1, "right", 1)):
+            user.SystemParametersInfoW(0x25, show_window, None, 0)
             drag(x, 300)
-            if not wait(lambda: saved()["side"] == side, 8):        # 임시 진단
-                class Gui(ctypes.Structure):
-                    _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD), *[(n, wintypes.HWND) for n in ("active", "focus", "capture", "menu", "move", "caret")], ("rect", wintypes.RECT)]
-
-                def state():
-                    g = Gui(size=ctypes.sizeof(Gui))
-                    user.GetGUIThreadInfo(user.GetWindowThreadProcessId(wintypes.HWND(hwnd), None), ctypes.byref(g))
-                    return {"hwnd": hwnd, "flags": g.flags, "capture": g.capture, "move": g.move, "active": g.active, "arranged": user.IsWindowArranged(wintypes.HWND(hwnd)), "enabled": user.IsWindowEnabled(wintypes.HWND(hwnd)),
-                            "style": hex(user.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF), "ex": hex(user.GetWindowLongW(hwnd, -20) & 0xFFFFFFFF), "zoomed": user.IsZoomed(wintypes.HWND(hwnd))}
-                notes = [state()]
-                user.ShowWindow(hwnd, 6)
-                time.sleep(1)
-                user.ShowWindow(hwnd, 9)
-                time.sleep(1)
-                notes.append(("reshown", state()))
-                drag(400, 300)
-                time.sleep(2)
-                notes.append((outer(hwnd), state(), list(trace)))
-                pytest.fail(f"{side} {notes}", pytrace=False)
             assert wait(lambda: saved()["side"] == side, 8), f"{outer(hwnd)} {saved()} {trace} {stack()}"
             time.sleep(1)
             r = seen(hwnd)
@@ -463,6 +447,7 @@ def test_docks_a_real_window(api, tmp_path, monkeypatch):
             assert not user.GetWindowLongW(hwnd, -20) & 8
             time.sleep(0.5)
             start = outer(hwnd)
+        user.SystemParametersInfoW(0x25, full.value, None, 0)
 
         # 붙인 채 닫으면 비워 둔 자리를 돌려준다
         ask(side="right")
