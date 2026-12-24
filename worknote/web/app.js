@@ -32,17 +32,13 @@ const ICONS = {
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   forms: '<rect x="5" y="4" width="14" height="16" rx="1.500"/><path d="M8.500 8h7M8.500 11.500h7v5h-7zM12 11.500v5"/>',
   more: '<circle cx="5.500" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.500" cy="12" r="1"/>',
-  cost: '<rect x="5" y="3.500" width="14" height="17" rx="1.500"/><path d="M8 7h8v3H8zM8.500 13.500h.01M12 13.500h.01M15.500 13.500h.01M8.500 17h.01M12 17h.01M15.500 17h.01"/>',
-  receipt: '<path d="M6 3.500v17l2-1.300 2 1.300 2-1.300 2 1.300 2-1.300 2 1.300v-17z"/><path d="M9 8h6M9 11.500h6M9 15h3"/>',
   image: '<rect x="4" y="5" width="16" height="14" rx="1.500"/><circle cx="9" cy="10" r="1.500"/><path d="m5 17.500 4.500-4 3 2.500 3.500-4 3.500 3.500"/>',
   mask: '<path d="M12 3.500 5 6v5.500c0 4.300 2.900 7.300 7 9 4.100-1.700 7-4.700 7-9V6z"/><path d="M8.500 11.500h7"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
-const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['cost', '산출내역서'], ['receipt', '출장 증빙'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'],
+const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'],
   ['files', '파일 찾기'], ['forms', '한글 도구'], ['tools', 'PDF 도구'], ['image', '이미지 편집'], ['mask', '개인정보 가리기']]
-  .filter(([key]) => !MOBILE || ['home', 'notes', 'contacts', 'office'].includes(key));      // 나머지는 PC 에서만. 휴대폰은 아래 탭이 좁아 산출내역서를 ‘도구’ 안에 둔다
-const OWN = MOBILE ? [] : ['cost', 'receipt'];      // 사무 도구의 탭이지만 할 일이 많아 메뉴에 따로 낸 것
-const tabKeys = (tabs) => Object.keys(tabs).filter((key) => !OWN.includes(key));
+  .filter(([key]) => !MOBILE || ['home', 'notes', 'contacts', 'office'].includes(key));      // 나머지는 PC 에서만. 산출내역서와 출장 증빙은 사무 도구의 탭이다
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'orange', 'lilac'];
 const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', orange: '살구', lilac: '보라' };
 const paperOf = (n) => (COLORS.includes(n.color) ? n.color : 'yellow');      // 색을 고르지 않은 메모는 노란 포스트잇
@@ -326,7 +322,8 @@ async function copy(text, what = '') {
 // ====================================================================== 길 찾기
 
 function route() {
-  const [, page = 'home', id] = location.hash.split('/');
+  let [, page = 'home', id] = location.hash.split('/');
+  if (['cost', 'receipt'].includes(page) && OFFICE_TABS[page]) { OFFICE.tab = page; page = 'office'; history.replaceState(null, '', '#/office'); }      // 메뉴에 따로 있던 때의 주소
   return { page: PAGES.some(([p]) => p === page) || (page === 'meetings' && S.meetings.length) ? page : 'home', id: id ? Number(id) : null };
 }
 function go(page, id) {
@@ -343,7 +340,7 @@ const sorted = {
 const navBusy = (key) => (TOOL_GROUPS[key]?.tabs || [key]).some((k) => V.tools[k]?.running);      // 처리 중인 문서가 있는 메뉴
 const openTasks = () => S.actions.filter((a) => !a.done);
 
-const MORE = MOBILE ? [] : ['cost', 'receipt', 'office', 'company', 'forms', 'tools', 'image', 'mask'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
+const MORE = MOBILE ? [] : ['office', 'company', 'forms', 'tools', 'image', 'mask'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
 function openMore(e) {
   const now = route().page, { dock_ok: dock } = S;
   openMenu(e.currentTarget, [...PAGES.filter(([key]) => MORE.includes(key)).map(([key, label]) => ({ label, hint: key === now ? '보는 중' : key === 'forms' && S.forms?.new.length ? `새 서식 ${S.forms.new.length}` : '', run: () => go(key) })),
@@ -365,7 +362,7 @@ function render() {
   if (page !== 'forms') V.forms.open = null;
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)?.[1] || '지난 회의록'} · 서무비서`;
-  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, cost: () => officePage('cost'), receipt: () => officePage('receipt'), office: () => officePage(), company: companyPage, files: filesPage, forms: () => (V.forms.tab === 'forms' ? formsPage() : toolsPage('forms')), tools: () => toolsPage('tools'), image: () => toolsPage('image'), mask: () => toolsPage('mask') })[page](id);
+  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, office: officePage, company: companyPage, files: filesPage, forms: () => (V.forms.tab === 'forms' ? formsPage() : toolsPage('forms')), tools: () => toolsPage('tools'), image: () => toolsPage('image'), mask: () => toolsPage('mask') })[page](id);
 }
 
 // 목록 + 편집 화면의 틀
@@ -2304,7 +2301,7 @@ function openPalette() {
   if ($('.palette')) return;
   flushAll();
   const commands = [
-    ...PAGES.map(([key, label]) => ({ kind: '이동', title: OWN.includes(key) && OFFICE_TABS[key] ? OFFICE_TABS[key].find : label, run: () => go(key) })),
+    ...PAGES.map(([key, label]) => ({ kind: '이동', title: label, run: () => go(key) })),
     { kind: '만들기', title: '새 메모', run: async () => { go('notes', (await create('notes', { color: 'yellow' })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '새 연락처', run: async () => { go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '연락처 붙여넣기로 추가', run: () => { go('contacts'); requestAnimationFrame(() => pasteContacts()); } },
@@ -2313,7 +2310,7 @@ function openPalette() {
     ...(S.meetings.length ? [{ kind: '이동', title: '지난 회의록', run: () => go('meetings') }] : []),
     ...(MOBILE ? [] : [{ kind: '도구', title: '한글 서식', run: () => openTool('forms') }, ...Object.keys(DOC_TOOLS).filter((key) => key !== 'mask').map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, run: () => openTool(key) }))]),
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),
-    ...tabKeys(OFFICE_TABS).map((key) => ({ kind: '도구', title: OFFICE_TABS[key].find, run: () => openOffice(key) })),
+    ...Object.keys(OFFICE_TABS).map((key) => ({ kind: '도구', title: OFFICE_TABS[key].find, run: () => openOffice(key) })),
     { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', run: () => openWeekly() },
     ...(S.dock_ok ? [{ kind: '설정', title: '화면에 붙이기 · 투명도 (패널, 항상 위)', run: openDock }] : []),
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
