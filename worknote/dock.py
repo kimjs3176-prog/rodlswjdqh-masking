@@ -216,6 +216,7 @@ class _Panel:
         self.tucked = self.poked = False
         self.used = self.hover = 0.0
         self.rest, self.big = None, False       # 끌기 전의 자리, 그때 화면 가득이었는지
+        self.grab, self.used_it, self.freed = None, False, 0.0          # 마우스를 누른 곳, 그때 쓰던 창이 이 창인지, 마지막으로 눌려 있던 때
         self.moved, self.at, self.still = False, [], (None, 0.0)        # 제목 줄로 끌었는지, 놓기 직전과 놓은 때의 마우스, (놓인 자리, 그때)
         self.key, self.pressed, self.before = "", False, None       # 맡아 둔 단축키, 눌렸는지, 패널로 오기 전에 쓰던 창
         restarted = user.RegisterWindowMessageW("TaskbarCreated")
@@ -305,7 +306,7 @@ class _Panel:
             self.listen(self.options["key"] if self.options["side"] else "")
             raise ValueError(f"Ctrl+Alt+{options['key']} 는 다른 프로그램이 쓰고 있습니다. 다른 키를 골라 주세요.")
         before, self.options = self.options, options
-        self.rest, self.moved = None, False
+        self.rest, self.grab, self.moved = None, None, False
         self.tucked, self.used = False, time.monotonic()    # 바꾼 모습을 먼저 보여 주고 숨는다
         if not boot or before["was"]:
             options["was"] = before["was"]
@@ -454,25 +455,35 @@ class _Panel:
         return bool((self.user.GetAsyncKeyState(1) | self.user.GetAsyncKeyState(2)) & 0x8000)
 
     def pace(self) -> float:
-        return DRAG if self.moved or (self.window and self.held()) else TICK
+        return DRAG if self.moved or self.grab or (self.window and self.held()) else TICK
 
     def follow(self) -> bool:
         """제목 줄을 끌어 옮긴 창을 놓아 자리를 잡았으면 True."""
-        now = self.rect()
+        now, clock = self.rect(), time.monotonic()
+        # 가장자리를 끌어 크기를 바꾸면 왼쪽과 오른쪽 가운데 하나는 그대로다
+        shifted = bool(self.rest) and now[0] != self.rest[0] and now[2] != self.rest[2]
         if self.held():
-            # 가장자리를 끌어 크기를 바꾸면 왼쪽과 오른쪽 가운데 하나는 그대로다
-            if self.rest and now[0] != self.rest[0] and now[2] != self.rest[2] and self.active():
-                self.moved = True
-            self.at, self.still = [self.mouse()], (None, 0.0)
+            at = self.mouse()
+            if self.grab is None:
+                self.grab, self.used_it = at, False
+            self.used_it = self.used_it or self.active()
+            self.moved = self.moved or shifted and self.used_it
+            self.at, self.still, self.freed = [at], (None, 0.0), clock
             return False
+        if self.grab and not self.moved and clock - self.freed < SETTLE:
+            # 끄는 동안 테두리만 보이게 해 둔 PC 에서는 놓아야 창이 옮겨 간다. 단추를 눌러 자리가 바뀐 것은 마우스가 움직이지 않는다
+            if not (shifted and self.used_it and max(abs(a - b) for a, b in zip(self.grab, self.at[0])) > EDGE * self.scale()):
+                return False
+            self.moved = True
+        self.grab = None
         if not self.moved:
             self.rest, self.big = now, bool(self.user.IsZoomed(self.window))
             return False
         if len(self.at) < 2:
             self.at.append(self.mouse())
         if now != self.still[0]:
-            self.still = (now, time.monotonic())
-        elif time.monotonic() - self.still[1] >= SETTLE:
+            self.still = (now, clock)
+        elif clock - self.still[1] >= SETTLE:
             self.moved = False
             return True
         return False
@@ -501,6 +512,8 @@ class _Panel:
                 self.user.SetWindowPos(self.window, None, whole[0] + 50, whole[1] + 50, 0, 0, 0x15)
             self.tucked, self.used = False, time.monotonic()
             self.put()
+            if self.user.GetForegroundWindow() != self.window:       # 윈도우가 남은 반쪽에 띄운 '다른 창 고르기' 를 닫는다
+                self.user.SetForegroundWindow(self.window)
         elif before:
             self.options["side"] = ""
             self.listen("")
@@ -591,7 +604,7 @@ class _Panel:
         if self.user.IsIconic(self.window):     # 내려 둔 동안은 자리를 돌려준다
             self.reserve(None)
             self.draw_line(False)
-            self.placed, self.tucked, self.rest, self.moved = None, False, None, False
+            self.placed, self.tucked, self.rest, self.grab, self.moved = None, False, None, None, False
             return
         if self.follow() and (self.options["side"] or self.options["snap"]):
             self.dropped()
@@ -606,7 +619,7 @@ class _Panel:
             self.behind = bool(front)
             self.user.SetWindowPos(self.window, front or self.w.HWND(-1), 0, 0, 0, 0, 0x13)
         now, before, self.last = self.rect(), self.last, self.rect()
-        if front or now != before or self.moved or self.held():
+        if front or now != before or self.moved or self.grab or self.held():
             return                              # 아직 끄는 중이다
         if self.placed is None:                 # 내려 두었다가 다시 띄웠다
             self.put()

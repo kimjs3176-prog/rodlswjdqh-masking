@@ -71,6 +71,26 @@ def test_where_it_was_dropped():
     assert dock.drop_side((1921, 20), (1700, 0, 2300, 800), second, second, 12) == "left"
 
 
+@pytest.mark.parametrize("steps, dropped", [
+    ([(5, "A", 0, 400), (5, "A", 1, 400), (5, "B", 1, 600), (20, "B", 0, 600)], 1),                           # 끄는 동안 창이 따라온다
+    ([(5, "A", 0, 400), (5, "A", 1, 400), (5, "A", 1, 0), (1, "A", 0, 0), (20, "half", 0, 0)], 1),            # 테두리만 보이다가 놓을 때 옮겨 간다
+    ([(5, "A", 0, 800), (5, "wider", 1, 900), (20, "wider", 0, 900)], 0),                                      # 가장자리를 끌어 넓혔다
+    ([(5, "A", 0, 700), (3, "A", 1, 700), (20, "half", 0, 700)], 0),                                           # 제목 줄의 단추를 눌렀다
+])
+def test_notices_a_drag(steps, dropped, monkeypatch):
+    rects = {"A": (100, 50, 800, 600), "B": (300, 90, 1000, 640), "half": (0, 0, 512, 700), "wider": (100, 50, 900, 600)}
+    p, clock, state = object.__new__(dock._Panel), [0.0], {}
+    monkeypatch.setattr(dock.time, "monotonic", lambda: clock[0])
+    p.user, p.window, p.rest, p.grab, p.big, p.moved, p.used_it, p.freed, p.at, p.still = type("User", (), {"IsZoomed": lambda self, w: False})(), 1, None, None, False, False, False, 0.0, [], (None, 0.0)
+    p.rect, p.held, p.mouse, p.active, p.scale = lambda: rects[state["rect"]], lambda: state["held"], lambda: (state["x"], 60), lambda: True, lambda: 1.0
+    seen = 0
+    for times, rect, held, x in steps:
+        state.update(rect=rect, held=held, x=x)
+        for _ in range(times):
+            seen += p.follow()
+            clock[0] += dock.DRAG
+    assert seen == dropped and p.rest == rects["A" if dropped else steps[-1][1]]
+
 def test_pulled_out_window_stays_under_the_mouse():
     work = (0, 0, 1920, 1040)
     assert dock.pulled_out((1200, 800), (700, 50, 1120, 1090), (910, 60), work) == (310, 50, 1510, 850)
