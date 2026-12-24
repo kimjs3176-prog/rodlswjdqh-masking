@@ -807,7 +807,7 @@ function contactsPage(id) {
         if (g !== group) rows.push(h('div', { class: 'group' }, group = g));
         rows.push(h('a', { class: 'item person', href: `#/contacts/${c.id}`, 'aria-current': c === current ? 'true' : null }, avatar(c),
           h('span', { class: 'who' }, h('div', { class: 't' }, h('span', null, highlight(c.name || '이름 없음', view.q))),
-            h('div', { class: 'd', style: '-webkit-line-clamp:1' }, [c.org, c.dept, c.position].filter(Boolean).join(' ') || c.mobile || c.phone || c.email))));
+            h('div', { class: 'd', style: '-webkit-line-clamp:1' }, [c.mobile || c.phone, [c.org, c.dept, c.position].filter(Boolean).join(' ')].filter(Boolean).join(' · ') || c.email))));
       }
       return rows;
     },
