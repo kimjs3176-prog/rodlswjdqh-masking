@@ -710,6 +710,34 @@ class Api:
         except ValueError as e:
             raise ApiError(str(e)) from None
 
+    def do_edit_open(self, body):
+        """PDF 편집 창: 쪽마다의 크기."""
+        return self._edit(body, lambda e, path, password: {**e.info(path, password), "stamp": doctools._stamp(path)})
+
+    def do_edit_page(self, body):
+        """PDF 편집 창: 쪽 그림."""
+        return self._edit(body, lambda e, path, password: e.picture(path, password, int(body.get("page") or 0), int(body.get("turn") or 0) // 90 * 90, int(body.get("width") or 900)))
+
+    def do_edit_lines(self, body):
+        """PDF 편집 창: 고칠 수 있는 글줄."""
+        return self._edit(body, lambda e, path, password: {"lines": e.lines(path, password, int(body.get("page") or 0), int(body.get("turn") or 0) // 90 * 90)})
+
+    @staticmethod
+    def _edit(body, run):
+        try:
+            from . import editpdf
+        except ImportError:
+            raise ApiError("이 실행 환경에서는 PDF 를 편집할 수 없습니다.") from None
+        try:
+            with filesearch._pdf_lock:
+                return run(editpdf, str(body.get("path") or ""), str(body.get("password") or ""))
+        except editpdf.Locked as e:
+            return {"locked": str(e)}
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+        except Exception as e:                  # noqa: BLE001 — 망가진 PDF
+            raise ApiError(f"이 PDF 를 읽지 못했습니다. ({type(e).__name__})") from None
+
     def do_photo_look(self, body):
         """사진을 스캔본으로: 원본과 찾은 모서리, 보정한 모습."""
         from . import photoscan

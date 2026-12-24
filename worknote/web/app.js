@@ -15,7 +15,8 @@ const V = {                                     // 화면마다 기억할 것 (�
     mask: { files: [], kinds: null, running: false, job: null, open: null },
     shrink: { files: [], mode: 'standard', target: 10, skip: true, running: false, job: null, open: null },
     bind: { files: [], mode: 'join', every: 1, name: '', made: null, running: false, job: null, open: null },
-    photo: { files: [], mode: 'color', output: 'pdf', crop: true, name: '', made: null, running: false, job: null, open: null } },
+    photo: { files: [], mode: 'color', output: 'pdf', crop: true, name: '', made: null, running: false, job: null, open: null },
+    edit: { files: [], running: false, job: null, open: null } },
 };
 
 const ICONS = {
@@ -1342,6 +1343,7 @@ function filesPage() {
       { label: '경로 복사', run: () => copy(fs.map((x) => x.path).join('\n'), '경로를') },
       one ? { label: pins().includes(f.path) ? '고정 풀기' : '자주 쓰는 파일로 고정', run: () => pin(f) } : undefined, null,
       one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, one && fits('shrink', f.name) ? { label: '용량 줄이기', run: () => sendToTool('shrink', f.path) } : undefined, fs.every((x) => fits('bind', x.name)) ? { label: one ? 'PDF 합치기·나누기' : 'PDF로 합치기', run: () => sendToTool('bind', fs.map((x) => x.path)) } : undefined,
+      one && fits('edit', f.name) ? { label: 'PDF 편집', run: () => sendToTool('edit', f.path) } : undefined,
       fs.every((x) => fits('photo', x.name)) ? { label: '스캔본으로 보정', run: () => sendToTool('photo', fs.map((x) => x.path)) } : undefined,
       { label: '휴지통으로', key: 'Delete', danger: true, run: () => trashFile(fs, left) },
     ].filter((it, i, all) => it !== undefined && (it || all.slice(0, i).some(Boolean))), box);
@@ -1742,6 +1744,8 @@ const DOC_TOOLS = {
     intro: '여러 PDF와 사진을 하나로 묶고, 필요한 쪽만 뽑거나 여러 파일로 나눕니다.' },
   photo: { title: '사진을 스캔본으로', exts: ['.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp'], word: '사진(JPG·PNG 등)',
     intro: '휴대전화로 찍은 문서를 반듯하게 펴고 그늘을 걷어 내, 스캔한 것처럼 만듭니다.' },
+  edit: { title: 'PDF 편집', exts: ['.pdf'], word: 'PDF',
+    intro: '쪽을 옮기고 돌리고 빼며, 글·표시·도장을 넣고 있던 글을 고치거나 지웁니다.' },
 };
 const pct = (before, after) => (before ? Math.round((1 - after / before) * 100) : 0);
 const sameFile = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -1824,7 +1828,7 @@ function toolsPage() {
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '문서 도구')),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, DOC_TOOLS[tab].intro))),
     tabs, panel));
-  ({ mask: maskPanel, shrink: shrinkPanel, bind: bindPanel, photo: photoPanel })[tab](panel);
+  ({ mask: maskPanel, shrink: shrinkPanel, bind: bindPanel, photo: photoPanel, edit: editPanel })[tab](panel);
 }
 
 // 두 도구가 함께 쓰는 틀: 끌어다 놓는 곳, 도구 줄, 파일 목록
