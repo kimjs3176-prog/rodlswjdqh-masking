@@ -14,7 +14,8 @@ const V = {                                     // 화면마다 기억할 것 (�
   tools: { tab: 'mask',
     mask: { files: [], kinds: null, running: false, job: null, open: null },
     shrink: { files: [], mode: 'standard', target: 10, skip: true, running: false, job: null, open: null },
-    bind: { files: [], mode: 'join', every: 1, name: '', made: null, running: false, job: null, open: null } },
+    bind: { files: [], mode: 'join', every: 1, name: '', made: null, running: false, job: null, open: null },
+    photo: { files: [], mode: 'color', output: 'pdf', crop: true, name: '', made: null, running: false, job: null, open: null } },
 };
 
 const ICONS = {
@@ -1341,6 +1342,7 @@ function filesPage() {
       { label: '경로 복사', run: () => copy(fs.map((x) => x.path).join('\n'), '경로를') },
       one ? { label: pins().includes(f.path) ? '고정 풀기' : '자주 쓰는 파일로 고정', run: () => pin(f) } : undefined, null,
       one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, one && fits('shrink', f.name) ? { label: '용량 줄이기', run: () => sendToTool('shrink', f.path) } : undefined, fs.every((x) => fits('bind', x.name)) ? { label: one ? 'PDF 합치기·나누기' : 'PDF로 합치기', run: () => sendToTool('bind', fs.map((x) => x.path)) } : undefined,
+      fs.every((x) => fits('photo', x.name)) ? { label: '스캔본으로 보정', run: () => sendToTool('photo', fs.map((x) => x.path)) } : undefined,
       { label: '휴지통으로', key: 'Delete', danger: true, run: () => trashFile(fs, left) },
     ].filter((it, i, all) => it !== undefined && (it || all.slice(0, i).some(Boolean))), box);
   };
@@ -1738,6 +1740,8 @@ const DOC_TOOLS = {
     intro: '한글(hwpx)·PDF 문서 속 큰 그림을 문서에 보이는 크기에 맞춰 줄여, 메일로 보내기 쉬운 용량으로 만듭니다.' },
   bind: { title: 'PDF 합치기·나누기', exts: ['.pdf', '.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff'], word: 'PDF·사진',
     intro: '여러 PDF와 사진을 하나로 묶고, 필요한 쪽만 뽑거나 여러 파일로 나눕니다.' },
+  photo: { title: '사진을 스캔본으로', exts: ['.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp'], word: '사진(JPG·PNG 등)',
+    intro: '휴대전화로 찍은 문서를 반듯하게 펴고 그늘을 걷어 내, 스캔한 것처럼 만듭니다.' },
 };
 const pct = (before, after) => (before ? Math.round((1 - after / before) * 100) : 0);
 const sameFile = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -1748,6 +1752,7 @@ const docRunning = () => Object.values(V.tools).some((t) => t.running);
 function oldFormat(names) {                      // 옛 형식이면 새 형식으로 저장하라고 알려 줄 말
   if (names.some((n) => /\.hwp$/i.test(n))) return 'hwp 파일은 한글에서 ‘다른 이름으로 저장 → hwpx’ 로 바꾼 뒤 넣어 주세요';
   if (names.some((n) => /\.(xls|doc|ppt)$/i.test(n))) return '옛 형식(xls·doc·ppt)은 엑셀·워드·파워포인트에서 새 형식(xlsx·docx·pptx)으로 저장한 뒤 넣어 주세요';
+  if (names.some((n) => /\.hei[cf]$/i.test(n))) return '아이폰 HEIC 사진은 읽지 못합니다. JPG 로 저장한 뒤 넣어 주세요';
   return '';
 }
 
@@ -1775,7 +1780,7 @@ async function sendToTool(tool, paths) {          // 파일 찾기에서 문서 
 
 // 맡긴 일을 서버에 보내고, 끝날 때까지 파일마다의 상태를 받아 온다
 async function runDocJob(view, tool, options, finished, targets = view.files) {
-  const extra = Object.fromEntries(targets.filter((f) => f.password || f.picks || f.pages || f.turn).map((f) => [f.path, { password: f.password || '', picks: picksToSend(f), pages: f.pages || '', turn: f.turn || 0 }]));
+  const extra = Object.fromEntries(targets.filter((f) => f.password || f.picks || f.pages || f.turn || f.corners).map((f) => [f.path, { password: f.password || '', picks: picksToSend(f), pages: f.pages || '', turn: f.turn || 0, corners: f.corners || null }]));
   let job;
   try { ({ job } = await api('doc_start', { tool, paths: targets.map((f) => f.path), options, files: extra })); } catch (e) { toast(e.message); return; }
   for (const f of targets) Object.assign(f, { status: '대기', pct: 0, message: '', result: null, error: '', locked: false });
@@ -1819,7 +1824,7 @@ function toolsPage() {
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '문서 도구')),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, DOC_TOOLS[tab].intro))),
     tabs, panel));
-  ({ mask: maskPanel, shrink: shrinkPanel, bind: bindPanel })[tab](panel);
+  ({ mask: maskPanel, shrink: shrinkPanel, bind: bindPanel, photo: photoPanel })[tab](panel);
 }
 
 // 두 도구가 함께 쓰는 틀: 끌어다 놓는 곳, 도구 줄, 파일 목록

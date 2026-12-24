@@ -844,6 +844,18 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .bind-move { cursor: grab; } .bind-move.moving { opacity: .45; }
 .bind-move.to-before { box-shadow: inset 0 3px 0 var(--pen); } .bind-move.to-after { box-shadow: inset 0 -3px 0 var(--pen); }
 
+/* ---- 문서 도구: 사진을 스캔본으로 */
+.dialog.corner-dialog { width: min(1040px, 94vw); }
+.corner-two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+.corner-two figure { margin: 0; min-width: 0; text-align: center; } .corner-two figcaption { font-size: 12.5px; color: var(--sub); margin-bottom: 6px; }
+.corner-two img { display: block; max-width: 100%; max-height: 58vh; } .corner-two figure > img { margin: 0 auto; border: 1px solid var(--line); }
+.corner-stage { position: relative; display: inline-block; max-width: 100%; user-select: none; touch-action: none; }
+.corner-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.corner-stage polygon { fill: rgb(37 99 235 / .14); stroke: #1d4ed8; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.corner { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; padding: 0; border: 3px solid #1d4ed8; border-radius: 50%; background: rgb(255 255 255 / .55); cursor: grab; touch-action: none; }
+.corner:active { cursor: grabbing; } .corner:focus-visible { outline: 3px solid #fff; box-shadow: 0 0 0 6px #1d4ed8; }
+@media (max-width: 640px) { .corner-two { grid-template-columns: 1fr; } .corner-two img { max-height: 44vh; } .corner-dialog .dialog-foot { flex-wrap: wrap; } }
+
 /* ---- 파일 찾기: 여러 파일 이름 한꺼번에 바꾸기 */
 .rename-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
 .rename-field { display: grid; gap: 4px; min-width: 0; } .rename-field > span { font-size: 12.5px; color: var(--sub); } .rename-field select.input { width: auto; } .rename-field .checks { flex-wrap: nowrap; align-items: center; }

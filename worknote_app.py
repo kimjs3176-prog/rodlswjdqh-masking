@@ -237,6 +237,19 @@ def selftest() -> int:
         if joined["pages"] != 2 or not minutes.make(meeting, []).startswith(b"PK"):
             return 25
 
+        # 사진을 스캔본으로: 그림 셈(Pillow 의 ImageMath)이 exe 에 들어갔는지
+        from PIL import ImageDraw
+
+        from worknote import photoscan
+
+        shot = Image.new("RGB", (600, 800), (90, 60, 40))
+        ImageDraw.Draw(shot).polygon([(90, 80), (500, 110), (520, 700), (70, 680)], fill=(200, 190, 170))
+        shot.save(os.path.join(tmp, "shot.jpg"))
+        os.mkdir(os.path.join(tmp, "scan"))
+        made = photoscan.work(os.path.join(tmp, "shot.jpg"), {"mode": "gray"}, os.path.join(tmp, "scan"))
+        if made["cropped"] != 1 or photoscan.bind(made["files"], os.path.join(tmp, "scan.pdf")) != 1:
+            return 26
+
         # 화면 파일(웹·글꼴)이 exe 에 들어갔고, 서버를 거쳐 읽고 쓸 수 있는지
         import json
         import threading
@@ -256,7 +269,7 @@ def selftest() -> int:
         try:
             with urllib.request.urlopen(f"{base}/?t={api.token}", timeout=10) as r:
                 page = r.read().decode("utf-8")
-            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "renames.js", "explorer.js", "repeat.js", "calendar.js", "weekly.js", "bindpage.js", "duplicatespage.js", "dockpage.js", "app.css", "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2"):
+            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "renames.js", "explorer.js", "repeat.js", "calendar.js", "weekly.js", "bindpage.js", "photopage.js", "duplicatespage.js", "dockpage.js", "app.css", "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2"):
                 with urllib.request.urlopen(f"{base}/{name}", timeout=10) as r:
                     if len(r.read()) < 1000:
                         return 6

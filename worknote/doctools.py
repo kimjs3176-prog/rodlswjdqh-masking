@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""문서 도구: 여러 파일을 차례로 처리하는 일(용량 줄이기, 개인정보 가리기, PDF 합치기·나누기)을 뒤에서 돌리고, 화면이 진행 상황을 받아 간다.
+"""문서 도구: 여러 파일을 차례로 처리하는 일(용량 줄이기, 개인정보 가리기, PDF 합치기·나누기, 사진을 스캔본으로)을 뒤에서 돌리고, 화면이 진행 상황을 받아 간다.
 
 한 번에 하나의 일만 돈다 (가리기는 파일 여러 개를 여러 프로세스로 나눠 한꺼번에 처리한다). 화면은 start 로 일을 맡기고 poll 로 파일마다의 상태를 받아 가며,
 stop 으로 멈춘다. 용량 줄이기는 바로 멈추고(결과 파일을 만들지 않는다), 가리기는 처리 중이던 파일까지 마친다.
@@ -20,7 +20,7 @@ from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Callable
 
-from . import bindpdf, shrink
+from . import bindpdf, photoscan, shrink
 
 MAX_FILES = 2000
 
@@ -170,6 +170,25 @@ def _bind(job: dict, items: list[dict], specs: list[dict], every: int, name: str
             return {**result, "output": str(dest), "name": dest.name, "folder": False, "size": dest.stat().st_size}
         except OSError as e:
             raise ValueError(f"원본이 있는 폴더에 저장하지 못했습니다. 폴더에 쓸 수 있는지, 이름이 너무 길지 않은지 확인해 주세요. ({e.strerror or e})") from None
+
+
+def _keep_new(made: list[str], src: Path, name: str = "") -> list[Path]:
+    """다 만든 파일들을 원본 옆에 '이름_스캔' 으로 둔다. 있는 파일은 덮어쓰지 않는다."""
+    from .forms import _copy_new, safe_name
+
+    stem = safe_name(re.sub(r"\.pdf$", "", name.strip(), flags=re.I)) if name.strip() else f"{src.stem}_스캔"
+    out: list[Path] = []
+    try:
+        for i, file in enumerate(made):
+            part, n = f"{stem}_{i + 1}" if len(made) > 1 else stem, 1
+            while not _copy_new(Path(file), dest := src.with_name(f"{part}{f' ({n})' if n > 1 else ''}{Path(file).suffix}")):
+                n += 1
+            out.append(dest)
+        return out
+    except OSError as e:
+        for dest in out:                        # 방금 만든 것. 일부만 남기지 않는다
+            _drop(dest)
+        raise ValueError(f"원본이 있는 폴더에 저장하지 못했습니다. 폴더에 쓸 수 있는지, 이름이 너무 길지 않은지 확인해 주세요. ({e.strerror or e})") from None
 
 
 # ---------------------------------------------------------------- 개인정보 가리기 (엔진은 pdf_masker/)
@@ -363,7 +382,7 @@ def ledger_xlsx() -> tuple[int, bytes]:
         return rows, target.read_bytes()
 
 
-TOOLS: dict[str, tuple[str, ...]] = {"shrink": (".hwpx", ".pdf"), "scan": MASK_EXTS, "mask": MASK_EXTS, "bind": bindpdf.EXTS}
+TOOLS: dict[str, tuple[str, ...]] = {"shrink": (".hwpx", ".pdf"), "scan": MASK_EXTS, "mask": MASK_EXTS, "bind": bindpdf.EXTS, "photo": photoscan.EXTS}
 
 
 class Jobs:
@@ -401,6 +420,8 @@ class Jobs:
                     self._shrink_all(job, ready, options)
                 elif tool == "bind":
                     self._bind_all(job, ready, options, files or {})
+                elif tool == "photo":
+                    self._photo_all(job, ready, options, files or {})
                 else:
                     self._mask_all(job, ready, options, files or {})
             finally:
@@ -472,6 +493,155 @@ class Jobs:
 
                 workers.terminate(job["pool"])
                 job["pool"] = None
+
+    @staticmethod
+    def _photo_all(job: dict, items: list[dict], options: dict, files: dict) -> None:
+        """사진을 스캔본으로. 여러 장을 한꺼번에 보정하고, 다 된 것만 원본 옆에 새 이름으로 둔다."""
+        from pdf_masker import workers
+
+        output = options.get("output") if options.get("output") in photoscan.OUTPUTS else "pdf"
+        whole = output == "pdf"                 # 모두 묶어 PDF 하나로. 한 장이라도 빠지면 만들지 않는다
+        if whole and len(items) < len(job["items"]):
+            return
+        common = {k: options.get(k) for k in ("mode", "crop")}
+
+        def fail(item: dict, e: Exception) -> None:
+            item["status"], item["error"] = "오류", str(e) if isinstance(e, ValueError) else f"처리하지 못했습니다. ({type(e).__name__}: {e})"
+
+        def stop_all() -> None:
+            for item in items:
+                if item["status"] in ("대기", "처리 중"):
+                    item["status"], item["message"] = "취소됨", "멈췄습니다. 원본은 그대로입니다."
+
+        def bind(pictures: list[str], dest: Path) -> None:
+            if job["pool"] is None:
+                from .filesearch import _pdf_lock
+
+                with _pdf_lock:
+                    photoscan.bind(pictures, str(dest))
+                return
+            task = job["pool"].submit(photoscan.bind, pictures, str(dest))
+            while not wait([task], timeout=0.2).done:
+                if job["cancel"].is_set():
+                    raise shrink.Cancelled
+            task.result()
+
+        def keep(item: dict, made: dict, folder: Path) -> None:
+            """파일 하나의 결과를 원본 옆에 둔다."""
+            src, pictures = Path(item["path"]), made["files"]
+            if output == "each":
+                bind(pictures, folder / "out.pdf")
+                pictures = [str(folder / "out.pdf")]
+            saved = _keep_new(pictures, src)
+            item["result"] = {"output": str(saved[0]), "name": saved[0].name, "files": len(saved), "pages": made["pages"],
+                              "cropped": made["cropped"], "size": sum(p.stat().st_size for p in saved)}
+            item["status"], item["pct"] = "완료", 100
+
+        size = min(len(items), workers.worker_count()) if items else 0
+        done: dict[str, dict] = {}
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            folders = {}
+            for n, item in enumerate(items):
+                folders[item["path"]] = Path(tmp) / f"{n:04}"
+                folders[item["path"]].mkdir()
+
+            def call(item: dict) -> tuple:
+                extra = files.get(item["path"]) or {}
+                return item["path"], {**common, "corners": extra.get("corners"), "turn": extra.get("turn")}, str(folders[item["path"]])
+
+            def finish(item: dict, made: dict) -> None:
+                done[item["path"]] = made
+                if whole:
+                    item["message"] = "다른 사진을 기다리는 중"
+                else:
+                    keep(item, made, folders[item["path"]])
+
+            queue = list(items)
+            try:
+                job["pool"] = _start_pool(size) if items else None
+                if items and job["pool"] is None:       # 프로세스를 띄울 수 없는 PC
+                    for item in queue:
+                        if job["cancel"].is_set():
+                            return stop_all()
+                        item["status"], item["pct"], item["message"] = "처리 중", -1, "보정하는 중"
+                        try:
+                            finish(item, photoscan.work(*call(item)))
+                        except Exception as e:  # noqa: BLE001
+                            fail(item, e)
+                    queue = []
+                running: dict = {}
+                while queue or running:
+                    if job["cancel"].is_set():
+                        return stop_all()
+                    try:
+                        while queue and len(running) < size:
+                            item = queue[0]
+                            try:
+                                running[job["pool"].submit(photoscan.work, *call(item))] = item
+                            except (RuntimeError, OSError):
+                                raise BrokenProcessPool from None
+                            queue.pop(0)
+                            item["status"], item["pct"], item["message"] = "처리 중", -1, "보정하는 중"
+                        for future in wait(running, timeout=0.2, return_when=FIRST_COMPLETED).done:
+                            try:
+                                made = future.result()
+                                finish(running[future], made)
+                            except (BrokenProcessPool, shrink.Cancelled):
+                                raise
+                            except Exception as e:      # noqa: BLE001 — 한 장이 실패해도 나머지는 계속한다
+                                fail(running[future], e)
+                            del running[future]
+                    except BrokenProcessPool:           # 메모리가 모자라는 등으로 프로세스가 죽었다. 하나씩 다시 한다
+                        workers.terminate(job["pool"])
+                        job["pool"] = None
+                        if job["cancel"].is_set():
+                            return stop_all()
+                        left = list(running.values())
+                        running = {}
+                        if size == 1 and left:
+                            fail(left.pop(0), ValueError("이 사진을 처리하다 멈췄습니다. 너무 크거나 망가진 것 같습니다."))
+                        for item in left:
+                            item["status"], item["message"] = "대기", ""
+                        queue, size = left + queue, 1
+                        if queue:
+                            job["pool"] = _start_pool(1)
+                            if job["pool"] is None:
+                                for item in queue:
+                                    fail(item, ValueError("처리하다 멈췄습니다. 프로그램을 다시 켠 뒤 해 주세요."))
+                                queue = []
+                if not whole:
+                    return
+                if len(done) < len(items):              # 빠진 채로 묶지 않는다
+                    for item in items:
+                        if item["status"] == "처리 중":
+                            item["status"], item["message"] = "취소됨", ""
+                    return
+                if job["cancel"].is_set():
+                    return stop_all()
+                for item in items:
+                    item["message"] = "PDF 로 묶는 중"
+                dest = Path(tmp) / "out.pdf"
+                bind([p for item in items for p in done[item["path"]]["files"]], dest)
+                if job["cancel"].is_set():
+                    return stop_all()
+                saved = _keep_new([str(dest)], Path(items[0]["path"]), str(options.get("name") or ""))[0]
+                job["result"] = {"output": str(saved), "name": saved.name, "size": saved.stat().st_size, "pages": sum(m["pages"] for m in done.values())}
+                for item in items:
+                    item["status"], item["pct"], item["result"] = "완료", 100, {"cropped": done[item["path"]]["cropped"], "pages": done[item["path"]]["pages"]}
+            except shrink.Cancelled:
+                stop_all()
+            except BrokenProcessPool:
+                for item in items:
+                    if item["status"] == "처리 중":
+                        fail(item, ValueError("PDF 로 묶다 멈췄습니다. 사진 수를 줄여 다시 해 주세요."))
+            except Exception as e:              # noqa: BLE001 — 묶거나 저장하지 못했다
+                for item in items:
+                    if item["status"] == "처리 중":
+                        fail(item, e)
+            finally:
+                if job["pool"]:
+                    workers.terminate(job["pool"])      # 쓰던 파일을 놓아야 임시 폴더가 지워진다
+                    job["pool"] = None
 
     def _mask_all(self, job: dict, items: list[dict], options: dict, files: dict) -> None:
         """검사·가리기. 따로 띄운 프로세스에서 처리해, 그동안 이 프로그램은 멈추지 않고 파일이 여럿이면 한꺼번에 한다."""
