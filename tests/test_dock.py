@@ -433,15 +433,23 @@ def test_docks_a_real_window(api, tmp_path, monkeypatch):
         for x, side in ((0, "left"), (wide - 1, "right")):
             drag(x, 300)
             if not wait(lambda: saved()["side"] == side, 8):        # 임시 진단
-                notes = [list(trace)]
-                for what, to, full in (("again", x, None), ("near", wide - 40, None), ("down", 400, None), ("full", x, 1)):
-                    if full is not None:
-                        user.SystemParametersInfoW(0x25, full, None, 0)
-                    drag(to, 300)
-                    time.sleep(2)
-                    v = ctypes.c_int()
-                    user.SystemParametersInfoW(0x26, 0, ctypes.byref(v), 0)
-                    notes.append((what, v.value, outer(hwnd), saved()["side"], list(trace)))
+                class Gui(ctypes.Structure):
+                    _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD), *[(n, wintypes.HWND) for n in ("active", "focus", "capture", "menu", "move", "caret")], ("rect", wintypes.RECT)]
+
+                def state():
+                    g = Gui(size=ctypes.sizeof(Gui))
+                    user.GetGUIThreadInfo(user.GetWindowThreadProcessId(wintypes.HWND(hwnd), None), ctypes.byref(g))
+                    return {"hwnd": hwnd, "flags": g.flags, "capture": g.capture, "move": g.move, "active": g.active, "arranged": user.IsWindowArranged(wintypes.HWND(hwnd)), "enabled": user.IsWindowEnabled(wintypes.HWND(hwnd)),
+                            "style": hex(user.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF), "ex": hex(user.GetWindowLongW(hwnd, -20) & 0xFFFFFFFF), "zoomed": user.IsZoomed(wintypes.HWND(hwnd))}
+                notes = [state()]
+                user.ShowWindow(hwnd, 6)
+                time.sleep(1)
+                user.ShowWindow(hwnd, 9)
+                time.sleep(1)
+                notes.append(("reshown", state()))
+                drag(400, 300)
+                time.sleep(2)
+                notes.append((outer(hwnd), state(), list(trace)))
                 pytest.fail(f"{side} {notes}", pytrace=False)
             assert wait(lambda: saved()["side"] == side, 8), f"{outer(hwnd)} {saved()} {trace} {stack()}"
             time.sleep(1)

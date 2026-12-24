@@ -214,6 +214,8 @@ class _Panel:
         except AttributeError:                  # Windows 10 초기판보다 앞
             pass
 
+        if hasattr(user, "IsWindowArranged"):   # Windows 10 1903 부터
+            user.IsWindowArranged.argtypes, user.IsWindowArranged.restype = [hwnd], wintypes.BOOL
         self.options, self.window = dict(DEFAULT), None
         self.barred, self.bar = False, None     # 자리를 비워 달라고 등록했는지, 비워 받은 자리
         self.placed = self.last = None
@@ -389,9 +391,13 @@ class _Panel:
             got = self.bar = (r.left, r.top, r.right, r.bottom)
         return got
 
+    def arranged(self) -> bool:
+        """윈도우가 화면 끝에 놓은 창을 반쪽으로 배치해 두었는지. 풀지 않고 크기를 바꾸면 그 뒤로 창이 제대로 끌리지 않는다."""
+        return bool(hasattr(self.user, "IsWindowArranged") and self.user.IsWindowArranged(self.window))
+
     def put(self) -> None:
         """고른 쪽에 붙인다. 창이 그보다 좁아지지 않으면 실제 너비에 맞춘다."""
-        if self.user.IsZoomed(self.window) or self.user.IsIconic(self.window):
+        if self.user.IsZoomed(self.window) or self.user.IsIconic(self.window) or self.arranged():
             self.user.ShowWindow(self.window, 9)
         whole, work = self.screen()
         width, hide = round(self.options["width"] * self.scale()), self.options["hide"]
@@ -418,10 +424,12 @@ class _Panel:
     def back(self, at: tuple | None = None) -> None:
         """떼어서 붙이기 전의 자리로 돌려놓는다. 끌어냈으면(at: 마우스) 놓은 자리에서 원래 크기로."""
         self.reserve(None)
-        was, (_, work) = self.options["was"], self.screen()
+        was, (_, work), held = self.options["was"], self.screen(), self.rect()
+        if self.arranged():
+            self.user.ShowWindow(self.window, 9)
         if at:
             size = (was[2] - was[0], was[3] - was[1]) if was else (round(1240 * self.scale()), round(820 * self.scale()))
-            was = pulled_out(size, self.rect(), at, work)
+            was = pulled_out(size, held, at, work)
         elif not was or not self.user.MonitorFromRect(self.ref(self.w.RECT(*was)), 0):
             wide, high = (min(round(n * self.scale()), m) for n, m in ((1240, work[2] - work[0]), (820, work[3] - work[1])))
             left, top = work[0] + (work[2] - work[0] - wide) // 2, work[1] + (work[3] - work[1] - high) // 2
