@@ -769,8 +769,8 @@ class Api:
         return self._image(body, lambda e, path, steps, images: e.look(path, steps, images))
 
     def do_image_corners(self, body):
-        """이미지 편집 창: 종이의 네 모서리 찾기."""
-        return self._image(body, lambda e, path, steps, images: e.corners(path, steps, images))
+        """이미지 편집 창: 종이의 네 모서리와 접힌 선 찾기."""
+        return self._image(body, lambda e, path, steps, images: e.corners(path, steps, images, body.get("fold")))
 
     def do_image_save(self, body):
         """고친 그림을 원본 옆에 '이름_편집' 으로 저장한다. 원본은 그대로다."""

@@ -15,7 +15,7 @@ import math
 import os
 from pathlib import Path
 
-from . import photoscan
+from . import photoscan, unfold
 
 EXTS = photoscan.EXTS
 FORMATS = {"jpg": ".jpg", "png": ".png", "pdf": ".pdf"}
@@ -144,6 +144,8 @@ def _step(img, step: dict, images: dict):
     if op == "flat":
         corners = photoscan.check_corners(step.get("corners"))
         return photoscan.straighten(img, corners) if corners else img
+    if op == "unfold":
+        return unfold.flatten(img, *unfold.check(step.get("fold"), step.get("points")), step.get("even", True) is not False, step.get("crease", True) is not False)
     if op == "scan":
         mode = step.get("mode") if step.get("mode") in photoscan.MODES else "color"
         return photoscan.finish(photoscan.whiten(photoscan._plain(img)), mode).convert("RGB")
@@ -188,11 +190,17 @@ def look(path: str, steps: list[dict], images: dict, side: int = 1600) -> dict:
             "width": round(img.width * k), "height": round(img.height * k), "clear": img.mode == "RGBA"}
 
 
-def corners(path: str, steps: list[dict], images: dict) -> dict:
-    """지금 모습에서 찾은 종이의 네 모서리."""
+def corners(path: str, steps: list[dict], images: dict, fold=None) -> dict:
+    """지금 모습에서 찾은 종이의 네 모서리. fold(줄, 칸)가 있으면 접힌 선이 만나는 점까지 찾는다."""
     small, _ = load(path, 1000)
-    found = photoscan.find_corners(photoscan._plain(develop(small, steps, images)))
-    return {"corners": found}
+    small = photoscan._plain(develop(small, steps, images))
+    if fold and list(fold) != [1, 1]:
+        try:
+            rows, cols = (min(unfold.MOST, max(1, int(v))) for v in fold)
+        except (TypeError, ValueError):
+            raise ValueError("접힌 자리가 잘못됐습니다.") from None
+        return {"corners": unfold.find(small, rows, cols)}
+    return {"corners": photoscan.find_corners(small)}
 
 
 def save(path: str, steps: list[dict], images: dict, kind: str, side: int, folder: str) -> dict:

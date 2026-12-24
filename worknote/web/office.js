@@ -148,7 +148,28 @@ function holGap(hol, dates){ const ds=(dates||[]).filter(d=>parseIso(d)); if(!ds
 function dueTag(r, now, hol){ if(!r) return ''; const dd=between(now, r.prev||r.date, hol); if(!dd) return '';
   const left=Math.max(0, dd.work-(isOff(parseIso(now), hol)?0:1));   // 오늘은 빼고, 끝날까지 근무일
   return (r.prev?'앞당긴 기한 ':'')+(!dd.days?'오늘':dd.back?`${dd.days}일 지남`:`D-${dd.days} · 근무일 ${left}일 남음`); }
-const api={HOLIDAYS, cellName:nmCellName, iso, dotDate, addDays, dueTag, between, holGap, hanToNum, hanAmount, moneyForms, readMoney};
+// ── 문자표 ─────────────────────────────────────────────────────────
+// [묶음, 이름표, 기호들]. 이름표는 기호 차례대로 | 로 나눈다
+const run=(from, n, name)=>Array.from({length:n}, (_, i)=>[String.fromCodePoint(from+i), name(i)]);
+const pairs=(signs, names)=>{ const n=names.split('|'); return [...signs].map((s, i)=>[s, n[i]]); };
+const GANADA='가나다라마바사아자차카타파하';
+const SIGNS=[
+  ['공문서에 자주 쓰는 기호', pairs('※○●□■◇◆△▲▽▼▷▶◁◀☆★◎ㆍ·∙•‣☞✓☑☐', '참고 당구장 알림|동그라미 원 빈|검은 동그라미 원|네모 사각형 빈|검은 네모 사각형|마름모 빈|검은 마름모|세모 삼각형 위 음수 빼기|검은 세모 삼각형 위|세모 삼각형 아래|검은 세모 삼각형 아래|세모 삼각형 오른쪽|검은 세모 삼각형 오른쪽|세모 삼각형 왼쪽|검은 세모 삼각형 왼쪽|별|검은 별|겹동그라미 이중 원|아래아 가운뎃점|가운뎃점 중점|작은 점 글머리|둥근 글머리 점|세모 글머리|손가락 가리킴|체크 확인 표시|체크 네모 상자 확인|빈 체크 네모 상자')],
+  ['번호: 동그라미 숫자', run(0x2460, 20, i=>`동그라미 숫자 ${i+1}`)],
+  ['번호: 괄호 숫자', run(0x2474, 15, i=>`괄호 숫자 ${i+1}`)],
+  ['번호: 동그라미 한글', run(0x326E, 14, i=>`동그라미 한글 ${GANADA[i]}`)],
+  ['번호: 괄호 한글', run(0x320E, 14, i=>`괄호 한글 ${GANADA[i]}`)],
+  ['번호: 로마 숫자', [...run(0x2160, 10, i=>`로마 숫자 ${i+1} 큰`), ...run(0x2170, 10, i=>`로마 숫자 ${i+1} 작은`)]],
+  ['화살표', pairs('→←↑↓↔↕⇒⇔⇨↗↘↙↖', '오른쪽 화살표|왼쪽 화살표|위 화살표|아래 화살표|양쪽 화살표|위아래 화살표|겹 오른쪽 화살표 이중|겹 양쪽 화살표 이중|굵은 오른쪽 화살표 빈|오른쪽 위 화살표 증가|오른쪽 아래 화살표 감소|왼쪽 아래 화살표|왼쪽 위 화살표')],
+  ['괄호와 따옴표', pairs('「」『』〈〉《》【】〔〕“”‘’', '낫표 왼쪽 법령 규정|낫표 오른쪽 법령 규정|겹낫표 왼쪽 책|겹낫표 오른쪽 책|홑화살괄호 왼쪽|홑화살괄호 오른쪽|겹화살괄호 왼쪽|겹화살괄호 오른쪽|굵은 대괄호 왼쪽|굵은 대괄호 오른쪽|거북 괄호 왼쪽|거북 괄호 오른쪽|큰따옴표 왼쪽|큰따옴표 오른쪽|작은따옴표 왼쪽|작은따옴표 오른쪽')],
+  ['단위', pairs('㎜㎝㎞㎟㎠㎡㎢㎣㎤㎥㎎㎏㏄㎖㎗㎘㏊℃℉%‰㎾㎐㎈㎉￦￥€$￡', '밀리미터 길이|센티미터 길이|킬로미터 길이|제곱밀리미터 넓이|제곱센티미터 넓이|제곱미터 넓이 평방미터|제곱킬로미터 넓이|세제곱밀리미터 부피|세제곱센티미터 부피|세제곱미터 부피 루베 입방미터|밀리그램 무게|킬로그램 무게|시시 부피|밀리리터 부피|데시리터 부피|킬로리터 부피|헥타르 넓이|섭씨 온도 도|화씨 온도 도|퍼센트 백분율|퍼밀 천분율|킬로와트 전력|헤르츠 주파수|칼로리 열량|킬로칼로리 열량|원 돈 화폐|엔 위안 돈 화폐|유로 돈 화폐|달러 돈 화폐|파운드 돈 화폐')],
+  ['수학', pairs('×÷±≠≒≤≥∞∴∵√∑∫∽∝∈⊂∪∩½⅓⅔¼¾²³°′″', '곱하기|나누기|플러스마이너스 오차|같지 않음 다름|거의 같음 약 근사|작거나 같음 이하|크거나 같음 이상|무한대|그러므로 따라서|왜냐하면|루트 제곱근|시그마 합계|적분 인테그랄|닮음|비례|원소 속함|부분집합|합집합|교집합|이분의 일 분수 반|삼분의 일 분수|삼분의 이 분수|사분의 일 분수|사분의 삼 분수|제곱 위첨자 2|세제곱 위첨자 3|도 각도|분 각도 프라임|초 각도')],
+  ['그 밖의 기호', pairs('㈜℡№™®©§¶†‡…～―–—♡♥♠♣♧♤♨☎☏♂♀♪♬', '주식회사 회사|전화 텔|번호 넘버|상표 티엠|등록 상표|저작권|조 절 섹션|문단|칼표 십자가 주석|겹칼표 주석|말줄임표 점 세 개|물결 범위|긴 줄 대시|짧은 줄 대시 엔|줄 대시 엠|하트 빈|검은 하트|검은 스페이드|검은 클로버|클로버 빈|스페이드 빈|온천 목욕|검은 전화기|전화기 빈|수컷 남자|암컷 여자|음표|겹음표')],
+].map(([title, signs])=>({title, signs}));
+// 이름·묶음 이름·기호 자체로 찾는다. 여러 낱말이면 모두 들어 있어야 한다
+function findSigns(text){ const words=String(text||'').trim().toLowerCase().split(/\s+/).filter(Boolean); if(!words.length) return SIGNS;
+  return SIGNS.map(({title, signs})=>({title, signs:signs.filter(([s, name])=>words.every(w=>s===w||(title+' '+name).replace(/ /g,'').includes(w)))})).filter(g=>g.signs.length); }
+const api={HOLIDAYS, SIGNS, findSigns, cellName:nmCellName, iso, dotDate, addDays, dueTag, between, holGap, hanToNum, hanAmount, moneyForms, readMoney};
 if(typeof window!=='undefined') window.Office=api;
 if(typeof module!=='undefined') module.exports=api;
 })();

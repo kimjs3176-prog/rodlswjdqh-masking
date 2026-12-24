@@ -6,7 +6,7 @@
 const IMAGE_TOOLS = [
   ['pick', '고르기', '넣은 것을 눌러 고르고 끌어 옮깁니다. Delete 로 뺍니다'],
   ['crop', '자르기', '남길 곳을 끌어서 고르고 ‘적용’을 누릅니다'],
-  ['flat', '반듯하게 펴기', '네 점을 종이나 간판의 모서리로 끌어 맞추고 ‘적용’을 누릅니다'],
+  ['flat', '반듯하게 펴기', '네 점을 종이나 간판의 모서리로 끌어 맞추고 ‘적용’을 누릅니다. 접었던 종이면 접은 모양을 고르세요'],
   ['text', '글 넣기', '그림을 누르면 그 자리에 글을 적습니다'],
   ['mark', '형광펜', '끌어서 칠합니다'],
   ['pen', '펜', '끌어서 그립니다'],
@@ -17,6 +17,7 @@ const IMAGE_TOOLS = [
 ];
 const IMAGE_COLORS = [['#000000', '검정'], ['#ffffff', '하양'], ['#d3212d', '빨강'], ['#1d4ed8', '파랑'], ['#178a5b', '초록'], ['#ffe14a', '노랑']];
 const IMAGE_RATIOS = [[0, '자유'], [1, '1:1'], [4 / 3, '4:3'], [3 / 4, '3:4'], [16 / 9, '16:9'], [210 / 297, 'A4'], [35 / 45, '증명사진']];
+const IMAGE_FOLDS = [[1, 1, '안 접힘'], [2, 1, '반 접기'], [3, 1, '3단'], [4, 1, '4단'], [2, 2, '십자'], [4, 2, '8면']];      // [줄, 칸]
 const IMAGE_TONES = [['light', '밝기'], ['contrast', '대비'], ['color', '색'], ['sharp', '선명']];
 const IMAGE_FONT = '"Malgun Gothic", "Pretendard", sans-serif';
 const imageTouched = (f) => !!f.image && !f.image.saved && !!(f.image.steps.length || f.image.items.length);
@@ -75,7 +76,7 @@ async function openImage(f, view) {
   }
   if ($('.scrim')) return;                       // 기다리는 사이 다른 창이 열렸다
   const E = f.image, pictures = new Map();
-  let tool = 'pick', color = '#d3212d', textSize = 32, width = 5, ratio = 0, chosen = null, zoom = 1, seq = 0, timer = 0, act = null, typing = null, area = null, corners = null, held = '', saving = false, touchedCorners = false;
+  let tool = 'pick', color = '#d3212d', textSize = 32, width = 5, ratio = 0, chosen = null, zoom = 1, seq = 0, timer = 0, act = null, typing = null, area = null, corners = null, held = '', saving = false, touchedCorners = false, foldKind = 0, across = false, even = true, crease = true, loose = new Set();
 
   // ------------------------------------------------ 고친 것 쌓기
   const remember = (key = '') => {               // 같은 막대를 끄는 동안은 한 번만 적어 둔다
@@ -169,8 +170,20 @@ async function openImage(f, view) {
       for (const [a, b] of [[0, 1], [2, 1], [2, 3], [0, 3]]) dot(area[a], area[b]);
     }
     if (tool === 'flat' && corners) {
-      g.beginPath(); corners.forEach(([x, y], n) => (n ? g.lineTo(x * w, y * ht) : g.moveTo(x * w, y * ht))); g.closePath();
+      const [rows, cols] = fold(), n = cols + 1, rim = [];
+      for (let c = 0; c < cols; c++) rim.push(c);
+      for (let r = 0; r < rows; r++) rim.push(r * n + cols);
+      for (let c = cols; c > 0; c--) rim.push(rows * n + c);
+      for (let r = rows; r > 0; r--) rim.push(r * n);
+      const path = (list) => list.forEach((k, m) => { const [x, y] = corners[k]; if (m) g.lineTo(x * w, y * ht); else g.moveTo(x * w, y * ht); });
+      g.beginPath(); path(rim); g.closePath();
       g.fillStyle = 'rgb(37 99 235 / .14)'; g.fill(); g.lineWidth = px(2); g.strokeStyle = '#1d4ed8'; g.stroke();
+      if (corners.length > 4) {                  // 접힌 선
+        g.beginPath(); g.setLineDash([px(6), px(4)]);
+        for (let r = 1; r < rows; r++) path([...Array(n).keys()].map((c) => r * n + c));
+        for (let c = 1; c < cols; c++) path([...Array(rows + 1).keys()].map((r) => r * n + c));
+        g.stroke(); g.setLineDash([]);
+      }
       corners.forEach(([x, y]) => dot(x, y));
     }
   }
@@ -226,7 +239,7 @@ async function openImage(f, view) {
     if (act.kind === 'area') { if (act.moved || !near(p, act.from, 4)) { act.moved = true; area = ruled(act.from, p); } } else if (act.kind === 'slide') {
       const [w, ht] = [act.was[2] - act.was[0], act.was[3] - act.was[1]], x = Math.max(0, Math.min(1 - w, act.was[0] + p[0] - act.from[0])), y = Math.max(0, Math.min(1 - ht, act.was[1] + p[1] - act.from[1]));
       area = [x, y, x + w, y + ht];
-    } else if (act.kind === 'corner') { corners[act.n] = inside([raw[0] + act.off[0], raw[1] + act.off[1]]); touchedCorners = true; } else if (act.kind === 'draw') {
+    } else if (act.kind === 'corner') { corners[act.n] = inside([raw[0] + act.off[0], raw[1] + act.off[1]]); touchedCorners = true; loose.delete(act.n); follow(); } else if (act.kind === 'draw') {
       if (i.type === 'pen') { if (!near(p, i.points.at(-1), 1.5)) i.points.push(p); } else if (i.type === 'arrow') i.points = [act.from, p]; else i.box = spanBox(act.from, p);
     } else {
       if (!act.moved && near(p, act.from, 3)) return;
@@ -285,20 +298,40 @@ async function openImage(f, view) {
     stopTyping(); tool = key; chosen = null; area = corners = null; touchedCorners = false;
     if (key === 'mark') color = '#ffe14a'; else if (key === 'fill') color = '#000000'; else if (color === '#ffe14a') color = '#d3212d';
     if (key === 'crop') area = wholeArea();
-    if (key === 'flat') { corners = [[0.06, 0.06], [0.94, 0.06], [0.94, 0.94], [0.06, 0.94]]; findPaper(true); }
+    if (key === 'flat') { foldKind = 0; across = false; placeFold([[0.06, 0.06], [0.94, 0.06], [0.94, 0.94], [0.06, 0.94]]); findPaper(true); }
     help.textContent = IMAGE_TOOLS.find(([k]) => k === key)[2]; stage.dataset.tool = key;
     drawTools(); drawBar(); draw();
   }
+  const fold = () => { const [r, c] = IMAGE_FOLDS[foldKind]; return across ? [c, r] : [r, c]; };
+  function spread(four) {                        // 네 모서리 사이에 접힌 선의 점을 고르게 놓는다. 손대기 전까지는 모서리를 따라 움직인다
+    const [rows, cols] = fold(), [a, b, c, d] = four, mix = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t], out = [];
+    for (let r = 0; r <= rows; r++) for (let k = 0; k <= cols; k++) out.push(mix(mix(a, b, k / cols), mix(d, c, k / cols), r / rows));
+    return out;
+  }
+  const fourOf = () => { const [rows, cols] = fold(), n = cols + 1; return [corners[0], corners[cols], corners[rows * n + cols], corners[rows * n]]; };
+  function follow() { if (loose.size) { const made = spread(fourOf()); for (const k of loose) corners[k] = made[k]; } }
+  function placeFold(four) {
+    const [rows, cols] = fold(), n = cols + 1;
+    corners = spread(four); loose = new Set(corners.keys());
+    for (const k of [0, cols, rows * n + cols, rows * n]) loose.delete(k);
+  }
+  function setFold(change) {
+    const four = fourOf(); change(); touchedCorners = false;
+    placeFold(four); drawBar(); draw(); findPaper(true);
+  }
+  let finding = 0;
   async function findPaper(quiet) {
+    const mine = ++finding, shape = fold(), folded = shape[0] * shape[1] > 1;
     let r;
-    try { r = await api('image_corners', { path: f.path, steps: E.steps, images: used(E.steps) }); } catch (e) { toast(e.message); return; }
-    if (tool !== 'flat' || !box.isConnected || (quiet && touchedCorners)) return;
-    if (r.corners) corners = r.corners;
-    help.textContent = r.corners ? '종이의 모서리를 찾았습니다. 맞으면 ‘적용’을 누르고, 어긋났으면 점을 끌어 맞추세요' : '종이의 모서리를 찾지 못했습니다. 네 점을 모서리로 끌어 맞추고 ‘적용’을 누르세요';
+    try { r = await api('image_corners', { path: f.path, steps: E.steps, images: used(E.steps), fold: shape }); } catch (e) { toast(e.message); return; }
+    if (mine !== finding || tool !== 'flat' || !box.isConnected || (quiet && touchedCorners)) return;
+    if (r.corners) { corners = folded ? r.corners : [r.corners[0], r.corners[1], r.corners[3], r.corners[2]]; loose = new Set(); }
+    help.textContent = folded ? (r.corners ? '점선이 접힌 선에 오게 점을 끌어 맞추고 ‘적용’을 누르세요. 어림한 자리라 어긋날 수 있습니다' : '접힌 선을 찾지 못했습니다. 접힌 선과 종이 끝이 만나는 곳으로 점을 끌어 맞추세요')
+      : r.corners ? '종이의 모서리를 찾았습니다. 맞으면 ‘적용’을 누르고, 어긋났으면 점을 끌어 맞추세요' : '종이의 모서리를 찾지 못했습니다. 네 점을 모서리로 끌어 맞추고 ‘적용’을 누르세요';
     draw();
   }
   function apply() {
-    if (tool === 'crop') { const b = area; if (b[0] < 0.001 && b[1] < 0.001 && b[2] > 0.999 && b[3] > 0.999) { toast('남길 곳을 끌어서 골라 주세요'); return; } step({ op: 'crop', box: b }); } else step({ op: 'flat', corners });
+    if (tool === 'crop') { const b = area; if (b[0] < 0.001 && b[1] < 0.001 && b[2] > 0.999 && b[3] > 0.999) { toast('남길 곳을 끌어서 골라 주세요'); return; } step({ op: 'crop', box: b }); } else step(corners.length > 4 ? { op: 'unfold', fold: fold(), points: corners, even, crease } : { op: 'flat', corners: fourOf() });
     zoom = 1; setTool('pick');
   }
   function drawTools() {
@@ -312,7 +345,11 @@ async function openImage(f, view) {
     const i = itemOf(chosen), kind = i?.type || tool, now = i?.color || color, wide = i?.width || width;
     fill(extra,
       kind === 'crop' ? IMAGE_RATIOS.map(([r, name]) => chip(name, ratio === r, () => { ratio = r; area = wholeArea(); drawBar(); draw(); })) : null,
-      kind === 'flat' ? chip('종이 찾기', null, () => findPaper()) : null,
+      kind === 'flat' ? [h('span', { class: 'sub' }, '접은 모양'), ...IMAGE_FOLDS.map(([, , name], n) => chip(name, foldKind === n, () => setFold(() => { foldKind = n; }))),
+        foldKind && foldKind !== 4 ? chip('옆으로 접음', across, () => setFold(() => { across = !across; }), '접힌 선이 세로로 난 종이') : null,
+        foldKind ? chip('같은 간격', even, () => { even = !even; drawBar(); }, '접은 면의 크기를 모두 같게 폅니다. 크기가 다르게 접었으면 끄세요') : null,
+        foldKind ? chip('자국 지우기', crease, () => { crease = !crease; drawBar(); }, '접힌 선에 남은 그늘을 옅게 합니다') : null,
+        chip('다시 찾기', null, () => findPaper())] : null,
       kind === 'crop' || kind === 'flat' ? [h('button', { class: 'btn primary', type: 'button', onclick: apply }, '적용'), h('button', { class: 'btn ghost', type: 'button', onclick: () => setTool('pick') }, '취소')] : null,
       ['text', 'mark', 'pen', 'frame', 'arrow', 'fill'].includes(kind) ? IMAGE_COLORS.map(([c, name]) => h('button', { class: 'edit-color', type: 'button', style: `background:${c}`, title: name, 'aria-label': `색: ${name}`, 'aria-pressed': String(now === c), onpointerdown: (e) => e.preventDefault(), onclick: () => { color = c; change('color', c); drawBar(); } })) : null,
       kind === 'text' ? h('label', { class: 'mb-box' }, '크기', h('input', { class: 'input mb', type: 'number', min: 8, max: 300, step: 2, value: i?.size || textSize, 'aria-label': '글자 크기', onchange: (e) => { textSize = Math.max(8, Math.min(300, Number(e.target.value) || 32)); change('size', textSize); drawBar(); } })) : null,

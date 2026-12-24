@@ -187,11 +187,37 @@ def _edges_clear(q, px, w: int, h: int) -> bool:
     return seen >= 2
 
 
-def find_corners(img) -> list[list[float]] | None:
+def _edge_near(q, px, w: int, h: int) -> float:
+    """변이 꺾인 종이가 얼마나 뚜렷한지 (0~60). 변마다 가까이에서 안쪽이 바깥쪽보다 가장 밝은 곳을 본다. 흐린 변이 있으면 0."""
+    cx, cy = sum(p[0] for p in q) / 4, sum(p[1] for p in q) / 4
+    sides = []
+    for a, b in zip(q, [*q[1:], q[0]]):
+        length = math.dist(a, b)
+        nx, ny = (b[1] - a[1]) / length, -(b[0] - a[0]) / length
+        if (cx - a[0]) * nx + (cy - a[1]) * ny > 0:
+            nx, ny = -nx, -ny
+        drops = []
+        for i in range(2, 39):
+            x, y = a[0] + (b[0] - a[0]) * i / 40, a[1] + (b[1] - a[1]) * i / 40
+            best = None
+            for s in range(-10, 11, 2):
+                ox, oy, ix, iy = round(x + nx * (s + 4)), round(y + ny * (s + 4)), round(x + nx * (s - 4)), round(y + ny * (s - 4))
+                if 0 <= ox < w and 0 <= oy < h and 0 <= ix < w and 0 <= iy < h:
+                    best = max(best or 0, px[ix, iy] - px[ox, oy])
+            if best is not None:
+                drops.append(min(60, best))
+        if len(drops) >= 12:
+            if sum(d >= 14 for d in drops) < len(drops) * 0.7:
+                return 0.0
+            sides.append(sum(drops) / len(drops))
+    return sum(sides) / len(sides) if len(sides) >= 2 else 0.0
+
+
+def find_corners(img, loose: bool = False) -> list[list[float]] | None:
     """종이의 네 모서리 (왼쪽 위부터 시계 방향, 폭·높이에 대한 비율). 확실하지 않으면 None.
 
     밝기를 여러 단계로 끊어 보며 네모난 덩어리를 찾고, 맞는 것 가운데 가장 큰 것을 고른다.
-    종이에 그늘이 졌을 때 밝은 절반만 잘라 내지 않기 위해서다.
+    종이에 그늘이 졌을 때 밝은 절반만 잘라 내지 않기 위해서다. loose 는 접혀서 가장자리가 꺾인 종이까지 받아들인다.
     """
     from PIL import ImageChops, ImageFilter
 
@@ -228,10 +254,14 @@ def find_corners(img) -> list[list[float]] | None:
                 continue
             quad = order(_refine(quad, border))
             size = _area(quad)
-            if size <= best_area or not 0.15 * total < size < 0.97 * total or not _square(quad):
+            if (size <= best_area and not loose) or not 0.15 * total < size < 0.97 * total or not _square(quad):
                 continue
-            if not 0.9 < area / size < 1.08 or not _edges_clear(quad, px, w, h):
+            if not (0.82 if loose else 0.9) < area / size < (1.15 if loose else 1.08) or not (loose or _edges_clear(quad, px, w, h)):
                 continue
+            if loose:                           # 변이 꺾인 만큼 덜 엄하게 보므로, 큰 것보다 뚜렷한 것을 고른다
+                size = _edge_near(quad, px, w, h) * size ** 0.4
+                if size <= best_area:
+                    continue
             best, best_area = quad, size
     if best is None:
         return None
