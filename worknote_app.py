@@ -258,6 +258,14 @@ def selftest() -> int:
             if "한글 편집" not in doc[0].get_text() or doc[0].rotation != 90:
                 return 27
 
+        # 이미지 편집: 펴고 돌리고 밝게 한 그림을 저장하는지
+        from worknote import imageedit
+
+        steps = [{"op": "flat", "corners": [[0.15, 0.1], [0.83, 0.14], [0.86, 0.87], [0.12, 0.85]]}, {"op": "turn", "angle": 90}, {"op": "tone", "light": 20, "sharp": 20}, {"op": "scan", "mode": "gray"}]
+        made = imageedit.save(os.path.join(tmp, "shot.jpg"), steps, {}, "jpg", 300, tmp)
+        if made["width"] != 300 or made["height"] >= 300:
+            return 28
+
         # 화면 파일(웹·글꼴)이 exe 에 들어갔고, 서버를 거쳐 읽고 쓸 수 있는지
         import json
         import threading
@@ -277,7 +285,7 @@ def selftest() -> int:
         try:
             with urllib.request.urlopen(f"{base}/?t={api.token}", timeout=10) as r:
                 page = r.read().decode("utf-8")
-            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "renames.js", "explorer.js", "repeat.js", "calendar.js", "weekly.js", "bindpage.js", "photopage.js", "editpage.js", "duplicatespage.js", "dockpage.js", "app.css", "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2"):
+            for name in ("app.js", "office.js", "officepage.js", "costpage.js", "receiptpage.js", "renames.js", "explorer.js", "repeat.js", "calendar.js", "weekly.js", "bindpage.js", "photopage.js", "editpage.js", "imagepage.js", "duplicatespage.js", "dockpage.js", "app.css", "fonts/PretendardVariable.woff2", "fonts/NanumPenScript.woff2"):
                 with urllib.request.urlopen(f"{base}/{name}", timeout=10) as r:
                     if len(r.read()) < 1000:
                         return 6

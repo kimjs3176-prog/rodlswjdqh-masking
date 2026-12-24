@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 문서 도구의 'PDF 편집' 화면 (PC 전용). 쪽 그림을 그리고 저장하는 일은 PC 프로그램(worknote/editpdf.py)이 한다.
+// PDF 도구의 'PDF 편집' 화면 (PC 전용). 쪽 그림을 그리고 저장하는 일은 PC 프로그램(worknote/editpdf.py)이 한다.
 // 항목의 자리는 그것을 넣을 때 보이던 쪽에 대한 비율(0~1)이고, t 는 그때 쪽을 더 돌려 둔 각도다.
 'use strict';
 

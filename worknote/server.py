@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hmac
 import json
 import os
@@ -33,6 +34,7 @@ MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", 
         ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png", ".txt": "text/plain; charset=utf-8"}
 WINDOW_LIMIT = 90                              # 이만큼(초) 소식이 없는 창은 닫힌 것으로 본다 (가려진 창은 1분에 한 번만 소식을 보낸다)
 MAX_BODY = 20 * 1024 * 1024
+MAX_RECEIVE = 300 * 1024 * 1024             # 끌어다 놓은 파일 하나
 MAX_RESTORE = 1024 * 1024 * 1024              # 백업 파일은 손글씨가 쌓이면 수백 MB 가 된다. 프로그램이 만든 백업은 언제나 되돌릴 수 있어야 한다
 MAX_MOVE = 200 * 1024 * 1024                  # 옮기기 파일은 손글씨까지 전부 들어 있어 더 크게 받는다
 RAW_BODY = {"import_contacts", "restore", "merge"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
@@ -690,6 +692,14 @@ class Api:
         paths = doctools.locate(self.index, folders, files)
         return {"files": [doctools.file_info(p) if p else None for p in paths]}
 
+    def do_doc_receive(self, raw, name="", mtime=0.0):
+        """위치를 찾지 못한 놓은 파일의 내용을 받아 사본으로 둔다."""
+        try:
+            path = doctools.receive(raw, name, mtime)
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+        return {"file": doctools.file_info(path), "folder": os.path.dirname(path)}
+
     def do_doc_start(self, body):
         if self.update.get("state") in ("downloading", "restarting"):       # 업데이트가 끝나면 다시 켜져 처리가 끊긴다
             raise ApiError("업데이트하는 중입니다. 프로그램이 다시 열린 뒤에 해 주세요.")
@@ -749,6 +759,49 @@ class Api:
             return photoscan.look(path, body.get("corners"), body.get("crop", True) is not False, str(body.get("mode") or ""), int(body.get("turn") or 0))
         except ValueError as e:
             raise ApiError(str(e)) from None
+
+    def do_image_open(self, body):
+        """이미지 편집 창: 처음 모습."""
+        return self._image(body, lambda e, path, steps, images: {**e.look(path, [], {}), "stamp": doctools._stamp(path)})
+
+    def do_image_look(self, body):
+        """이미지 편집 창: 지금까지 고친 모습."""
+        return self._image(body, lambda e, path, steps, images: e.look(path, steps, images))
+
+    def do_image_corners(self, body):
+        """이미지 편집 창: 종이의 네 모서리 찾기."""
+        return self._image(body, lambda e, path, steps, images: e.corners(path, steps, images))
+
+    def do_image_save(self, body):
+        """고친 그림을 원본 옆에 '이름_편집' 으로 저장한다. 원본은 그대로다."""
+        def run(e, path, steps, images):
+            if body.get("stamp") != doctools._stamp(path):
+                raise ValueError("편집하는 사이 원본 파일이 바뀌었습니다. 목록에서 뺐다가 다시 넣어 주세요.")
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                pdf = body.get("format") == "pdf"
+                with filesearch._pdf_lock if pdf else contextlib.nullcontext():
+                    made = e.save(path, steps, images, str(body.get("format") or ""), int(body.get("side") or 0), tmp)
+                src = Path(path)
+                saved = doctools._keep_new([made["file"]], src, f"{src.stem}_편집")[0]
+            return {"output": str(saved), "name": saved.name, "size": saved.stat().st_size, "width": made["width"], "height": made["height"]}
+
+        return self._image(body, run)
+
+    @staticmethod
+    def _image(body, run):
+        from . import imageedit
+
+        path = str(body.get("path") or "")
+        if not path.lower().endswith(imageedit.EXTS):
+            raise ApiError("이 기능에서 다룰 수 없는 파일입니다.")
+        try:
+            if not os.path.isfile(path):
+                raise ValueError("파일을 찾을 수 없습니다. 옮기거나 지운 것 같습니다.")
+            return run(imageedit, path, body.get("steps") or [], dict(body.get("images") or {}))
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+        except MemoryError:
+            raise ApiError("그림이 너무 커서 메모리가 모자랍니다. 다른 프로그램을 닫고 다시 해 주세요.") from None
 
     def do_doc_stop(self, _):
         self.jobs.stop()
@@ -818,7 +871,7 @@ class Api:
         if self.dupes.busy() or self.receipts.busy():
             raise ApiError("중복 파일이나 영수증을 처리하고 있습니다. 끝난 뒤 업데이트해 주세요.")
         if self.jobs.busy():
-            raise ApiError("문서 도구가 처리 중입니다. 끝난 뒤 업데이트해 주세요.")
+            raise ApiError("문서를 처리하고 있습니다. 끝난 뒤 업데이트해 주세요.")
         release = self.release
         state = self.update = {"state": "downloading", "pct": 0, "error": "", "version": release.version}
 
@@ -1005,7 +1058,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        limit = {"/api/merge": MAX_MOVE, "/api/restore": MAX_RESTORE}.get(url.path, MAX_BODY)
+        limit = {"/api/merge": MAX_MOVE, "/api/restore": MAX_RESTORE, "/api/doc_receive": MAX_RECEIVE}.get(url.path, MAX_BODY)
         if not self._allowed(token) or not 0 <= length <= limit:
             self.close_connection = True        # 본문을 읽지 않았으니 이 연결은 더 쓰지 않는다
             if length > limit:
@@ -1019,7 +1072,10 @@ class Handler(BaseHTTPRequestHandler):
         if name != "bye":
             self.api.alive(self.headers.get("X-Window") or "", name == "ping")     # 무엇이든 주고받고 있으면 창이 살아 있는 것이다
         try:
-            if name in RAW_BODY:
+            if name == "doc_receive":
+                query = parse_qs(url.query)
+                result = method(raw, (query.get("name") or [""])[0], float((query.get("mtime") or ["0"])[0]) / 1000)
+            elif name in RAW_BODY:
                 result = method(raw)
             else:
                 body = json.loads(raw or b"{}")

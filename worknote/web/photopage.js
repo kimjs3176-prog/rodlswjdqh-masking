@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 문서 도구의 '사진을 스캔본으로' 화면 (PC 전용). 보정은 PC 프로그램(worknote/photoscan.py)이 한다.
+// 이미지 편집의 '사진을 스캔본으로' 화면 (PC 전용). 보정은 PC 프로그램(worknote/photoscan.py)이 한다.
 'use strict';
 
 const PHOTO_MODES = [

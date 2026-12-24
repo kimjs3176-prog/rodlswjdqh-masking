@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 문서 도구의 'PDF 합치기·나누기' 화면 (PC 전용). 묶고 나누는 일은 PC 프로그램(worknote/bindpdf.py)이 한다.
+// PDF 도구의 'PDF 합치기·나누기' 화면 (PC 전용). 묶고 나누는 일은 PC 프로그램(worknote/bindpdf.py)이 한다.
 'use strict';
 
 const BIND_MODES = [
