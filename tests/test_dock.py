@@ -432,6 +432,17 @@ def test_docks_a_real_window(api, tmp_path, monkeypatch):
         start = outer(hwnd)
         for x, side in ((0, "left"), (wide - 1, "right")):
             drag(x, 300)
+            if not wait(lambda: saved()["side"] == side, 8):        # 임시 진단
+                notes = [list(trace)]
+                for what, to, full in (("again", x, None), ("near", wide - 40, None), ("down", 400, None), ("full", x, 1)):
+                    if full is not None:
+                        user.SystemParametersInfoW(0x25, full, None, 0)
+                    drag(to, 300)
+                    time.sleep(2)
+                    v = ctypes.c_int()
+                    user.SystemParametersInfoW(0x26, 0, ctypes.byref(v), 0)
+                    notes.append((what, v.value, outer(hwnd), saved()["side"], list(trace)))
+                pytest.fail(f"{side} {notes}", pytrace=False)
             assert wait(lambda: saved()["side"] == side, 8), f"{outer(hwnd)} {saved()} {trace} {stack()}"
             time.sleep(1)
             r = seen(hwnd)
