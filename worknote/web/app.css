@@ -615,6 +615,10 @@ body.inking { overflow: hidden; }
 .office-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .office-line .input[type="date"] { width: 156px; }
 .office-line .office-n { width: 68px; text-align: right; font-variant-numeric: tabular-nums; }
+.sign-group { display: grid; gap: 8px; margin-bottom: 14px; } .sign-group h2 { font-size: 14px; margin: 0; }
+.signs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 44px; }
+.sign { width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); padding: 0; letter-spacing: -.04em; font: 18px "Malgun Gothic", "Pretendard", sans-serif; cursor: pointer; }
+.sign:hover { border-color: var(--pen); background: color-mix(in srgb, var(--pen) 8%, var(--surface)); } .sign:active { transform: scale(.94); }
 .office-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 24px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .office-big .sub { font-size: 14px; font-weight: 500; letter-spacing: 0; }
 .office-task { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }

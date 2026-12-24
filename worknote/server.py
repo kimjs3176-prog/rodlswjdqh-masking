@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import secrets
+import socket
 import sqlite3
 import string
 import subprocess
@@ -769,8 +770,8 @@ class Api:
         return self._image(body, lambda e, path, steps, images: e.look(path, steps, images))
 
     def do_image_corners(self, body):
-        """이미지 편집 창: 종이의 네 모서리 찾기."""
-        return self._image(body, lambda e, path, steps, images: e.corners(path, steps, images))
+        """이미지 편집 창: 종이의 네 모서리와 접힌 선 찾기."""
+        return self._image(body, lambda e, path, steps, images: e.corners(path, steps, images, body.get("fold")))
 
     def do_image_save(self, body):
         """고친 그림을 원본 옆에 '이름_편집' 으로 저장한다. 원본은 그대로다."""
@@ -1050,6 +1051,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, target.read_bytes(), MIME[target.suffix])
         self._send(404, b"", MIME[".txt"])
 
+    def _drain(self):
+        """거절한 뒤 보내던 본문을 잠깐 받아 버린다. 받지 않고 끊으면 거절하는 답까지 함께 사라질 수 있다."""
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(1)
+            until = time.monotonic() + 5
+            while time.monotonic() < until and self.rfile.read1(1 << 16):
+                pass
+        except OSError:
+            pass
+
     def do_POST(self):                          # noqa: N802
         url = urlsplit(self.path)
         # 창이 닫힐 때 보내는 신호(sendBeacon)는 머리글을 붙일 수 없어 주소로 암호를 받는다
@@ -1062,8 +1075,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._allowed(token) or not 0 <= length <= limit:
             self.close_connection = True        # 본문을 읽지 않았으니 이 연결은 더 쓰지 않는다
             if length > limit:
-                return self._json({"error": f"파일이 너무 큽니다. ({limit >> 20}MB 까지)"}, 413)
-            return self._json({"error": "허용되지 않은 요청입니다."}, 403)
+                self._json({"error": f"파일이 너무 큽니다. ({limit >> 20}MB 까지)"}, 413)
+            else:
+                self._json({"error": "허용되지 않은 요청입니다."}, 403)
+            return self._drain()
         raw = self.rfile.read(length)
         name = url.path.removeprefix("/api/")
         method = getattr(self.api, f"do_{name}", None) if url.path.startswith("/api/") and name.isidentifier() else None

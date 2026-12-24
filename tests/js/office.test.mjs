@@ -54,3 +54,15 @@ test("날짜·기한 D-day: 거꾸로 센 끝날을 앞 근무일로 당겼으�
   assert.equal(O.dueTag(O.addDays("2026-11-04", 3, "day", hol), "2026-11-07", hol), "오늘");
   assert.equal(O.dueTag(null, "2026-11-07", hol), "");
 });
+
+test("문자표: 기호마다 이름이 있고 겹치지 않으며, 이름으로 찾는다", () => {
+  const all = O.SIGNS.flatMap((g) => g.signs);
+  assert.ok(all.every(([s, name]) => s && name && [...s].length === 1), JSON.stringify(all.filter(([s, n]) => !s || !n)));
+  assert.equal(new Set(all.map(([s]) => s)).size, all.length);
+  assert.ok(O.SIGNS.every((g) => !g.signs.some(([, n]) => /undefined/.test(n))));
+  const find = (t) => O.findSigns(t).flatMap((g) => g.signs.map(([s]) => s));
+  assert.ok(find("제곱미터").includes("㎡") && find("평방").join() === "㎡" && find("당구장").join() === "※");
+  assert.ok(find("화살표").includes("→") && find("주식회사").join() === "㈜" && find("동그라미 3").includes("③"));
+  assert.equal(find("없는이름").length, 0);
+  assert.equal(find("").length, all.length);
+});

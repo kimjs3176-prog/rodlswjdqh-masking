@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 사무 도구 화면: 날짜와 기한 · 금액 표기 · 산출내역서 · 출장 증빙. 셈은 office.js, 화면 도구(h, copy, create 등)는 app.js 의 것을 쓴다.
+// 사무 도구 화면: 날짜와 기한 · 금액 표기 · 문자표 · 산출내역서 · 출장 증빙. 셈은 office.js, 화면 도구(h, copy, create 등)는 app.js 의 것을 쓴다.
 'use strict';
 
-const OFFICE = { tab: 'dates', start: '', n: '14', unit: 'day', dir: 'after', from: '', to: '', money: '' };
+const OFFICE = { tab: 'dates', start: '', n: '14', unit: 'day', dir: 'after', from: '', to: '', money: '', sign: '', signs: [] };
 const OFFICE_TABS = {
   dates: { title: '날짜·기한', find: '날짜·기한 계산', intro: '주말과 공휴일을 빼고 기한과 근무일을 셉니다.', panel: datesPanel },
   money: { title: '금액', find: '금액 한글 표기', intro: '숫자와 한글 금액을 서로 바꾸고, 둘을 함께 적은 금액이 맞는지 봅니다.', panel: moneyPanel },
+  signs: { title: '문자표', find: '문자표 (특수 기호)', intro: '기호를 누르면 복사됩니다. 한글이나 워드에서 Ctrl+V 로 붙여 넣으세요.', panel: signsPanel },
   cost: { title: '산출내역서', find: '용역 산출내역서 만들기', intro: '용역 원가를 셈하고 산출내역서를 만듭니다.', panel: (p) => costPanel(p) },
   ...(typeof window.LOCAL_API === 'function' ? {} : { receipt: { title: '출장 증빙', find: '출장 증빙 정리', intro: '영수증을 붙이면 날짜와 금액을 읽어 출장별로 정리합니다.', panel: (p) => receiptPanel(p) } }),
 };
@@ -100,4 +101,26 @@ function moneyPanel(panel) {
   const input = h('input', { class: 'input office-amount', type: 'text', value: OFFICE.money, 'aria-label': '금액', placeholder: '숫자나 한글로 금액 적기', oninput: () => { OFFICE.money = input.value; draw(); } });
   fill(panel, input, out);
   draw();
+}
+
+// ---------------------------------------------------------------- 문자표
+function signsPanel(panel) {
+  const recent = h('section', { class: 'sign-group' }), out = h('div', { class: 'office-out' });
+  const button = ([sign, name]) => h('button', { class: 'sign', type: 'button', title: name, 'aria-label': `${name} 복사`, onclick: async () => {
+    OFFICE.signs = [[sign, name], ...OFFICE.signs.filter(([s]) => s !== sign)].slice(0, 16);
+    await copy(sign, `‘${sign}’`);
+    drawRecent();
+  } }, sign);
+  const drawRecent = () => {
+    const at = [...recent.querySelectorAll('.sign')].indexOf(document.activeElement);
+    fill(recent, h('h2', null, '최근에 쓴 기호'), h('div', { class: 'signs' }, OFFICE.signs.length ? OFFICE.signs.map(button) : h('span', { class: 'sub' }, '누른 기호가 여기에 모입니다.')));
+    if (at >= 0) recent.querySelector('.sign')?.focus();
+  };
+  const draw = () => {
+    const found = Office.findSigns(OFFICE.sign);
+    fill(out, ...(found.length ? found.map(({ title, signs }) => h('section', { class: 'sign-group' }, h('h2', null, title), h('div', { class: 'signs' }, signs.map(button)))) : [h('p', { class: 'sub' }, '맞는 기호가 없습니다. ‘화살표’, ‘동그라미’, ‘제곱미터’처럼 이름으로 찾아보세요.')]));
+  };
+  const input = h('input', { class: 'input office-amount', type: 'search', value: OFFICE.sign, 'aria-label': '기호 찾기', placeholder: '이름으로 찾기 (예: 화살표, 제곱미터)', oninput: () => { OFFICE.sign = input.value; draw(); } });
+  fill(panel, input, recent, out);
+  drawRecent(); draw();
 }
