@@ -57,12 +57,13 @@ kbd { font: inherit; font-size: 11.5px; color: var(--sub); background: var(--sun
 .quiet:hover { background: var(--sunk); color: var(--ink); }
 .fine { margin: 6px 10px 0; font-size: 11.5px; color: var(--faint); }
 main { min-width: 0; min-height: 0; overflow: auto; outline: none; }
-@media (max-height: 700px) and (min-width: 901px) {      /* 낮은 창: 메뉴를 좁히고, 그래도 넘치면 굴린다 */
+@media (max-height: 940px) and (min-width: 901px) {      /* 낮은 창: 메뉴를 좁히고, 그래도 넘치면 굴린다 */
   .rail { padding-top: 16px; overflow-y: auto; }
   .search-open { margin: 12px 0 8px; }
   #nav a { padding-block: 5px; }
   .quiet { padding-block: 3px; }
 }
+@media (max-height: 740px) and (min-width: 901px) { .rail { padding-block: 12px 8px; } .search-open { margin: 8px 0 6px; padding-block: 6px; } #nav { gap: 0; } #nav a { padding-block: 4px; } .quiet { padding-block: 2px; } }
 
 /* ---------- 공통 부품 */
 h1 { font-size: 26px; font-weight: 800; letter-spacing: -.035em; margin: 0; line-height: 1.25; }
@@ -924,7 +925,7 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 
 /* 패널처럼 아주 좁은 창: 메뉴 몇 개를 ‘더보기’로 묶는다 */
 .nav-more { display: none; }
-@media (max-width: 480px) {
+@media (max-width: 640px) {
   #nav a.more-page { display: none; }
   #nav .nav-more { display: flex; flex: 1; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 4px; border: 0; background: none; color: var(--sub); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
   #nav .nav-more svg { width: 18px; height: 18px; }
