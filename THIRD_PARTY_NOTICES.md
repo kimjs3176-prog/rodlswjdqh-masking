@@ -65,8 +65,8 @@ PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브�
 
 ### 서무비서의 한글 서식 (`worknote/form_files/`)
 
-서식 보관함의 한글(hwpx) 서식 가운데 37종은 아래 공개 저장소의 서식 틀을 바탕으로, 내용을 일반 공공기관용 자리표시(○○)로 새로 채우고 색과 정렬을 고친 것입니다.
-"법령 서식" 14종은 국가공무원 복무규칙, 공공기관의 정보공개에 관한 법률 시행규칙 등의 별지 서식을 옮긴 것으로, 법령은 저작권법 제7조에 따라 보호받지 않는 저작물입니다.
+서식 보관함의 한글(hwpx) 서식 가운데 46종은 아래 공개 저장소의 서식 틀을 바탕으로, 내용을 일반 공공기관용 자리표시(○○)로 새로 채우고 색과 정렬을 고친 것입니다.
+"법령 서식" 18종은 국가공무원 복무규칙, 공공기관의 정보공개에 관한 법률 시행규칙 등의 별지 서식을 옮긴 것으로, 법령은 저작권법 제7조에 따라 보호받지 않는 저작물입니다.
 색과 칸 너비는 새로 정했고, 원문은 국가법령정보센터(https://www.law.go.kr)에 있습니다. 공문(기안문)·회신 공문과 계약·심의·서약 서식 18종은 직접 만들었습니다.
 어느 서식이 어느 틀에서 왔는지는 `worknote/form_files/forms.json` 과 서식 미리보기 아래에 적혀 있습니다.
 "HWPX"는 한글과컴퓨터의 문서 형식이며, 이 프로그램은 한글과컴퓨터와 관계가 없습니다.
@@ -84,3 +84,6 @@ PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브�
 | hangeul-gosu | 사업 계획서(도식형)·추진 계획 보고·성과 보고서·행사 안내를 짠 엔진 (엔진은 넣지 않음, 그림·로고를 빼고 고침) | © 2026 유영재 (yoorrard) | MIT | [licenses/forms/hangeul-gosu.txt](licenses/forms/hangeul-gosu.txt) | https://github.com/yoorrard/hangeul-gosu |
 | gongmun | 업무협약 체결 계획의 틀 (제목 선을 남색으로 바꾸고 날짜 줄을 고침) | © 2026 JHyeok5 | Apache-2.0 | [licenses/forms/gongmun.txt](licenses/forms/gongmun.txt) | https://github.com/JHyeok5/gongmun |
 | python-hwpx-automation | 연간 추진계획의 틀 (머리말 글을 고치고 내용을 새로 채움) | © 2025-2026 airmang | Apache-2.0 | [licenses/forms/python-hwpx-automation.txt](licenses/forms/python-hwpx-automation.txt) | https://github.com/airmang/python-hwpx-automation |
+| modoo-approval | 휴가·시간외근무 신청서, 업무 협조전, 품의서, 수입 결의서, 현금출납부, 교육 결과 보고서의 항목 구성 (모양은 새로 짬) | © 2026 사회복지사 최영경 | MIT | [licenses/forms/modoo-approval.txt](licenses/forms/modoo-approval.txt) | https://github.com/cyk0009-pixel/modoo-approval |
+| bogoseo | 한 장 보고서의 항목 구성 (모양은 새로 짬) | © 2026 Rion Hwang | MIT | [licenses/forms/bogoseo.txt](licenses/forms/bogoseo.txt) | https://github.com/RionHwang0/bogoseo |
+| hwpx-report-skill | 현황 보고서(지표형)의 항목 구성 (모양은 새로 짬) | © 2026 hwpx-report-skill contributors | MIT | [licenses/forms/hwpx-report-skill.txt](licenses/forms/hwpx-report-skill.txt) | https://github.com/BooleanHR/hwpx-report-skill |

@@ -58,7 +58,7 @@ def web(tmp_path):
 
 def test_every_form_is_complete():
     items = forms.catalog()
-    assert len({f["file"] for f in items}) == len(items) >= 71
+    assert len({f["file"] for f in items}) == len(items) >= 84
     for f in items:
         assert f["group"] and f["desc"] and f["guide"] and f["previews"], f["file"]
         with zipfile.ZipFile(forms.FILES / f["file"]) as z:
@@ -102,7 +102,7 @@ def test_made_forms_match_their_definitions():
         from form_defs import FORMS
     finally:
         sys.path.remove(tools)
-    assert len(FORMS) == 32
+    assert len(FORMS) == 45
     for f in FORMS:
         listed = forms.find(f["file"])
         assert {k: listed[k] for k in ("title", "guide", "group", "source")} == {k: f[k] for k in ("title", "guide", "group", "source")}
