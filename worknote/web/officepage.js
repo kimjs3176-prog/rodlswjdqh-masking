@@ -10,10 +10,10 @@ const OFFICE_TABS = {
   ...(typeof window.LOCAL_API === 'function' ? {} : { receipt: { title: '출장 증빙', find: '출장 증빙 정리', intro: '영수증을 붙이면 날짜와 금액을 읽어 출장별로 정리합니다.', panel: (p) => receiptPanel(p) } }),
 };
 
-function officePage() {
-  const tab = OFFICE.tab, keys = Object.keys(OFFICE_TABS);
+function officePage(own) {                       // own: 메뉴에 따로 낸 도구. 탭 없이 그것만 보인다
+  const tab = own || OFFICE.tab, keys = tabKeys(OFFICE_TABS);
   const pick = (key) => { OFFICE.tab = key; officePage(); };
-  const tabs = h('div', { class: 'tool-tabs', role: 'tablist', 'aria-label': '사무 도구' }, keys.map((key, i) => h('button', {
+  const tabs = own ? [] : h('div', { class: 'tool-tabs', role: 'tablist', 'aria-label': '사무 도구' }, keys.map((key, i) => h('button', {
     class: 'tool-tab', type: 'button', role: 'tab', id: `office-${key}`, 'aria-selected': String(key === tab), 'aria-controls': 'office-panel', tabindex: key === tab ? '0' : '-1',
     onclick: () => { pick(key); $(`#office-${key}`).focus(); },
     onkeydown: (e) => {
@@ -21,9 +21,9 @@ function officePage() {
       const next = keys[(i + (e.key === 'ArrowRight' ? 1 : keys.length - 1)) % keys.length];
       pick(next); $(`#office-${next}`).focus();
     } }, OFFICE_TABS[key].title)));
-  const panel = h('div', { id: 'office-panel', role: 'tabpanel', 'aria-labelledby': `office-${tab}` });
+  const panel = h('div', own ? { id: 'office-panel' } : { id: 'office-panel', role: 'tabpanel', 'aria-labelledby': `office-${tab}` });
   fill(main, h('div', { class: 'page office' },
-    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '사무 도구')), h('p', { class: 'sub', style: 'margin:6px 0 0' }, OFFICE_TABS[tab].intro))),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, own ? OFFICE_TABS[own].title : '사무 도구')), h('p', { class: 'sub', style: 'margin:6px 0 0' }, OFFICE_TABS[tab].intro))),
     tabs, panel));
   if (!window.Office) panel.append(h('p', { class: 'office-warn' }, '이 기기의 브라우저가 오래되어 사무 도구를 쓸 수 없습니다. 기기나 브라우저를 업데이트해 주세요.'));
   else OFFICE_TABS[tab].panel(panel);

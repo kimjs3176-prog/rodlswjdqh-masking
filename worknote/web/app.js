@@ -11,7 +11,7 @@ const V = {                                     // 화면마다 기억할 것 (�
   notes: { q: '', tag: '' }, contacts: { q: '' }, meetings: { q: '' }, capture: 'notes', company: { text: '', result: null, running: false },
   files: { text: '', type: '모든 파일', period: '', content: false, sort: 'new', limit: 200, hits: [], deep: [], total: 0, counts: {}, indexed: 0, building: false, note: '', running: false, job: null },
   forms: { q: '', group: '', open: null },
-  tools: { tab: 'mask',
+  tools: { tab: 'shrink',
     mask: { files: [], kinds: null, running: false, job: null, open: null },
     shrink: { files: [], mode: 'standard', target: 10, skip: true, running: false, job: null, open: null },
     bind: { files: [], mode: 'join', every: 1, name: '', made: null, running: false, job: null, open: null },
@@ -30,10 +30,17 @@ const ICONS = {
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   forms: '<rect x="5" y="4" width="14" height="16" rx="1.500"/><path d="M8.500 8h7M8.500 11.500h7v5h-7zM12 11.500v5"/>',
   more: '<circle cx="5.500" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.500" cy="12" r="1"/>',
+  cost: '<rect x="5" y="3.500" width="14" height="17" rx="1.500"/><path d="M8 7h8v3H8zM8.500 13.500h.01M12 13.500h.01M15.500 13.500h.01M8.500 17h.01M12 17h.01M15.500 17h.01"/>',
+  receipt: '<path d="M6 3.500v17l2-1.300 2 1.300 2-1.300 2 1.300 2-1.300 2 1.300v-17z"/><path d="M9 8h6M9 11.500h6M9 15h3"/>',
+  mask: '<path d="M12 3.500 5 6v5.500c0 4.300 2.900 7.300 7 9 4.100-1.700 7-4.700 7-9V6z"/><path d="M8.500 11.500h7"/>',
+  edit: '<path d="M18 11V8l-4-4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4"/><path d="m12.500 20 .5-2.500 5-5 2 2-5 5z"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
-const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'], ['files', '파일 찾기'], ['forms', '서식'], ['tools', '문서 도구']]
-  .filter(([key]) => !MOBILE || !['company', 'files', 'forms', 'tools'].includes(key));      // 기업조회·파일 찾기·서식·문서 도구는 PC 에서만
+const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['meetings', '회의록'], ['cost', '산출내역서'], ['receipt', '출장 증빙'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'],
+  ['files', '파일 찾기'], ['forms', '서식'], ['mask', '개인정보 가리기'], ['edit', 'PDF 편집'], ['tools', '문서 도구']]
+  .filter(([key]) => !MOBILE || ['home', 'notes', 'contacts', 'meetings', 'office'].includes(key));      // 나머지는 PC 에서만. 휴대폰은 아래 탭이 좁아 산출내역서를 ‘도구’ 안에 둔다
+const OWN = MOBILE ? [] : ['cost', 'receipt', 'mask', 'edit'];      // 사무 도구·문서 도구의 탭이지만 할 일이 많아 메뉴에 따로 낸 것
+const tabKeys = (tabs) => Object.keys(tabs).filter((key) => !OWN.includes(key));
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'orange', 'lilac'];
 const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', orange: '살구', lilac: '보라' };
 const paperOf = (n) => (COLORS.includes(n.color) ? n.color : 'yellow');      // 색을 고르지 않은 메모는 노란 포스트잇
@@ -338,9 +345,10 @@ const sorted = {
   contacts: () => [...S.contacts].sort((a, b) => b.favorite - a.favorite || a.name.localeCompare(b.name, 'ko') || a.id - b.id),
   meetings: () => [...S.meetings].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id),
 };
+const navBusy = (key) => (key === 'tools' ? tabKeys(DOC_TOOLS).some((k) => V.tools[k].running) : !!V.tools[key]?.running);      // 처리 중인 문서가 있는 메뉴
 const openTasks = () => S.actions.filter((a) => !a.done);
 
-const MORE = MOBILE ? [] : ['office', 'company', 'forms', 'tools'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
+const MORE = MOBILE ? [] : ['cost', 'receipt', 'mask', 'edit', 'office', 'company', 'forms', 'tools'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
 function openMore(e) {
   const now = route().page, { dock_ok: dock } = S;
   openMenu(e.currentTarget, [...PAGES.filter(([key]) => MORE.includes(key)).map(([key, label]) => ({ label, hint: key === now ? '보는 중' : key === 'forms' && S.forms?.new.length ? `새 서식 ${S.forms.new.length}` : '', run: () => go(key) })),
@@ -349,8 +357,8 @@ function openMore(e) {
 function drawNav() {
   const { page } = route();
   const counts = { home: openTasks().length, notes: S.notes.length, contacts: S.contacts.length, meetings: openTasks().filter((a) => a.meeting_id).length, forms: S.forms?.new.length };
-  fill($('#nav'), ...PAGES.map(([key, label]) => h('a', { href: `#/${key}`, class: MORE.includes(key) ? 'more-page' : null, 'aria-current': key === page ? 'page' : null, title: key === 'home' ? '숫자는 남은 할 일' : key === 'meetings' ? '숫자는 회의에서 정한 일 중 남은 것' : key === 'forms' && counts.forms ? '숫자는 새로 들어온 서식' : null },
-    icon(key), h('span', { class: 'label' }, label), counts[key] ? h('span', { class: 'count' }, counts[key]) : null)),
+  fill($('#nav'), ...PAGES.map(([key, label]) => h('a', { href: `#/${key}`, class: MORE.includes(key) ? 'more-page' : null, 'aria-current': key === page ? 'page' : null, title: key === 'home' ? '숫자는 남은 할 일' : key === 'meetings' ? '숫자는 회의에서 정한 일 중 남은 것' : key === 'forms' && counts.forms ? '숫자는 새로 들어온 서식' : label },
+    icon(key), h('span', { class: 'label' }, label), counts[key] ? h('span', { class: 'count' }, counts[key]) : null, navBusy(key) ? h('span', { class: 'busy-dot', title: '처리 중' }) : null)),
     MORE.length ? h('button', { type: 'button', class: 'nav-more', 'aria-haspopup': 'menu', 'aria-current': MORE.includes(page) ? 'page' : null, onclick: openMore }, icon('more'), h('span', { class: 'label' }, '더보기')) : null);
 }
 function render() {
@@ -362,7 +370,7 @@ function render() {
   if (page !== 'forms') V.forms.open = null;
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)[1]} · 서무비서`;
-  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, office: officePage, company: companyPage, files: filesPage, forms: formsPage, tools: toolsPage })[page](id);
+  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, cost: () => officePage('cost'), receipt: () => officePage('receipt'), office: () => officePage(), company: companyPage, files: filesPage, forms: formsPage, mask: () => toolsPage('mask'), edit: () => toolsPage('edit'), tools: () => toolsPage() })[page](id);
 }
 
 // 목록 + 편집 화면의 틀
@@ -1386,7 +1394,7 @@ function filesPage() {
         h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
         h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', 'aria-label': `${f.name} 옮기기`, onclick: () => moveFile([f], left) }, '옮기기'),
-        fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
+        fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
         fits('shrink', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null,
         h('button', { class: 'btn ghost danger', type: 'button', title: 'Windows 휴지통으로 옮깁니다', 'aria-label': `${f.name} 삭제`, onclick: () => trashFile([f], left) }, '삭제'),
         h('button', { class: 'btn ghost more-acts', type: 'button', 'aria-haspopup': 'menu', title: '더 보기', 'aria-label': `${f.name} 더 보기`, onclick: (e) => { const at = e.currentTarget.getBoundingClientRect(); menuFor(box, f, at.right - 220, at.bottom + 4); } }, '⋯')));
@@ -1572,7 +1580,7 @@ function filesPage() {
     const tools = h('div', { class: 'preview-tools' }, h('span', { class: 'fine' }, meta), h('span', { class: 'grow' }),
       h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
       h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', onclick: () => moveFile([f], left) }, '옮기기'),
-      fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
+      fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
       fits('shrink', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '문서 도구에서 이 파일의 용량을 줄입니다', onclick: () => sendToTool('shrink', f.path) }, '용량 줄이기') : null);
     fill(body, tools, ...parts.filter(Boolean));
     body.scrollTop = 0;
@@ -1778,9 +1786,9 @@ async function sendToTool(tool, paths) {          // 파일 찾기에서 문서 
   if (!r.files.length) { toast('파일을 찾을 수 없습니다'); return; }
   if (V.tools[tool].running) { toast('처리가 끝난 뒤 넣어 주세요'); return; }
   addDocs(tool, r.files, true);
-  V.tools.tab = tool;
-  go('tools');
+  openTool(tool);
 }
+function openTool(tool) { if (OWN.includes(tool)) go(tool); else { V.tools.tab = tool; go('tools'); } }
 
 // 맡긴 일을 서버에 보내고, 끝날 때까지 파일마다의 상태를 받아 온다
 async function runDocJob(view, tool, options, finished, targets = view.files) {
@@ -1809,25 +1817,25 @@ async function runDocJob(view, tool, options, finished, targets = view.files) {
   if (view.job === job) { view.running = false; view.redraw(); }
 }
 
-function toolsPage() {
-  const tab = V.tools.tab;
-  const tabs = h('div', { class: 'tool-tabs', role: 'tablist', 'aria-label': '문서 도구' },
-    Object.entries(DOC_TOOLS).map(([key, t]) => h('button', { class: 'tool-tab', type: 'button', role: 'tab', id: `tab-${key}`, 'aria-selected': String(key === tab),
+function toolsPage(own) {                        // own: 메뉴에 따로 낸 도구. 탭 없이 그것만 보인다
+  const tab = own || V.tools.tab;
+  const tabs = own ? null : h('div', { class: 'tool-tabs', role: 'tablist', 'aria-label': '문서 도구' },
+    tabKeys(DOC_TOOLS).map((key) => h('button', { class: 'tool-tab', type: 'button', role: 'tab', id: `tab-${key}`, 'aria-selected': String(key === tab),
       'aria-controls': 'tool-panel', tabindex: key === tab ? '0' : '-1',
       onclick: () => { V.tools.tab = key; toolsPage(); },
       onkeydown: (e) => {
         if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-        const keys = Object.keys(DOC_TOOLS);
+        const keys = tabKeys(DOC_TOOLS);
         V.tools.tab = keys[(keys.indexOf(key) + (e.key === 'ArrowRight' ? 1 : keys.length - 1)) % keys.length];
         toolsPage();
         $(`#tab-${V.tools.tab}`)?.focus();
       } },
-    t.title, V.tools[key].running ? h('span', { class: 'busy-dot', title: '처리 중' }) : null)));
-  const panel = h('div', { id: 'tool-panel', role: 'tabpanel', 'aria-labelledby': `tab-${tab}` });
+    DOC_TOOLS[key].title, V.tools[key].running ? h('span', { class: 'busy-dot', title: '처리 중' }) : null)));
+  const panel = h('div', own ? { id: 'tool-panel' } : { id: 'tool-panel', role: 'tabpanel', 'aria-labelledby': `tab-${tab}` });
   fill(main, h('div', { class: 'page' },
-    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '문서 도구')),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, own ? DOC_TOOLS[own].title : '문서 도구')),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, DOC_TOOLS[tab].intro))),
-    tabs, panel));
+    tabs || [], panel));
   ({ mask: maskPanel, shrink: shrinkPanel, bind: bindPanel, photo: photoPanel, edit: editPanel })[tab](panel);
 }
 
@@ -1872,7 +1880,7 @@ function docFrame(tool, panel, { options, buttons, row, summary, empty }) {
     status.textContent = summary();
     fill(list, ...(view.files.length ? view.files.map((f) => row(f, draw)) : [h('div', { class: 'empty' }, ...empty)]));
   }
-  view.redraw = () => { if (list.isConnected) draw(); const dot = $(`#tab-${tool}`); if (dot && !!dot.querySelector('.busy-dot') !== !!view.running) toolsPage(); };
+  view.redraw = () => { if (list.isConnected) draw(); const dot = $(`#tab-${tool}`); if (dot && !!dot.querySelector('.busy-dot') !== !!view.running) toolsPage(); if (document.querySelectorAll('#nav .busy-dot').length !== PAGES.filter(([key]) => navBusy(key)).length) drawNav(); };
   fill(panel, drop, options.el, h('div', { class: 'tool-bar' }, status, h('span', { class: 'grow' }), ...buttons.extra || [], clearBtn, ...buttons.el), list);
   draw();
 }
@@ -2310,16 +2318,16 @@ function openPalette() {
   if ($('.palette')) return;
   flushAll();
   const commands = [
-    ...PAGES.map(([key, label]) => ({ kind: '이동', title: label, run: () => go(key) })),
+    ...PAGES.map(([key, label]) => ({ kind: '이동', title: OWN.includes(key) && OFFICE_TABS[key] ? OFFICE_TABS[key].find : label, run: () => go(key) })),
     { kind: '만들기', title: '새 메모', run: async () => { go('notes', (await create('notes', { color: 'yellow' })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '새 연락처', run: async () => { go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '연락처 붙여넣기로 추가', run: () => { go('contacts'); requestAnimationFrame(() => pasteContacts()); } },
     { kind: '도구', title: '겹치는 연락처 합치기 (중복 정리)', run: () => { go('contacts'); requestAnimationFrame(() => mergeContacts()); } },
     { kind: '이동', title: '포스트잇 판', run: () => { S.settings.note_view = 'board'; setting('note_view', 'board').catch(() => {}); go('notes'); } },
     { kind: '만들기', title: '새 회의록', run: async () => { const d = new Date(); go('meetings', (await create('meetings', { date: `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
-    ...(MOBILE ? [] : Object.entries(DOC_TOOLS).map(([key, t]) => ({ kind: '도구', title: t.title, run: () => { V.tools.tab = key; go('tools'); } }))),
+    ...(MOBILE ? [] : tabKeys(DOC_TOOLS).map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, run: () => openTool(key) }))),
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),
-    ...Object.entries(OFFICE_TABS).map(([key, t]) => ({ kind: '도구', title: t.find, run: () => openOffice(key) })),
+    ...tabKeys(OFFICE_TABS).map((key) => ({ kind: '도구', title: OFFICE_TABS[key].find, run: () => openOffice(key) })),
     { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', run: () => openWeekly() },
     ...(S.dock_ok ? [{ kind: '설정', title: '화면에 붙이기 · 투명도 (패널, 항상 위)', run: openDock }] : []),
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
