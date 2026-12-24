@@ -387,22 +387,34 @@ def test_docks_a_real_window(api, tmp_path, monkeypatch):
         # 제목 줄을 끌어 화면 끝에 놓으면 붙고, 끌어내면 원래 크기로 떨어진다
         user.mouse_event.argtypes = [wintypes.DWORD, ctypes.c_int, ctypes.c_int, wintypes.DWORD, ctypes.c_size_t]
 
+        user.SendMessageW.argtypes, user.SendMessageW.restype = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], ctypes.c_ssize_t
         trace, follow = [], dock._Panel.follow
 
         def watched(self):                      # 실패했을 때 볼 것: 끄는 동안 프로그램이 본 것 (바뀔 때만)
             done = follow(self)
             now = (self.options["side"], self.rect(), self.held(), self.active(), self.moved, bool(self.grab), done)
-            if not trace or trace[-1][:-1] != now:
+            if not trace or type(trace[-1]) is dict or trace[-1][:-1] != now:
                 trace.append((*now, self.mouse()))
             return done
         monkeypatch.setattr(dock._Panel, "follow", watched)
 
         def drag(x, y):
             trace.clear()
-            r = seen(hwnd)
-            a = ((r[0] + r[2]) // 2, r[1] + 14)
+            spots = {}
+
+            def grip():                         # 제목 줄에서 정말 잡히는 곳(HTCAPTION). 크기가 막 바뀐 창은 단추 자리가 뒤늦게 정해진다
+                r = seen(hwnd)
+                spots.clear()
+                for part in (50, 40, 60, 30, 70):
+                    px, py = r[0] + (r[2] - r[0]) * part // 100, r[1] + 14
+                    top = user.GetAncestor(user.WindowFromPoint(wintypes.POINT(px, py)), 2)
+                    spots[px, py] = (user.SendMessageW(hwnd, 0x84, 0, py << 16 | px), top == hwnd)
+                return next((at for at, got in spots.items() if got == (2, True)), None)
+            assert wait(grip, 5), f"{spots} {stack()}"
+            a = grip()
             user.SetCursorPos(*a)
             time.sleep(0.3)
+            trace.append(dict(spots))
             user.mouse_event(2, 0, 0, 0, 0)
             for k in range(1, 16):
                 user.SetCursorPos(a[0] + (x - a[0]) * k // 15, a[1] + (y - a[1]) * k // 15)
