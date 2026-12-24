@@ -310,9 +310,9 @@ def web(store):
     server.server_close()
 
 
-def get(url):
+def get(url, timeout=5):
     try:
-        with urllib.request.urlopen(url, timeout=5) as r:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
             return r.status, r.read(), r.headers
     except urllib.error.HTTPError as e:
         return e.code, e.read(), e.headers
@@ -2172,7 +2172,7 @@ def test_big_backup_can_be_restored(web):
 
     assert server.MAX_RESTORE > 500 * 1024 * 1024
     web.api.store.add("notes", title="큰 자료", body="가" * (8 * 1024 * 1024))
-    status, data, _ = get(f"{web.base}/download/backup.db?t={web.api.token}")
+    status, data, _ = get(f"{web.base}/download/backup.db?t={web.api.token}", timeout=60)      # 디스크가 느린 빌드 컴퓨터에서는 수십 MB 를 쓰는 데 오래 걸린다
     assert status == 200 and len(data) > server.MAX_BODY
     request = urllib.request.Request(f"{web.base}/api/restore", data=data, headers={"X-Token": web.api.token})
     assert urllib.request.urlopen(request, timeout=30).status == 200

@@ -22,7 +22,7 @@ EDGE = next((p for p in (os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge
 def test_options_are_checked():
     assert dock.clean({}) == dock.DEFAULT
     got = dock.clean({"side": "top", "width": 9999, "opacity": 3, "reserve": "x", "clear": False, "was": [1, 2, 3]})
-    assert got == {"side": "", "width": 1000, "reserve": True, "opacity": 40, "clear": False, "hide": False, "key": "", "was": None}
+    assert got == {"side": "", "width": 1000, "reserve": True, "opacity": 40, "clear": False, "hide": False, "key": "", "snap": True, "was": None}
     assert dock.clean({"side": "left", "width": True, "was": [0, 0, 900, 700]}) == {**dock.DEFAULT, "side": "left", "was": [0, 0, 900, 700]}
 
 
@@ -40,6 +40,7 @@ def test_lets_go_after_a_surprise(monkeypatch):
             if self.on and log[-1:] != ["tick"]: log.append("tick"); raise RuntimeError("탈")
         def drop(self): self.on = False; log.append("drop")
         def busy(self): return self.on
+        def pace(self): return 0.01
         def end(self): log.append("end")
 
     monkeypatch.setattr(dock, "_Panel", Panel)
@@ -57,6 +58,53 @@ def test_places():
     assert dock.beside(area, "left", 400) == (1920, 0, 2320, 1040) and dock.beside(area, "right", 400) == (3440, 0, 3840, 1040)
     assert dock.beside(area, "left", 5000) == (1920, 0, 3072, 1040)      # 화면을 다 덮지는 않는다
     assert dock.side_of((1950, 10, 2350, 900), area) == "left" and dock.side_of((3000, 10, 3400, 900), area) == "right"
+
+
+def test_where_it_was_dropped():
+    whole, work = (0, 0, 1920, 1080), (0, 0, 1920, 1040)
+    at = lambda x, seen: dock.drop_side((x, 20), seen, whole, work, 12)
+    assert at(0, (-300, 10, 900, 800)) == "left" and at(1919, (1300, 10, 2500, 800)) == "right"        # 마우스가 화면 끝에 닿았다
+    assert at(600, (5, 10, 1200, 800)) == "left" and at(1500, (900, 10, 1915, 800)) == "right"         # 창의 옆을 맞대었다
+    assert at(600, (100, 10, 1300, 800)) == "" and at(600, (-200, 10, 1000, 800)) == ""                 # 가운데, 조금 넘친 것
+    assert at(600, (0, 0, 1920, 1040)) == ""     # 화면만큼 넓은 창
+    second = (1920, 0, 3840, 1080)
+    assert dock.drop_side((1921, 20), (1700, 0, 2300, 800), second, second, 12) == "left"
+
+
+@pytest.mark.parametrize("steps, dropped", [
+    ([(5, "A", 0, 400), (5, "A", 1, 400), (5, "B", 1, 600), (20, "B", 0, 600)], 1),                           # 끄는 동안 창이 따라온다
+    ([(5, "A", 0, 400), (5, "A", 1, 400), (5, "A", 1, 0), (1, "A", 0, 0), (20, "half", 0, 0)], 1),            # 테두리만 보이다가 놓을 때 옮겨 간다
+    ([(5, "A", 0, 800), (5, "wider", 1, 900), (20, "wider", 0, 900)], 0),                                      # 가장자리를 끌어 넓혔다
+    ([(5, "A", 0, 700), (3, "A", 1, 700), (20, "half", 0, 700)], 0),                                           # 제목 줄의 단추를 눌렀다
+])
+def test_notices_a_drag(steps, dropped, monkeypatch):
+    rects = {"A": (100, 50, 800, 600), "B": (300, 90, 1000, 640), "half": (0, 0, 512, 700), "wider": (100, 50, 900, 600)}
+    p, clock, state = object.__new__(dock._Panel), [0.0], {}
+    monkeypatch.setattr(dock.time, "monotonic", lambda: clock[0])
+    p.user, p.window, p.rest, p.grab, p.big, p.moved, p.used_it, p.freed, p.at, p.still = type("User", (), {"IsZoomed": lambda self, w: False})(), 1, None, None, False, False, False, 0.0, [], (None, 0.0)
+    p.rect, p.held, p.mouse, p.active, p.scale = lambda: rects[state["rect"]], lambda: state["held"], lambda: (state["x"], 60), lambda: True, lambda: 1.0
+    seen = []
+    for times, rect, held, x in steps:
+        state.update(rect=rect, held=held, x=x)
+        for _ in range(times):
+            if p.follow():
+                seen.append(p.rest)             # 끌기 전의 자리를 기억하고 있어야 떼었을 때 돌아간다
+            clock[0] += dock.DRAG
+    assert seen == [rects["A"]] * dropped
+
+def test_the_room_a_panel_keeps_is_not_the_edge():
+    whole, work, bar = (0, 0, 1024, 768), (420, 0, 1024, 720), (0, 0, 420, 720)
+    assert dock.with_bar(work, bar, whole) == (0, 0, 1024, 720) and dock.with_bar((0, 0, 604, 720), (604, 0, 1024, 720), whole) == (0, 0, 1024, 720)
+    assert dock.drop_side((512, 100), (420, 0, 722, 360), whole, dock.with_bar(work, bar, whole), 12) == ""       # 끌어낸 창이 비워 둔 자리 옆에 놓였다
+    assert dock.with_bar((1024, 0, 2048, 720), bar, (1024, 0, 2048, 768)) == (1024, 0, 2048, 720)                 # 다른 화면
+    assert dock.with_bar(work, None, whole) == work
+
+
+def test_pulled_out_window_stays_under_the_mouse():
+    work = (0, 0, 1920, 1040)
+    assert dock.pulled_out((1200, 800), (700, 50, 1120, 1090), (910, 60), work) == (310, 50, 1510, 850)
+    assert dock.pulled_out((1200, 800), (100, 500, 520, 1540), (110, 510), work) == (81, 240, 1281, 1040)
+    assert dock.pulled_out((3000, 2000), (700, 50, 1120, 1090), (910, 60), work) == work
 
 
 @pytest.fixture
@@ -104,7 +152,7 @@ def wait(ok, seconds=20):
 
 
 @pytest.mark.skipif(sys.platform != "win32" or not EDGE, reason="윈도우와 Edge")
-def test_docks_a_real_window(api, tmp_path):
+def test_docks_a_real_window(api, tmp_path, monkeypatch):
     from ctypes import wintypes
 
     user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
@@ -333,7 +381,73 @@ def test_docks_a_real_window(api, tmp_path):
         got = ask(side="", reserve=True)
         assert got["side"] == "" and wait(lambda: work() == free)
         assert not user.GetWindowLongW(hwnd, -20) & 8 and seen(hwnd)[3] - seen(hwnd)[1] < free[3] - free[1], seen(hwnd)
+        ask(snap=False)
         assert wait(lambda: api.dock.thread is None, 5), "할 일이 없으면 쉰다"
+
+        # 제목 줄을 끌어 화면 끝에 놓으면 붙고, 끌어내면 원래 크기로 떨어진다
+        user.mouse_event.argtypes = [wintypes.DWORD, ctypes.c_int, ctypes.c_int, wintypes.DWORD, ctypes.c_size_t]
+
+        user.SendMessageW.argtypes, user.SendMessageW.restype = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], ctypes.c_ssize_t
+        trace, follow = [], dock._Panel.follow
+
+        def watched(self):                      # 실패했을 때 볼 것: 끄는 동안 프로그램이 본 것 (바뀔 때만)
+            done = follow(self)
+            now = (self.options["side"], self.rect(), self.held(), self.active(), self.moved, bool(self.grab), done)
+            if not trace or type(trace[-1]) is dict or trace[-1][:-1] != now:
+                trace.append((*now, self.mouse()))
+            return done
+        monkeypatch.setattr(dock._Panel, "follow", watched)
+
+        def drag(x, y):
+            trace.clear()
+            spots = {}
+
+            def grip():                         # 제목 줄에서 정말 잡히는 곳(HTCAPTION). 크기가 막 바뀐 창은 단추 자리가 뒤늦게 정해진다
+                r = seen(hwnd)
+                spots.clear()
+                for part in (50, 40, 60, 30, 70):
+                    px, py = r[0] + (r[2] - r[0]) * part // 100, r[1] + 14
+                    top = user.GetAncestor(user.WindowFromPoint(wintypes.POINT(px, py)), 2)
+                    spots[px, py] = (user.SendMessageW(hwnd, 0x84, 0, py << 16 | px), top == hwnd)
+                return next((at for at, got in spots.items() if got == (2, True)), None)
+            assert wait(grip, 5), f"{spots} {stack()}"
+            a = grip()
+            user.SetCursorPos(*a)
+            time.sleep(0.3)
+            trace.append(dict(spots))
+            user.mouse_event(2, 0, 0, 0, 0)
+            for k in range(1, 16):
+                user.SetCursorPos(a[0] + (x - a[0]) * k // 15, a[1] + (y - a[1]) * k // 15)
+                time.sleep(0.03)
+            time.sleep(0.1)
+            user.mouse_event(4, 0, 0, 0, 0)
+
+        ask(snap=True, width=420)
+        user.SetWindowPos(hwnd, None, 160, 60, 700, 560, 0x14)
+        time.sleep(0.5)
+        start = outer(hwnd)
+        drag(wide // 2 + 40, 200)               # 가운데에 놓으면 아무 일도 없다
+        time.sleep(1)
+        assert saved()["side"] == "" and work() == free and outer(hwnd) != start, (start, outer(hwnd), saved(), stack())
+        start = outer(hwnd)
+        full = ctypes.c_int()                   # '끄는 동안 창 내용 표시': 서버는 꺼져 있고 보통 PC 는 켜져 있다. 둘 다 본다
+        user.SystemParametersInfoW(0x26, 0, ctypes.byref(full), 0)
+        for x, side, show_window in ((0, "left", 0), (wide - 1, "right", 0), (0, "left", 1), (wide - 1, "right", 1)):
+            user.SystemParametersInfoW(0x25, show_window, None, 0)
+            drag(x, 300)
+            assert wait(lambda: saved()["side"] == side, 8), f"{outer(hwnd)} {saved()} {trace} {stack()}"
+            time.sleep(1)
+            r = seen(hwnd)
+            assert abs((r[0] if side == "left" else r[2] - wide)) <= 2 and r[2] - r[0] < wide * 0.6 and work() != free, (r, work())
+            assert user.GetWindowLongW(hwnd, -20) & 8 and saved()["width"] == 420 and saved()["was"] == list(start), (saved(), start)
+            drag(wide // 2, 100)
+            assert wait(lambda: saved()["side"] == "" and work() == free, 8), f"{outer(hwnd)} {saved()} {work()} {trace} {stack()}"
+            o = outer(hwnd)
+            assert abs(o[2] - o[0] - (start[2] - start[0])) <= 2 and abs(o[3] - o[1] - (start[3] - start[1])) <= 2, (o, start)
+            assert not user.GetWindowLongW(hwnd, -20) & 8
+            time.sleep(0.5)
+            start = outer(hwnd)
+        user.SystemParametersInfoW(0x25, full.value, None, 0)
 
         # 붙인 채 닫으면 비워 둔 자리를 돌려준다
         ask(side="right")

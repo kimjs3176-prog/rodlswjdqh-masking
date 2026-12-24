@@ -211,7 +211,7 @@ class Api:
         return {"shown": self.dock.show()}
 
     def do_dock_state(self, _):
-        return {"dock": self.dock.options}
+        return {"dock": self.dock.options, "live": self.dock.live()}
 
     def do_remind(self, body):
         """기한 알림 켜기·끄기. at 은 'HH:MM', 끌 때는 빈 글."""

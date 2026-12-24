@@ -6,16 +6,16 @@ const Office = typeof window !== 'undefined' ? window.Office : require('./office
 const FIELDS = ['name', 'org', 'dept', 'position', 'mobile', 'phone', 'email', 'memo'];
 
 // ---------------------------------------------------------------- 낱말 알아보기
-const TITLE_CORE = '대표이사|대표|회장|부회장|사장|부사장|전무이사|상무이사|전무|상무|이사장|이사|감사|고문|본부장|부장|차장|과장|대리|주임|사원|계장|반장|실장|팀장|센터장|소장|원장|부원장|단장|국장|처장|지사장|지점장|점장|파트장|그룹장|총장|학장|교장|교감|위원장|연구소장|연구위원|연구원|선임|책임|수석|전임|교수|교사|강사|박사|변호사|변리사|세무사|회계사|노무사|법무사|감정평가사|건축사|기술사|주무관|사무관|서기관|행정관|조사관|심사관|비서|매니저|간사|인턴|팀원|위원';
-const TITLE_PRE = '수석|책임|선임|주임|전임|위촉|객원|총괄|겸임|초빙|명예|부|조|상임|비상임|전문|선임급|책임급';
+const TITLE_CORE = '대표이사|대표|회장|부회장|사장|부사장|전무이사|상무이사|전무|상무|이사장|이사|감사|고문|본부장|부장|차장|과장|대리|주임|사원|계장|반장|실장|팀장|센터장|소장|원장|부원장|단장|국장|처장|지사장|지점장|점장|파트장|그룹장|총장|학장|교장|교감|위원장|연구소장|연구위원|연구원|선임|책임|수석|전임|교수|교사|강사|박사|변호사|변리사|세무사|회계사|노무사|법무사|감정평가사|건축사|기술사|주무관|사무관|서기관|행정관|조사관|심사관|비서|매니저|간사|인턴|팀원|위원|연구관|연구사|지도관|지도사|전문관|전문위원|전문원|실무관|실무원|주사보|주사|서기보|서기|공무직|기간제|무기계약직|수의사|과장보좌|보좌관';
+const TITLE_PRE = '(?:지방)?(?:농업|농촌|행정|임업|수의|환경|보건|시설|공업|전산|축산|해양수산|녹지|세무|사회복지)|지방|수석|책임|선임|주임|전임|위촉|객원|총괄|겸임|초빙|명예|부|조|상임|비상임|전문|선임급|책임급';
 const JOSA = '(?:이고|이며|이구요|이고요|입니다|이에요|예요|에게|한테|께서|께|으로|로|은|는|이|가|을|를|의|과|와|도)?';
 const TITLE_RX = new RegExp(`^((?:${TITLE_PRE})?(?:${TITLE_CORE}))(?:님)?${JOSA}$`);
 const FUSED_RX = new RegExp(`^([가-힣]{2,4}?)((?:${TITLE_PRE})?(?:${TITLE_CORE}))(?:님)?${JOSA}$`);
 const EN_TITLE = /^(?:(?:Senior|Junior|Chief|General|Deputy|Assistant|Vice|Sales|Project|Product|Marketing|Managing|Principal|Staff|Research|Technical|Software|Executive)\s+)*(?:CEO|CTO|CFO|COO|CMO|President|Director|Manager|Engineer|Officer|Researcher|Professor|Consultant|Analyst|Designer|Developer|Lead|Partner|Associate|Attorney)$/i;
-const ORG_RX = /㈜|㈶|㈳|㈲|주식회사|유한회사|^(?:재단|사단)법인|(?:회사|법인|협회|학회|공사|공단|재단|진흥원|개발원|평가원|관리원|기술원|과학원|교육원|농업기술원|정보원|품질원|의료원|대학교|대학원|대학|고등학교|중학교|초등학교|유치원|어린이집|병원|의원|약국|은행|상사|물산|전자|건설|산업|기업|상회|식품|제약|화학|물류|통신|조합|농협|축협|수협|농원|농장|위원회|시청|군청|구청|도청|교육청|경찰청|농촌진흥청|산림청|특허청|주민센터|행정복지센터|테크|테크놀로지|테크놀러지|시스템즈?|솔루션즈?|소프트|엔지니어링|컨설팅|코리아|홀딩스|파트너스|스튜디오|연합회|사무소|상공회의소|특허법인|법무법인|세무법인|회계법인|영농조합법인|농업회사법인)$/;
+const ORG_RX = /㈜|㈶|㈳|㈲|주식회사|유한회사|^(?:재단|사단)법인|(?:회사|법인|협회|학회|공사|공단|재단|진흥원|개발원|평가원|관리원|기술원|과학원|교육원|농업기술원|정보원|품질원|의료원|대학교|대학원|대학|고등학교|중학교|초등학교|유치원|어린이집|병원|의원|약국|은행|상사|물산|전자|건설|산업|기업|상회|식품|제약|화학|물류|통신|조합|농협|축협|수협|농원|농장|위원회|시청|군청|구청|도청|교육청|경찰청|농업기술센터|식량원|원예원|축산원|농과원|특작원|농기원|농촌진흥청|산림청|특허청|주민센터|행정복지센터|테크|테크놀로지|테크놀러지|시스템즈?|솔루션즈?|소프트|엔지니어링|컨설팅|코리아|홀딩스|파트너스|스튜디오|연합회|사무소|상공회의소|특허법인|법무법인|세무법인|회계법인|영농조합법인|농업회사법인)$/;
 const EN_ORG = /\b(?:Inc|Corp|Corporation|Ltd|LLC|Company|Co|Group|University|Institute|Bank|Lab|Labs|Technologies|Solutions|Korea)\b\.?/i;
 const DEPT_RX = /(?:팀|부|과|실|처|국|본부|센터|사업부|사업단|사업소|지사|지점|지부|파트|그룹|단|연구소|담당관|담당관실|영업소|출장소|사무국|기획관|T\/F|TF|TFT)$/;
-const DEPT_STEM = /^(?:홍보|정보|안전|민원|전산|연구|주차|구매|인사|지원|조사|심사|감사|교육|전략|계약|주택|원예|조달|차량|진흥|유통|하천|도로|방재|보안|채권|여신|수신|복지|문화|체육|기획|총무|재무|회계|영업|생산|품질|개발|기술|관리|운영|사업|행정|법무|홍보|마케팅|디자인|물류|자재|설비|시설|환경|건축|토목|농정|축산|산림|세무|예산|경리|경영|고객|서비스|신사업|해외|국제|수출|무역|편집|제작|비서|원무|간호|입학|학생|교무|노무|노사|방송|전기|기계|임상|구조|현장|공사|공무|견적|설계|이전|인증|창업|투자|특허|평가|검사|분석|시험)/;
+const DEPT_STEM = /^(?:홍보|정보|안전|기보|자원|작물|육종|종자|토양|농업|농촌|식량|민원|전산|연구|주차|구매|인사|지원|조사|심사|감사|교육|전략|계약|주택|원예|조달|차량|진흥|유통|하천|도로|방재|보안|채권|여신|수신|복지|문화|체육|기획|총무|재무|회계|영업|생산|품질|개발|기술|관리|운영|사업|행정|법무|홍보|마케팅|디자인|물류|자재|설비|시설|환경|건축|토목|농정|축산|산림|세무|예산|경리|경영|고객|서비스|신사업|해외|국제|수출|무역|편집|제작|비서|원무|간호|입학|학생|교무|노무|노사|방송|전기|기계|임상|구조|현장|공사|공무|견적|설계|이전|인증|창업|투자|특허|평가|검사|분석|시험)/;
 const isDept = (w) => /^[가-힣A-Za-z0-9·&/-]{2,}$/.test(w) && DEPT_RX.test(w) && !TITLE_RX.test(w) && (w.length > 2 || DEPT_STEM.test(w)) && (w.length >= 5 || /(?:팀|센터|본부|지사|지점|지부|파트|그룹|담당관|사업부|사업단|연구소|사무국|TF|TFT)$/.test(w) || DEPT_STEM.test(w) || !Office.cellName(w));
 const isOrg = (w) => ORG_RX.test(w) && !TITLE_RX.test(w) || /^[가-힣]{4,}연구원$/.test(w) && !TITLE_RX.test(w) || /^[가-힣]{2,}(?:청|부처)$/.test(w) && w.length >= 3 && !Office.cellName(w);
 const DEPT_HEAD = /^(.+(?:팀|과|부|실|국|센터|본부|지점|지사|단|연구소))장(?:님)?$/;       // 총무팀장 → 총무팀, 팀장
@@ -27,15 +27,17 @@ const EN_NAME = /^[A-Z][a-z]+(?:[ -](?:[A-Z]\.?|[A-Z][a-z'’]+(?:-[A-Za-z][a-z]
 
 // ---------------------------------------------------------------- 항목 이름
 const LABELS = [
-  ['name', '이름|성명|성함|담당자명|고객명|Name'], ['who', '담당자|담당|실무자|대표자|연락 ?담당|문의처|문의|연락처|받는 ?사람|보낸 ?사람'],
+  ['name', '이름|성명|성함|담당자명|고객명|Name'], ['who', '담당자|담당|실무자|대표자|연락 ?담당|(?:[가-힣]{2,4} ?)?문의처?|연락처|받는 ?사람|보낸 ?사람'],
   ['org', '소속|회사명|회사|기관명|기관|상호|업체명|업체|거래처|단체명|Company'], ['dept', '부서명|부서|소속 ?부서|팀|Dept'],
   ['position', '직위|직책|직급|직함|Title|Position'], ['address', '주소|소재지|Address|Add'],
   ['work', '담당 ?업무|업무|비고|메모|참고|Note'], ['web', '홈페이지|웹사이트|Homepage|Web|URL'],
   ['mobile', '휴대폰 ?번호|휴대폰|휴대전화|핸드폰|모바일|무선|개인 ?번호|Mobile|Cell|H\\.? ?P|C\\.? ?P|M|H'],
-  ['fax', '팩스 ?번호|팩스|Fax|F'], ['phone', '사무실 ?전화|사무실|유선|직통 ?전화|직통|대표 ?전화|대표 ?번호|회사 ?전화|전화 ?번호|전화|내선|Phone|Office|Tel|T|O|P'],
+  ['fax', '팩스 ?번호|팩스|전송|Fax|F'], ['phone', '사무실 ?전화|사무실|유선|직통 ?전화|직통|대표 ?전화|대표 ?번호|회사 ?전화|전화 ?번호|전화|내선|Phone|Office|Tel|T|O|P'],
   ['email', '이메일 ?주소|이메일|전자 ?우편|메일 ?주소|메일|e-?mail|mail|E'],
 ].map(([k, rx]) => [k, new RegExp(`^(?:${rx})$`, 'i')]);
 const kindOf = (label) => { const t = label.replace(/^[\s\-•·*▪■□○●◦☎✆📞📱✉📧🏠]+|[\s.)]+$/gu, ''); return LABELS.find(([, rx]) => rx.test(t))?.[0] || null; };
+// 이름표로만 적힌 낱말. 값이 아니다
+const BARE = /^(?:담당|담당자|실무자|문의|문의처|연락처|협조자|전화|전화번호|휴대폰|휴대전화|핸드폰|이메일|메일|팩스|전송|이름|성명|소속|부서|부서명|직위|직급|직책|비고|업무|담당업무|연번|순번)$/;
 const HEAD = [['name', /^(?:이름|성명|성함|담당자명?|대표자명?|name)$/i], ['org', /^(?:소속|소속기관|회사명?|기관명?|업체명?|상호명?|거래처명?|단체명?|company)$/i], ['dept', /^(?:부서명?|소속부서|팀명?|department|dept)$/i],
   ['position', /^(?:직위|직책|직급|직함|직위\/?직책|title|position)$/i], ['mobile', /^(?:휴대폰|휴대전화|핸드폰|모바일|h\.?p\.?|mobile|cell|휴대폰번호|휴대전화번호|핸드폰번호)$/i],
   ['phone', /^(?:전화|전화번호|연락처|사무실|사무실전화|사무실번호|직통|직통번호|내선|유선|유선전화|tel|phone|office)$/i], ['email', /^(?:이메일|이메일주소|메일|메일주소|전자우편|e-?mail)$/i],
@@ -52,6 +54,8 @@ function phoneOf(g) {
   const base = g.cc ? `${g.cc === '2' ? '02' : `0${g.cc}`}-${g.b1}-${g.c1}` : g.a ? `${g.a}-${g.b2}-${g.c2}` : g.z ? `010-${g.b4}-${g.c4}` : `${g.r}-${g.c3}`;
   return base + (/^~\d+/.exec(g.tail || '')?.[0] || '') + (g.ext ? ` (내선 ${g.ext})` : '');
 }
+// 지역 번호 없이 적은 번호(238-0976). 연도로 시작하는 문서 번호(2026-1234)나 긴 번호의 한 토막은 아니다
+const LOCAL = /(?<![\d-])(?:[2-9]\d{2}|[3-9]\d{3})-\d{4}(?![\d-])/;
 const isMobile = (n) => /^01[016789]-/.test(n);
 const EMAIL = /[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 const WEB = /(?:https?:\/\/|www\.)[^\s,;<>()]+/gi;
@@ -70,10 +74,16 @@ function words(text, out, loose) {               // 전화·메일을 뺀 글 �
   if (EN_TITLE.test(seg)) { out.push(['position', seg]); return; }
   if (EN_ORG.test(seg) && !/[가-힣]/.test(seg)) { out.push(['org', tidy(seg)]); return; }
   if (EN_NAME.test(seg)) { out.push(['enname', seg]); return; }
+  if (BARE.test(seg)) return;
   let s = seg.replace(/^([가-힣]) ([가-힣]) ([가-힣])(?= |$)/, (m, a, b, c) => (isName(a + b + c) ? a + b + c : m))
     .replace(/(^| )([가-힣]) ([가-힣]{2})(?= |$)/, (m, p, a, b) => (isName(a + b) && !isDept(b) ? p + a + b : m));
   const list = s.split(/\s+/).flatMap((w) => { const m = DEPT_HEAD.exec(w); return m && isDept(m[1]) && !TITLE_RX.test(w) && (DEPT_STEM.test(w) || /\d/.test(w) || w.length >= 5) ? [m[1], `${/(?:연구소|센터|본부|지점|지사|.)$/.exec(m[1])[0].replace('연구소', '소')}장`] : [w]; });
-  const kind = list.map(() => '');
+  // 공문 끝의 '주무관 홍길동 팀장 김영희 과장 박보람'. 첫 사람이 담당자라 뒤에 적힌 번호를 받도록 맨 나중에 둔다
+  if (list.length >= 4 && list.length % 2 === 0 && list.every((w, i) => (i % 2 ? isName(strip(w)) && !TITLE_RX.test(w) : TITLE_RX.test(w) || /^담당자?$/.test(w)))) {
+    for (let i = list.length - 2; i >= 0; i -= 2) { out.push(['name', strip(list[i + 1])]); if (TITLE_RX.test(list[i])) out.push(['position', TITLE_RX.exec(list[i])[1]]); }
+    return;
+  }
+  const kind = list.map((w) => (BARE.test(w) ? 'label' : ''));
   let name = -1, title = '';
   list.forEach((w, i) => { if (TITLE_RX.test(w)) { kind[i] = 'position'; title = title || w; } });
   for (let i = 0; i < list.length && name < 0; i++) {        // 직위 옆 이름, 붙여 쓴 이름(홍길동과장)이 가장 확실하다
@@ -141,6 +151,7 @@ function readLine(raw) {
   take(EMAIL, (m) => ({ key: 'email', value: m[0] }));
   take(WEB, (m) => ({ key: 'web', value: m[0].replace(/[.)]+$/, '') }));
   take(PHONE, (m) => ({ key: 'tel', value: phoneOf(m.groups) }));
+  if (!hits.length) { const m = LOCAL.exec(line) || /(?:내선|교환)\s*(?:번호)?\s*[:.]?\s*(\d{3,5})(?![\d-])/.exec(line); if (m) hits.push({ at: m.index, end: m.index + m[0].length, key: 'tel', value: m[1] ? `내선 ${m[1]}` : m[0] }); }
   hits.sort((a, b) => a.at - b.at);
   const contact = hits.length > 0, loose = SENTENCE.test(line) || /(?:번호|메일|연락처)(?:는|은|로)\s/.test(line);
   let at = 0;
@@ -255,21 +266,55 @@ function freeText(lines, left) {
   return people;
 }
 
+// 홈페이지의 표를 복사하면 칸마다 한 줄이 되기도 한다. 항목 이름이 이어진 줄을 머리로 보고 도로 표로 만든다. '이름 / 홍길동' 처럼 번갈아 적은 것은 한 줄로 잇는다
+const headOf = (n) => { const t = n.replace(/\s/g, ''), short = t.replace(/\([^()]*\)$/, ''); return (HEAD.find(([, rx]) => rx.test(t)) || HEAD.find(([, rx]) => rx.test(short)))?.[0] || ''; };
+const headLike = (l) => !!headOf(l) || /^(?:담당 ?업무|주요 ?업무|업무|구분|팩스|팩스 ?번호|주소)$/.test(l.trim());
+function stand(lines) {
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!headLike(lines[i])) { out.push(lines[i]); continue; }
+    let j = i;
+    const heads = [];
+    while (j < lines.length && (headLike(lines[j]) || !lines[j].trim() && heads.length && headLike(lines[j + 1] || ''))) { if (lines[j].trim()) heads.push(lines[j].trim()); j++; }
+    const cols = heads.map(headOf), n = heads.length;
+    if (n >= 2 && cols.includes('name')) {
+      const cells = [];
+      let end = j;
+      for (; end < lines.length && !headLike(lines[end]); end++) if (lines[end].trim()) cells.push(lines[end].trim());
+      const rows = Array.from({ length: Math.ceil(cells.length / n) }, (_, k) => cells.slice(k * n, k * n + n));
+      const fits = rows.length && cells.every((c) => !c.includes('\t')) && rows.every((row) => row.length >= n - 1 && cols.every((c, k) => {
+        const v = row[k] || '', tel = (LOCAL.test(v) || (PHONE.lastIndex = 0, PHONE.test(v)));
+        return c === 'mobile' || c === 'phone' ? tel || /^[-\s\d]*$/.test(v) : c === 'email' ? /@|^-?$/.test(v) : !tel;
+      }));
+      if (fits) { out.push('', heads.join('\t'), ...rows.map((row) => row.join('\t')), ''); i = end - 1; } else i = j - 1;      // 맞지 않으면 머리만 버린다
+      continue;
+    }
+    if (n === 1 && lines[j]?.trim() && !/[:：\t]/.test(lines[j])) { out.push(`${heads[0]}: ${lines[j].trim()}`); i = j; continue; }
+    out.push(lines[i]);
+  }
+  return out;
+}
+
 function table(lines, left) {                    // 첫 줄에 항목 이름이 있는 표 (엑셀에서 복사, 표시로 그린 표, CSV)
   for (let i = 0; i < Math.min(lines.length, 6); i++) {
     const sep = ['\t', '|', ','].find((c) => lines[i].split(c).length > 1);
     if (!sep) continue;
     const cut = (l) => { const c = l.split(sep).map((x) => x.trim().replace(/^"|"$/g, '')); return sep === '|' ? c.slice(l.trim().startsWith('|') ? 1 : 0, l.trim().endsWith('|') ? -1 : undefined) : c; };
-    const names = cut(lines[i]), cols = names.map((n) => HEAD.find(([, rx]) => rx.test(n.replace(/\s/g, '')))?.[0] || '');
+    const names = cut(lines[i]), cols = names.map(headOf);
     if (!cols.includes('name') || cols.filter((c) => c && c !== 'skip').length < 2) continue;
-    const people = [];
+    const people = [], above = {};
+    const lead = cols.indexOf('name');
     let j = i + 1;
     for (; j < lines.length && lines[j].trim() && lines[j].includes(sep); j++) {
-      const cells = cut(lines[j]);
+      let cells = cut(lines[j]);
+      const short = cols.length - cells.length, telAt = cols.findIndex((c) => c === 'phone' || c === 'mobile');
+      const tel = (v) => { PHONE.lastIndex = 0; return PHONE.test(v || ''); };
+      if (people.length && short > 0 && short <= lead && telAt >= 0 && !tel(cells[telAt]) && tel(cells[telAt - short])) cells = [...Array(short).fill(''), ...cells];      // 여러 줄에 걸친 앞 칸은 다음 줄부터 빠져 있다
       if (cells.every((c) => /^[-:=\s]*$/.test(c))) continue;
       const p = blank(); p.lines = 1;
+      cols.forEach((k, n) => { if (n < lead && (k === 'org' || k === 'dept')) { if (cells[n]) above[n] = cells[n]; else if (above[n]) cells[n] = above[n]; } });      // 합쳐진 소속·부서 칸은 첫 줄에만 있다
       cells.forEach((v, n) => {
-        const k = cols[n];
+        const k = cols[n] === 'skip' && tel(v) ? 'phone' : cols[n];      // '번호' 가 순번이 아니라 전화번호인 표
         if (!v || k === 'skip') return;
         if (k === 'mobile' || k === 'phone') {
           const fixed = /^10\d{8}$/.test(digits(v)) && !/^\+|^0/.test(v) ? `0${digits(v)}` : v;
@@ -278,7 +323,7 @@ function table(lines, left) {                    // 첫 줄에 항목 이름이 
           if (got.length) for (const x of got) put(p, isMobile(x) ? 'mobile' : 'phone', x); else put(p, k, v);
         } else if (k === 'email') { const got = v.match(EMAIL); for (const x of got || [v]) put(p, 'email', x); }
         else if (k === 'memo') add(p.notes, v);
-        else if (k === 'name') { const got = []; words(v, got, false); const nm = got.find(([x]) => x === 'name'); p.name = nm ? nm[1] : tidy(v); if (nm) for (const [x, y] of got) if (x === 'position' && !cols.includes('position')) put(p, x, y); }
+        else if (k === 'name') { const got = []; words(v.replace(/[()]/g, ' '), got, false); const nm = got.find(([x]) => x === 'name'); p.name = nm ? nm[1] : tidy(v); if (nm) for (const [x, y] of got) if (x === 'position' && !cols.includes('position')) put(p, x, y); }
         else if (k) put(p, k, tidy(v));
         else if (names[n]) add(p.notes, `${names[n]}: ${v}`);
       });
@@ -307,11 +352,14 @@ function chop(l) {
   while (l.length > MAX_LINE) { const at = Math.max(...[',', ';', '\t', ' '].map((c) => l.lastIndexOf(c, MAX_LINE))) + 1 || MAX_LINE; out.push(l.slice(0, at)); l = l.slice(at); }
   return [...out, l];
 }
+const spaced = (l) => l.replace(/^(\s*)((?:[가-힣] +){1,4}[가-힣])(?=\s*[:：\t])/, (m, a, b) => (kindOf(b.replace(/ /g, '')) ? a + b.replace(/ /g, '') : m));      // '성 명 :'
+// 공문 끝의 시행·접수 줄, 공개 여부, 메신저가 붙인 시각은 연락처와 상관없다
+const noise = (l) => (/^\s*시행\s.+-\d+.*$|^\s*협조자\s*$/.test(l) || !/[\t|,]/.test(l) && / /.test(l.trim()) && l.trim().split(/ +/).every((w) => BARE.test(w)) ? '' : l.replace(/[/\s]*(?:대국민|부분|비) ?공개\s*$/, '').replace(/\[?(?:오전|오후) ?\d{1,2}:\d{2}\]?/g, ' ').replace(/^\s*우\s*(?=\d{5}\s)/, ''));
 function parse(text) {
   const left = [];
-  const lines = String(text || '').replace(/[ㆍ・]/g, '·').normalize('NFKC').replace(/\r\n?/g, '\n').replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, '')
+  const lines = stand(String(text || '').replace(/[\p{Extended_Pictographic}\ufe0f]/gu, ' ').replace(/[ㆍ・]/g, '·').normalize('NFKC').replace(/\r\n?/g, '\n').replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, '')
     .replace(/[‐‑‒–—―−ㅡ]/g, '-').replace(/\(\s*주\s*\)/g, '㈜').replace(/\(\s*재\s*\)/g, '㈶').replace(/\(\s*사\s*\)/g, '㈳').replace(/\(\s*유\s*\)/g, '㈲').replace(/mailto:/gi, '').replace(/ {4,}/g, '   ')
-    .split('\n').flatMap(chop).flatMap((l) => ((l.match(EMAIL) || []).length > 1 && /[;>]/.test(l) ? l.split(/;|(?<=>)\s*,/) : [l])).map((l) => l.replace(/^\s*(?:>\s*)+/, '').replace(/^\s*(?:\d{1,3}[.)]|[-•·*▪■□○●◦])\s+/, '')).map((l) => (/^[\s\-=_*~]*$/.test(l) ? '' : l));
+    .split('\n').flatMap(chop).flatMap((l) => ((l.match(EMAIL) || []).length > 1 && /[;>]/.test(l) ? l.split(/;|(?<=>)\s*,/) : [l])).map((l) => l.replace(/^\s*(?:>\s*)+/, '').replace(/^\s*(?:\d{1,3}[.)]|[-•·*▪■□○●◦])\s+/, '')).map((l) => (/^[\s\-=_*~]*$/.test(l) ? '' : noise(spaced(l)))));
   const t = table(lines, left);
   const found = t ? [...freeText(t.before, left), ...t.people, ...freeText(t.after, left)] : freeText(lines, left);
   const people = [], known = new Map();          // 이름·휴대전화·메일로 먼저 찾아 둔다 (수천 명이어도 빠르게)
