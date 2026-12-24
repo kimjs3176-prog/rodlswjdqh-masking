@@ -22,7 +22,7 @@ EDGE = next((p for p in (os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge
 def test_options_are_checked():
     assert dock.clean({}) == dock.DEFAULT
     got = dock.clean({"side": "top", "width": 9999, "opacity": 3, "reserve": "x", "clear": False, "was": [1, 2, 3]})
-    assert got == {"side": "", "width": 1000, "reserve": True, "opacity": 40, "clear": False, "hide": False, "key": "", "was": None}
+    assert got == {"side": "", "width": 1000, "reserve": True, "opacity": 40, "clear": False, "hide": False, "key": "", "snap": True, "was": None}
     assert dock.clean({"side": "left", "width": True, "was": [0, 0, 900, 700]}) == {**dock.DEFAULT, "side": "left", "was": [0, 0, 900, 700]}
 
 
@@ -40,6 +40,7 @@ def test_lets_go_after_a_surprise(monkeypatch):
             if self.on and log[-1:] != ["tick"]: log.append("tick"); raise RuntimeError("탈")
         def drop(self): self.on = False; log.append("drop")
         def busy(self): return self.on
+        def pace(self): return 0.01
         def end(self): log.append("end")
 
     monkeypatch.setattr(dock, "_Panel", Panel)
@@ -57,6 +58,24 @@ def test_places():
     assert dock.beside(area, "left", 400) == (1920, 0, 2320, 1040) and dock.beside(area, "right", 400) == (3440, 0, 3840, 1040)
     assert dock.beside(area, "left", 5000) == (1920, 0, 3072, 1040)      # 화면을 다 덮지는 않는다
     assert dock.side_of((1950, 10, 2350, 900), area) == "left" and dock.side_of((3000, 10, 3400, 900), area) == "right"
+
+
+def test_where_it_was_dropped():
+    whole, work = (0, 0, 1920, 1080), (0, 0, 1920, 1040)
+    at = lambda x, seen: dock.drop_side((x, 20), seen, whole, work, 12)
+    assert at(0, (-300, 10, 900, 800)) == "left" and at(1919, (1300, 10, 2500, 800)) == "right"        # 마우스가 화면 끝에 닿았다
+    assert at(600, (5, 10, 1200, 800)) == "left" and at(1500, (900, 10, 1915, 800)) == "right"         # 창의 옆을 맞대었다
+    assert at(600, (100, 10, 1300, 800)) == "" and at(600, (-200, 10, 1000, 800)) == ""                 # 가운데, 조금 넘친 것
+    assert at(600, (0, 0, 1920, 1040)) == ""     # 화면만큼 넓은 창
+    second = (1920, 0, 3840, 1080)
+    assert dock.drop_side((1921, 20), (1700, 0, 2300, 800), second, second, 12) == "left"
+
+
+def test_pulled_out_window_stays_under_the_mouse():
+    work = (0, 0, 1920, 1040)
+    assert dock.pulled_out((1200, 800), (700, 50, 1120, 1090), (910, 60), work) == (310, 50, 1510, 850)
+    assert dock.pulled_out((1200, 800), (100, 500, 520, 1540), (110, 510), work) == (81, 240, 1281, 1040)
+    assert dock.pulled_out((3000, 2000), (700, 50, 1120, 1090), (910, 60), work) == work
 
 
 @pytest.fixture
@@ -333,7 +352,46 @@ def test_docks_a_real_window(api, tmp_path):
         got = ask(side="", reserve=True)
         assert got["side"] == "" and wait(lambda: work() == free)
         assert not user.GetWindowLongW(hwnd, -20) & 8 and seen(hwnd)[3] - seen(hwnd)[1] < free[3] - free[1], seen(hwnd)
+        ask(snap=False)
         assert wait(lambda: api.dock.thread is None, 5), "할 일이 없으면 쉰다"
+
+        # 제목 줄을 끌어 화면 끝에 놓으면 붙고, 끌어내면 원래 크기로 떨어진다
+        user.mouse_event.argtypes = [wintypes.DWORD, ctypes.c_int, ctypes.c_int, wintypes.DWORD, ctypes.c_size_t]
+
+        def drag(x, y):
+            r = seen(hwnd)
+            a = ((r[0] + r[2]) // 2, r[1] + 14)
+            user.SetCursorPos(*a)
+            time.sleep(0.3)
+            user.mouse_event(2, 0, 0, 0, 0)
+            for k in range(1, 16):
+                user.SetCursorPos(a[0] + (x - a[0]) * k // 15, a[1] + (y - a[1]) * k // 15)
+                time.sleep(0.03)
+            time.sleep(0.1)
+            user.mouse_event(4, 0, 0, 0, 0)
+
+        ask(snap=True, width=420)
+        user.SetWindowPos(hwnd, None, 160, 60, 700, 560, 0x14)
+        time.sleep(0.5)
+        start = outer(hwnd)
+        drag(wide // 2 + 40, 200)               # 가운데에 놓으면 아무 일도 없다
+        time.sleep(1)
+        assert saved()["side"] == "" and work() == free and outer(hwnd) != start, (start, outer(hwnd), saved(), stack())
+        start = outer(hwnd)
+        for x, side in ((0, "left"), (wide - 1, "right")):
+            drag(x, 300)
+            assert wait(lambda: saved()["side"] == side, 8), (outer(hwnd), saved(), stack())
+            time.sleep(1)
+            r = seen(hwnd)
+            assert abs((r[0] if side == "left" else r[2] - wide)) <= 2 and r[2] - r[0] < wide * 0.6 and work() != free, (r, work())
+            assert user.GetWindowLongW(hwnd, -20) & 8 and saved()["width"] == 420 and saved()["was"] == list(start), (saved(), start)
+            drag(wide // 2, 100)
+            assert wait(lambda: saved()["side"] == "" and work() == free, 8), (outer(hwnd), saved(), stack())
+            o = outer(hwnd)
+            assert abs(o[2] - o[0] - (start[2] - start[0])) <= 2 and abs(o[3] - o[1] - (start[3] - start[1])) <= 2, (o, start)
+            assert not user.GetWindowLongW(hwnd, -20) & 8
+            time.sleep(0.5)
+            start = outer(hwnd)
 
         # 붙인 채 닫으면 비워 둔 자리를 돌려준다
         ask(side="right")

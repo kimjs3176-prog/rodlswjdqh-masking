@@ -9,9 +9,11 @@ import threading
 import time
 
 WIDTHS, OPACITY = (320, 1000), (40, 100)      # 너무 옅으면 창을 잃어버린다
-DEFAULT = {"side": "", "width": 420, "reserve": True, "opacity": 100, "clear": True, "hide": False, "key": "", "was": None}
+DEFAULT = {"side": "", "width": 420, "reserve": True, "opacity": 100, "clear": True, "hide": False, "key": "", "snap": True, "was": None}
 KEYS = ("S", "W", "Q")     # Ctrl+Alt 와 함께 누르는 글쇠
-TICK = 0.1
+TICK, DRAG = 0.1, 0.03        # 살피는 틈. 마우스를 누르고 있는 동안은 더 자주
+EDGE, PULL = 12, 80     # 화면 끝에 이만큼 가까이 놓으면 붙고, 붙은 패널은 옆으로 이만큼 넘게 끌어내면 떨어진다
+SETTLE = 0.25           # 놓은 창이 이만큼 가만히 있으면 자리를 잡은 것이다 (윈도우도 끝에 놓은 창을 반쪽으로 맞춘다)
 LINE = 5                # 숨었을 때 화면 끝에 남는 줄의 두께
 DWELL, LINGER = 0.15, 0.5       # 줄에 이만큼 머물면 나오고, 창에서 벗어난 지 이만큼 지나면 숨는다
 PREVIEW = 1.5           # 투명도를 고르는 동안은 마우스가 창 위에 있어도 고른 만큼 비쳐 보인다
@@ -25,7 +27,7 @@ def clean(options: dict) -> dict:
     for key, (low, high) in (("width", WIDTHS), ("opacity", OPACITY)):
         if isinstance(options.get(key), (int, float)) and not isinstance(options.get(key), bool):
             out[key] = int(min(max(options[key], low), high))
-    for key in ("reserve", "clear", "hide"):
+    for key in ("reserve", "clear", "hide", "snap"):
         if isinstance(options.get(key), bool):
             out[key] = options[key]
     if options.get("key") in KEYS:
@@ -48,8 +50,24 @@ def side_of(rect: tuple, area: tuple) -> str:
     return "left" if rect[0] + rect[2] < area[0] + area[2] else "right"
 
 
+def drop_side(at: tuple, seen: tuple, whole: tuple, work: tuple, gap: float) -> str:
+    """끌던 창을 놓은 곳이 화면의 왼쪽·오른쪽 끝인지. 마우스가 화면 끝에 닿았거나(at), 창의 옆이 끝에 맞닿았으면(seen) 그쪽."""
+    if at[0] < whole[0] + gap or at[0] >= whole[2] - gap:
+        return "left" if at[0] < whole[0] + gap else "right"
+    left, right = (abs(seen[k] - work[k]) <= gap for k in (0, 2))
+    return "" if left == right else "left" if left else "right"         # 화면만큼 넓은 창은 어느 쪽도 아니다
+
+
+def pulled_out(size: tuple, held: tuple, at: tuple, work: tuple) -> tuple:
+    """끌어낸 패널(held)이 원래 크기로 돌아갈 자리. 잡고 있던 곳이 마우스 밑에 남는다."""
+    wide, high = min(size[0], work[2] - work[0]), min(size[1], work[3] - work[1])
+    left = at[0] - round(wide * min(max((at[0] - held[0]) / max(held[2] - held[0], 1), 0), 1))
+    left, top = min(max(left, work[0]), work[2] - wide), min(max(held[1], work[1]), work[3] - high)
+    return left, top, left + wide, top + high
+
+
 class Dock:
-    """한 번에 창 하나만 맡는다. 붙어 있거나 비치는 동안만 스레드가 돈다."""
+    """한 번에 창 하나만 맡는다. 붙어 있거나, 비치거나, 끌어다 붙이는지 지켜보는 동안만 스레드가 돈다."""
 
     def __init__(self, changed=lambda options: None):
         self.changed = changed                  # 창을 끌어 너비나 자리가 바뀌면 알린다
@@ -81,6 +99,9 @@ class Dock:
             raise ValueError(str(got)) from got
         return got
 
+    def live(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
     def show(self) -> bool:
         """숨어 있는 패널을 앞으로 부른다. 숨은 패널이 없으면 False."""
         if not self.hidden or self.thread is None or not self.thread.is_alive():
@@ -101,7 +122,7 @@ class Dock:
             panel = _Panel(self)
             while True:
                 try:
-                    ask = self.asks.get(timeout=TICK)
+                    ask = self.asks.get(timeout=panel.pace())
                 except queue.Empty:
                     ask = ()
                 if ask is None:
@@ -194,6 +215,8 @@ class _Panel:
         self.strip = None                       # 숨었을 때 줄이 남을 자리
         self.tucked = self.poked = False
         self.used = self.hover = 0.0
+        self.rest, self.big = None, False       # 끌기 전의 자리, 그때 화면 가득이었는지
+        self.moved, self.at, self.still = False, [], (None, 0.0)        # 제목 줄로 끌었는지, 놓기 직전과 놓은 때의 마우스, (놓인 자리, 그때)
         self.key, self.pressed, self.before = "", False, None       # 맡아 둔 단축키, 눌렸는지, 패널로 오기 전에 쓰던 창
         restarted = user.RegisterWindowMessageW("TaskbarCreated")
 
@@ -273,7 +296,7 @@ class _Panel:
     def take(self, options: dict, mark: str, boot: bool) -> dict:
         window = self.find(mark)
         if self.window and self.window != window and self.user.IsWindow(self.window):
-            if boot:
+            if boot and (self.options["side"] or self.options["opacity"] < 100):
                 return {**self.options, "side": "", "opacity": 100, "other": True}
             self.let_go()
         if self.window != window:
@@ -282,6 +305,7 @@ class _Panel:
             self.listen(self.options["key"] if self.options["side"] else "")
             raise ValueError(f"Ctrl+Alt+{options['key']} 는 다른 프로그램이 쓰고 있습니다. 다른 키를 골라 주세요.")
         before, self.options = self.options, options
+        self.rest, self.moved = None, False
         self.tucked, self.used = False, time.monotonic()    # 바꾼 모습을 먼저 보여 주고 숨는다
         if not boot or before["was"]:
             options["was"] = before["was"]
@@ -383,11 +407,14 @@ class _Panel:
         self.placed = self.last = self.rect()
         self.dirty = self.behind = False
 
-    def back(self) -> None:
-        """떼어서 붙이기 전의 자리로 돌려놓는다."""
+    def back(self, at: tuple | None = None) -> None:
+        """떼어서 붙이기 전의 자리로 돌려놓는다. 끌어냈으면(at: 마우스) 놓은 자리에서 원래 크기로."""
         self.reserve(None)
         was, (_, work) = self.options["was"], self.screen()
-        if not was or not self.user.MonitorFromRect(self.ref(self.w.RECT(*was)), 0):
+        if at:
+            size = (was[2] - was[0], was[3] - was[1]) if was else (round(1240 * self.scale()), round(820 * self.scale()))
+            was = pulled_out(size, self.rect(), at, work)
+        elif not was or not self.user.MonitorFromRect(self.ref(self.w.RECT(*was)), 0):
             wide, high = (min(round(n * self.scale()), m) for n, m in ((1240, work[2] - work[0]), (820, work[3] - work[1])))
             left, top = work[0] + (work[2] - work[0] - wide) // 2, work[1] + (work[3] - work[1] - high) // 2
             was = (left, top, left + wide, top + high)
@@ -413,11 +440,84 @@ class _Panel:
             want = 100
         self.show(want)
 
-    def over(self, r: tuple) -> bool:
-        """마우스가 그 자리에 있는지."""
+    def mouse(self) -> tuple:
         at = self.w.POINT()
         self.user.GetCursorPos(self.ref(at))
-        return r[0] <= at.x < r[2] and r[1] <= at.y < r[3]
+        return at.x, at.y
+
+    def over(self, r: tuple) -> bool:
+        """마우스가 그 자리에 있는지."""
+        x, y = self.mouse()
+        return r[0] <= x < r[2] and r[1] <= y < r[3]
+
+    def held(self) -> bool:
+        return bool((self.user.GetAsyncKeyState(1) | self.user.GetAsyncKeyState(2)) & 0x8000)
+
+    def pace(self) -> float:
+        return DRAG if self.moved or (self.window and self.held()) else TICK
+
+    def follow(self) -> bool:
+        """제목 줄을 끌어 옮긴 창을 놓아 자리를 잡았으면 True."""
+        now = self.rect()
+        if self.held():
+            # 가장자리를 끌어 크기를 바꾸면 왼쪽과 오른쪽 가운데 하나는 그대로다
+            if self.rest and now[0] != self.rest[0] and now[2] != self.rest[2] and self.active():
+                self.moved = True
+            self.at, self.still = [self.mouse()], (None, 0.0)
+            return False
+        if not self.moved:
+            self.rest, self.big = now, bool(self.user.IsZoomed(self.window))
+            return False
+        if len(self.at) < 2:
+            self.at.append(self.mouse())
+        if now != self.still[0]:
+            self.still = (now, time.monotonic())
+        elif time.monotonic() - self.still[1] >= SETTLE:
+            self.moved = False
+            return True
+        return False
+
+    def dropped(self) -> None:
+        """끌던 창을 놓았다: 화면 끝이면 붙이고, 붙은 패널을 끌어냈으면 뗀다."""
+        before, gap, side = self.options["side"], EDGE * self.scale(), ""
+        for at in self.at:
+            monitor = self.user.MonitorFromRect(self.ref(self.w.RECT(at[0], at[1], at[0] + 1, at[1] + 1)), 2)
+            whole, work = self.screen(monitor)
+            side = drop_side(at, self.seen(), whole, work, gap)
+            if side:
+                break
+        now = self.rect()
+        if before and not side:
+            if not self.options["snap"]:
+                side = side_of(now, self.screen()[0])
+            elif self.placed and not self.user.IsZoomed(self.window) and abs(now[0] - self.placed[0]) < PULL * self.scale():
+                side = before                   # 살짝 건드렸다
+        if side:
+            if not before:
+                self.options["was"] = None if self.big else clean({"was": self.rest})["was"]
+                self.listen(self.options["key"])            # 다른 프로그램이 맡은 키면 단축키 없이 붙는다
+            self.options["side"] = side
+            if self.screen()[0] != whole:       # 창의 대부분이 다른 화면에 걸쳐 있어도 마우스가 있던 화면에 붙인다
+                self.user.SetWindowPos(self.window, None, whole[0] + 50, whole[1] + 50, 0, 0, 0x15)
+            self.tucked, self.used = False, time.monotonic()
+            self.put()
+        elif before:
+            self.options["side"] = ""
+            self.listen("")
+            self.tucked = False
+            self.draw_line(False)
+            if self.user.IsZoomed(self.window):             # 위쪽 끝에 놓아 화면 가득이 되었다
+                self.reserve(None)
+                self.user.SetWindowPos(self.window, self.w.HWND(-2), 0, 0, 0, 0, 0x13)
+                self.options["was"] = self.placed = None
+            else:
+                self.back(self.at[-1])
+        else:
+            return
+        self.rest = None
+        self.fade()
+        self.dock.options = dict(self.options)
+        self.dock.changed(dict(self.options))
 
     def active(self) -> bool:
         """쓰고 있는 창인지. 이 창이 띄운 파일 고르기 창도 친다."""
@@ -491,7 +591,10 @@ class _Panel:
         if self.user.IsIconic(self.window):     # 내려 둔 동안은 자리를 돌려준다
             self.reserve(None)
             self.draw_line(False)
-            self.placed, self.tucked = None, False
+            self.placed, self.tucked, self.rest, self.moved = None, False, None, False
+            return
+        if self.follow() and (self.options["side"] or self.options["snap"]):
+            self.dropped()
             return
         if not self.options["side"]:
             self.fade()
@@ -503,7 +606,7 @@ class _Panel:
             self.behind = bool(front)
             self.user.SetWindowPos(self.window, front or self.w.HWND(-1), 0, 0, 0, 0, 0x13)
         now, before, self.last = self.rect(), self.last, self.rect()
-        if front or now != before or self.user.GetAsyncKeyState(1) & 0x8000 or self.user.GetAsyncKeyState(2) & 0x8000:
+        if front or now != before or self.moved or self.held():
             return                              # 아직 끄는 중이다
         if self.placed is None:                 # 내려 두었다가 다시 띄웠다
             self.put()
@@ -523,7 +626,7 @@ class _Panel:
             self.put()
 
     def busy(self) -> bool:
-        return bool(self.window and (self.options["side"] or self.options["opacity"] < 100))
+        return bool(self.window and (self.options["side"] or self.options["opacity"] < 100 or self.options["snap"]))
 
     def let_go(self) -> None:
         """맡던 창을 보통 창으로 돌려놓는다."""
