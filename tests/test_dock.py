@@ -144,7 +144,7 @@ def wait(ok, seconds=20):
 
 
 @pytest.mark.skipif(sys.platform != "win32" or not EDGE, reason="윈도우와 Edge")
-def test_docks_a_real_window(api, tmp_path):
+def test_docks_a_real_window(api, tmp_path, monkeypatch):
     from ctypes import wintypes
 
     user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
@@ -379,7 +379,18 @@ def test_docks_a_real_window(api, tmp_path):
         # 제목 줄을 끌어 화면 끝에 놓으면 붙고, 끌어내면 원래 크기로 떨어진다
         user.mouse_event.argtypes = [wintypes.DWORD, ctypes.c_int, ctypes.c_int, wintypes.DWORD, ctypes.c_size_t]
 
+        trace, follow = [], dock._Panel.follow
+
+        def watched(self):                      # 실패했을 때 볼 것: 끄는 동안 프로그램이 본 것 (바뀔 때만)
+            done = follow(self)
+            now = (self.options["side"], self.rect(), self.held(), self.active(), self.moved, bool(self.grab), done)
+            if not trace or trace[-1][:-1] != now:
+                trace.append((*now, self.mouse()))
+            return done
+        monkeypatch.setattr(dock._Panel, "follow", watched)
+
         def drag(x, y):
+            trace.clear()
             r = seen(hwnd)
             a = ((r[0] + r[2]) // 2, r[1] + 14)
             user.SetCursorPos(*a)
@@ -401,13 +412,13 @@ def test_docks_a_real_window(api, tmp_path):
         start = outer(hwnd)
         for x, side in ((0, "left"), (wide - 1, "right")):
             drag(x, 300)
-            assert wait(lambda: saved()["side"] == side, 8), (outer(hwnd), saved(), stack())
+            assert wait(lambda: saved()["side"] == side, 8), f"{outer(hwnd)} {saved()} {trace} {stack()}"
             time.sleep(1)
             r = seen(hwnd)
             assert abs((r[0] if side == "left" else r[2] - wide)) <= 2 and r[2] - r[0] < wide * 0.6 and work() != free, (r, work())
             assert user.GetWindowLongW(hwnd, -20) & 8 and saved()["width"] == 420 and saved()["was"] == list(start), (saved(), start)
             drag(wide // 2, 100)
-            assert wait(lambda: saved()["side"] == "" and work() == free, 8), (outer(hwnd), saved(), stack())
+            assert wait(lambda: saved()["side"] == "" and work() == free, 8), f"{outer(hwnd)} {saved()} {work()} {trace} {stack()}"
             o = outer(hwnd)
             assert abs(o[2] - o[0] - (start[2] - start[0])) <= 2 and abs(o[3] - o[1] - (start[3] - start[1])) <= 2, (o, start)
             assert not user.GetWindowLongW(hwnd, -20) & 8
