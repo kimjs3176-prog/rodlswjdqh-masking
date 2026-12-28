@@ -867,14 +867,15 @@ class Api:
             raise ApiError("파이썬으로 실행 중이라 직접 업데이트할 수 없습니다. 릴리스 페이지에서 받아 주세요.")
         if self.release is None:
             raise ApiError("먼저 새 버전을 확인해 주세요.")
-        if self.update.get("state") == "downloading":
-            return self.update
-        if self.dupes.busy() or self.receipts.busy():
-            raise ApiError("중복 파일이나 영수증을 처리하고 있습니다. 끝난 뒤 업데이트해 주세요.")
-        if self.jobs.busy():
-            raise ApiError("문서를 처리하고 있습니다. 끝난 뒤 업데이트해 주세요.")
-        release = self.release
-        state = self.update = {"state": "downloading", "pct": 0, "error": "", "version": release.version}
+        with self.lock:
+            if self.update.get("state") == "downloading":
+                return self.update
+            if self.dupes.busy() or self.receipts.busy():
+                raise ApiError("중복 파일이나 영수증을 처리하고 있습니다. 끝난 뒤 업데이트해 주세요.")
+            if self.jobs.busy():
+                raise ApiError("문서를 처리하고 있습니다. 끝난 뒤 업데이트해 주세요.")
+            release = self.release
+            state = self.update = {"state": "downloading", "pct": 0, "error": "", "version": release.version}
 
         def work():
             try:
@@ -1072,9 +1073,10 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         limit = {"/api/merge": MAX_MOVE, "/api/restore": MAX_RESTORE, "/api/doc_receive": MAX_RECEIVE}.get(url.path, MAX_BODY)
-        if not self._allowed(token) or not 0 <= length <= limit:
+        allowed = self._allowed(token)
+        if not allowed or not 0 <= length <= limit:
             self.close_connection = True        # 본문을 읽지 않았으니 이 연결은 더 쓰지 않는다
-            if length > limit:
+            if allowed and length > limit:
                 self._json({"error": f"파일이 너무 큽니다. ({limit >> 20}MB 까지)"}, 413)
             else:
                 self._json({"error": "허용되지 않은 요청입니다."}, 403)

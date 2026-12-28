@@ -14,7 +14,7 @@ from pdf_masker.masker import MaskOptions
 OPTS = MaskOptions(ocr=False)
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 ROOT = ('<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
-        ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">')
+        f' xmlns:r="{R}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">')
 
 
 def png(color="white"):

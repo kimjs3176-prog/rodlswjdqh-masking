@@ -143,7 +143,7 @@ def _marks(size: int, parts: list[float]) -> list[int]:
 
 def _iron(img, y0: int):
     """가로로 난 접힌 자국을 지운다. 자국 둘레의 종이 밝기를 자국 위아래의 밝기로 맞춘다. 글자의 진하기는 그대로 남는다."""
-    from PIL import Image, ImageFilter, ImageMath
+    from PIL import Image, ImageMath
 
     reach = max(4, round(max(img.size) * 0.014))
     top, low = y0 - reach, y0 + reach

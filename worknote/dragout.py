@@ -25,7 +25,7 @@ def drag_files(paths: list[str]) -> str:
 
 def _drag(paths: list[str]) -> str:
     import ctypes
-    from ctypes import POINTER, byref, c_int, c_void_p, wintypes
+    from ctypes import POINTER, byref, c_void_p, wintypes
 
     user, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
     ole, shell = ctypes.OleDLL("ole32"), ctypes.OleDLL("shell32")
