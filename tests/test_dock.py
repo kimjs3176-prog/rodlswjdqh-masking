@@ -388,6 +388,11 @@ def test_docks_a_real_window(api, tmp_path, monkeypatch):
         user.mouse_event.argtypes = [wintypes.DWORD, ctypes.c_int, ctypes.c_int, wintypes.DWORD, ctypes.c_size_t]
 
         user.SendMessageW.argtypes, user.SendMessageW.restype = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], ctypes.c_ssize_t
+        user.GetWindowThreadProcessId.argtypes, user.GetWindowThreadProcessId.restype = [wintypes.HWND, ctypes.c_void_p], wintypes.DWORD
+        user.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+
+        class GuiThread(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), *[(k, wintypes.HWND) for k in ("active", "focus", "capture", "menu", "move", "caret")], ("rect", wintypes.RECT)]
         trace, follow = [], dock._Panel.follow
 
         def watched(self):                      # 실패했을 때 볼 것: 끄는 동안 프로그램이 본 것 (바뀔 때만)
@@ -416,6 +421,16 @@ def test_docks_a_real_window(api, tmp_path, monkeypatch):
             time.sleep(0.3)
             trace.append(dict(spots))
             user.mouse_event(2, 0, 0, 0, 0)
+            nudge = iter(range(6, 60))
+
+            def moving():                       # 느린 컴퓨터에서는 브라우저가 끌기를 늦게 시작한다. 그 전에 놓으면 창이 꿈쩍도 않는다
+                user.SetCursorPos(a[0] + next(nudge, 60), a[1] + 6)
+                info = GuiThread(cbSize=ctypes.sizeof(GuiThread))
+                user.GetGUIThreadInfo(user.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info))
+                return info.flags & 2           # GUI_INMOVESIZE
+            if not wait(moving, 5):
+                user.mouse_event(4, 0, 0, 0, 0)
+                raise AssertionError(f"끌기가 시작되지 않는다: {outer(hwnd)} {trace} {stack()}")
             for k in range(1, 16):
                 user.SetCursorPos(a[0] + (x - a[0]) * k // 15, a[1] + (y - a[1]) * k // 15)
                 time.sleep(0.03)
