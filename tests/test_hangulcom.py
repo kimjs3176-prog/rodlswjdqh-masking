@@ -114,42 +114,67 @@ def test_only_on_windows():
         hangulcom.run("sum")
 
 
+@pytest.fixture
+def shared_book():
+    """한글처럼 자기 스레드에서 메시지를 처리하는 개체(Scripting.Dictionary)를 실행 중인 개체 목록에 올린다.
+    이 개체는 만든 스레드(STA)에 묶여 있어, 다른 스레드가 만든 대리 개체로는 올릴 수 없다."""
+    ready, done, wrong = threading.Event(), threading.Event(), []
+
+    def host():
+        from ctypes import wintypes
+        ole, _ = hangulcom._libs()
+        user = ctypes.WinDLL("user32")
+        rot, name, thing, mark, kind, message = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_uint32(), hangulcom._Guid(), wintypes.MSG()
+        ole.CoInitializeEx(None, 2)
+        try:
+            for code in (ole.CLSIDFromProgID(ctypes.c_wchar_p("Scripting.Dictionary"), ctypes.byref(kind)), ole.CoCreateInstance(ctypes.byref(kind), None, 1, ctypes.byref(hangulcom._DISPATCH), ctypes.byref(thing)),
+                         ole.CreateItemMoniker(ctypes.c_wchar_p("!"), ctypes.c_wchar_p("TestObject.1"), ctypes.byref(name)), ole.GetRunningObjectTable(0, ctypes.byref(rot))):
+                assert code == 0, hex(code & 0xFFFFFFFF)
+            code = hangulcom._method(rot, 3, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(rot, 1, thing, name, ctypes.byref(mark))
+            assert code >= 0, hex(code & 0xFFFFFFFF)
+            ready.set()
+            while not done.wait(0.005):
+                while user.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                    user.DispatchMessageW(ctypes.byref(message))
+            hangulcom._method(rot, 4, ctypes.c_uint32)(rot, mark)
+        except Exception as e:
+            wrong.append(e)
+        finally:
+            for p in (thing, name, rot):
+                hangulcom._release(p)
+            ole.CoUninitialize()
+            ready.set()
+
+    thread = threading.Thread(target=host, daemon=True)
+    thread.start()
+    assert ready.wait(20) and not wrong, wrong
+    yield
+    done.set()
+    thread.join(20)
+    assert not wrong and not thread.is_alive(), wrong
+
+
 @windows
-def test_talks_to_a_running_object():
-    """사전 개체(Scripting.Dictionary)를 실행 중인 개체 목록에 올리고, 한글을 찾을 때와 같은 길로 찾아 쓴다."""
-    ole, _ = hangulcom._libs()
-    assert ole.CoInitializeEx(None, 0) >= 0
-    rot, name, thing, mark = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_uint32()
-    kind = hangulcom._Guid()
-    try:
-        assert ole.CLSIDFromProgID(ctypes.c_wchar_p("Scripting.Dictionary"), ctypes.byref(kind)) == 0
-        assert ole.CoCreateInstance(ctypes.byref(kind), None, 1, ctypes.byref(hangulcom._DISPATCH), ctypes.byref(thing)) == 0
-        assert ole.CreateItemMoniker(ctypes.c_wchar_p("!"), ctypes.c_wchar_p("TestObject.1"), ctypes.byref(name)) == 0
-        assert ole.GetRunningObjectTable(0, ctypes.byref(rot)) == 0
-        assert hangulcom._method(rot, 3, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(rot, 1, thing, name, ctypes.byref(mark)) >= 0
-        with hangulcom.running("!NoSuchObject.") as none:
-            assert none == []
-        for _ in range(3):                              # 되풀이해도 개체를 잘못 놓지 않는다
-            with hangulcom.running("!TestObject.") as found:
-                assert len(found) == 1
-                book = found[0]
-                book.call("RemoveAll")
-                book.call("Add", "이름", "한글 😀 글")     # 글, 차례(거꾸로 넣기)
-                book.call("Add", 3, True)
-                book.call("Add", "나", book)             # 개체를 넘기고 돌려받기
-                assert book.get("Count") == 3 and book.call("Exists", "이름") is True and book.call("Exists", "없음") is False
-                assert book.call("Item", "이름") == "한글 😀 글" and book.call("Item", 3) is True
-                assert book.call("Item", "나").get("Count") == 3
-                book.call("RemoveAll")
-                book.put("CompareMode", 1)
-                assert book.get("CompareMode") == 1
-                with pytest.raises(HangulError, match="쓸 수 없습니다"):
-                    book.call("NoSuchThing")
-        assert hangulcom._method(rot, 4, ctypes.c_uint32)(rot, mark) == 0
-    finally:
-        for p in (thing, name, rot):
-            hangulcom._release(p)
-        ole.CoUninitialize()
+def test_talks_to_a_running_object(shared_book):
+    """한글을 찾을 때와 같은 길로 개체를 찾아 속성을 읽고 쓰고 함수를 부른다."""
+    with hangulcom.running("!NoSuchObject.") as none:
+        assert none == []
+    for _ in range(3):                                  # 되풀이해도 개체를 잘못 놓지 않는다
+        with hangulcom.running("!TestObject.") as found:
+            assert len(found) == 1
+            book = found[0]
+            book.call("RemoveAll")
+            book.put("CompareMode", 1)
+            assert book.get("CompareMode") == 1
+            book.call("Add", "이름", "한글 😀 글")         # 글, 차례(거꾸로 넣기)
+            book.call("Add", 3, True)
+            book.call("Add", "나", book)                 # 개체를 넘기고 돌려받기
+            assert book.get("Count") == 3 and book.call("Exists", "이름") is True and book.call("Exists", "없음") is False
+            assert book.call("Item", "이름") == "한글 😀 글" and book.call("Item", 3) is True
+            assert book.call("Item", "나").get("Count") == 3
+            book.call("RemoveAll")
+            with pytest.raises(HangulError, match="쓸 수 없습니다"):
+                book.call("NoSuchThing")
 
 
 @windows
