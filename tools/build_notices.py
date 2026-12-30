@@ -28,6 +28,7 @@ EXTRA = [
     ("tessdata_fast (kor, eng)", "https://github.com/tesseract-ocr/tessdata_fast", "Apache-2.0_tessdata.txt"),
     (f"Python {sys.version.split()[0]}", "https://www.python.org/downloads/source/", "Python.txt"),
     ("Python 에 포함된 구성 요소 (OpenSSL, expat, libffi, zlib, libmpdec, SQLite 등)", "https://www.python.org/downloads/source/", "Python-incorporated.txt"),
+    ("엑셀 로컬 (엑셀 메뉴의 화면)과 그 안의 ExcelJS, SheetJS CE, JSZip, noble", "https://github.com/kimjs3176-prog/exel-local", "excel-local.txt"),
     ("bzip2 (Python 에 포함)", "https://sourceware.org/bzip2/", "bzip2.txt"),
     ("XZ Utils / liblzma (Python 에 포함)", "https://tukaani.org/xz/", "xz.txt"),
 ]

@@ -31,13 +31,14 @@ const ICONS = {
   write: '<path d="M4.500 6h8M4.500 10.500h6M4.500 15h4"/><path d="M16.500 7v12M14 5.500c1.500 0 2.500.500 2.500 1.500 0-1 1-1.500 2.500-1.500M14 20.500c1.500 0 2.500-.500 2.500-1.500 0 1 1 1.500 2.500 1.500"/>',
   office: '<path d="M5 20h14M7 16.500 16 7.500l2.500 2.500L9.500 19H7z"/><path d="M5 5h7M5 9h4"/>',
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
+  excel: '<rect x="4" y="5" width="16" height="14" rx="1.500"/><path d="M4 9.700h16M4 14.300h16M9.500 5v14"/>',
   forms: '<rect x="5" y="4" width="14" height="16" rx="1.500"/><path d="M8.500 8h7M8.500 11.500h7v5h-7zM12 11.500v5"/>',
   more: '<circle cx="5.500" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.500" cy="12" r="1"/>',
   image: '<rect x="4" y="5" width="16" height="14" rx="1.500"/><circle cx="9" cy="10" r="1.500"/><path d="m5 17.500 4.500-4 3 2.500 3.500-4 3.500 3.500"/>',
   mask: '<path d="M12 3.500 5 6v5.500c0 4.300 2.900 7.300 7 9 4.100-1.700 7-4.700 7-9V6z"/><path d="M8.500 11.500h7"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
-const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['write', '한글 작성'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'],
+const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['write', '한글 작성'], ['excel', '엑셀'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'],
   ['files', '파일 찾기'], ['forms', '한글 도구'], ['tools', 'PDF 도구'], ['image', '이미지 편집'], ['mask', '개인정보 가리기']]
   .filter(([key]) => !MOBILE || ['home', 'notes', 'contacts', 'office'].includes(key));      // 나머지는 PC 에서만. 산출내역서와 출장 증빙은 사무 도구의 탭이다
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'orange', 'lilac'];
@@ -344,7 +345,7 @@ const sorted = {
 const navBusy = (key) => (TOOL_GROUPS[key]?.tabs || [key]).some((k) => V.tools[k]?.running);      // 처리 중인 문서가 있는 메뉴
 const openTasks = () => S.actions.filter((a) => !a.done);
 
-const MORE = MOBILE ? [] : ['office', 'company', 'forms', 'tools', 'image', 'mask'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
+const MORE = MOBILE ? [] : ['excel', 'office', 'company', 'forms', 'tools', 'image', 'mask'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
 function openMore(e) {
   const now = route().page, { dock_ok: dock } = S;
   openMenu(e.currentTarget, [...PAGES.filter(([key]) => MORE.includes(key)).map(([key, label]) => ({ label, hint: key === now ? '보는 중' : key === 'forms' && S.forms?.new.length ? `새 서식 ${S.forms.new.length}` : '', run: () => go(key) })),
@@ -364,9 +365,10 @@ function render() {
   document.body.classList.remove('previewing');   // 다른 화면으로 가면 파일 찾기의 미리보기는 닫는다
   if (page !== 'files') V.files.preview = null;
   if (page !== 'forms') V.forms.open = null;
+  if (page !== 'excel') leaveExcel();
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)?.[1] || '지난 회의록'} · 서무비서`;
-  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, write: writePage, office: officePage, company: companyPage, files: filesPage, forms: () => (V.forms.tab === 'forms' ? formsPage() : toolsPage('forms')), tools: () => toolsPage('tools'), image: () => toolsPage('image'), mask: () => toolsPage('mask') })[page](id);
+  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, write: writePage, excel: excelPage, office: officePage, company: companyPage, files: filesPage, forms: () => (V.forms.tab === 'forms' ? formsPage() : toolsPage('forms')), tools: () => toolsPage('tools'), image: () => toolsPage('image'), mask: () => toolsPage('mask') })[page](id);
 }
 
 // 목록 + 편집 화면의 틀
@@ -2312,7 +2314,7 @@ function openPalette() {
     { kind: '도구', title: '겹치는 연락처 합치기 (중복 정리)', run: () => { go('contacts'); requestAnimationFrame(() => mergeContacts()); } },
     { kind: '이동', title: '포스트잇 판', run: () => { S.settings.note_view = 'board'; setting('note_view', 'board').catch(() => {}); go('notes'); } },
     ...(S.meetings.length ? [{ kind: '이동', title: '지난 회의록', run: () => go('meetings') }] : []),
-    ...(MOBILE ? [] : [{ kind: '도구', title: '한글 작성 도우미 (빠른 실행, 공문, 표, 글 다듬기, 문구)', run: () => go('write') }, { kind: '도구', title: '한글 서식', run: () => openTool('forms') }, ...Object.keys(DOC_TOOLS).filter((key) => key !== 'mask').map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, run: () => openTool(key) }))]),
+    ...(MOBILE ? [] : [{ kind: '도구', title: '한글 작성 도우미 (빠른 실행, 공문, 표, 글 다듬기, 문구)', run: () => go('write') }, { kind: '도구', title: '엑셀 (값 가져오기, 교차 검증, 일괄 계산, 골라내기, 합치기·나누기, 집계표)', run: () => go('excel') }, { kind: '도구', title: '한글 서식', run: () => openTool('forms') }, ...Object.keys(DOC_TOOLS).filter((key) => key !== 'mask').map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, run: () => openTool(key) }))]),
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),
     ...Object.keys(OFFICE_TABS).map((key) => ({ kind: '도구', title: OFFICE_TABS[key].find, run: () => openOffice(key) })),
     { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', run: () => openWeekly() },

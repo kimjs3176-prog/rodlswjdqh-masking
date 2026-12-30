@@ -1136,7 +1136,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, data, "image/png")
         target = (WEB / url.path.lstrip("/")).resolve()
         if WEB.resolve() in target.parents and target.is_file() and target.suffix in MIME:
-            return self._send(200, target.read_bytes(), MIME[target.suffix])
+            only_here = {"Content-Security-Policy": "frame-ancestors 'self'"} if target.suffix == ".html" else None      # 다른 사이트가 우리 화면을 끼워 넣지 못하게
+            return self._send(200, target.read_bytes(), MIME[target.suffix], only_here)
         self._send(404, b"", MIME[".txt"])
 
     def _drain(self):
