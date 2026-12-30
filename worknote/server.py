@@ -27,8 +27,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, dock, doctools, dragout, duplicates, filesearch, forms, hangul, hangulcom, merge, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
-from .store import INT_COLUMNS, SCHEMA, Store, format_phone, now
+from . import __version__, company, dock, doctools, dragout, duplicates, excelfiles, filesearch, forms, hangul, hangulcom, merge, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
+from .store import INT_COLUMNS, SCHEMA, Store, data_dir, format_phone, now
 
 WEB = Path(__file__).parent / "web"
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -38,6 +38,7 @@ MAX_BODY = 20 * 1024 * 1024
 MAX_RECEIVE = 300 * 1024 * 1024             # 끌어다 놓은 파일 하나
 MAX_RESTORE = 1024 * 1024 * 1024              # 백업 파일은 손글씨가 쌓이면 수백 MB 가 된다. 프로그램이 만든 백업은 언제나 되돌릴 수 있어야 한다
 MAX_MOVE = 200 * 1024 * 1024                  # 옮기기 파일은 손글씨까지 전부 들어 있어 더 크게 받는다
+QUERY_BODY = {"excel_save", "excel_keep"}                     # 파일 내용은 그대로, 나머지 값은 주소로 받는 기능
 RAW_BODY = {"import_contacts", "restore", "merge"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
 PERIOD_DAYS = {"today": 1, "week": 7, "month": 31, "year": 366}
 
@@ -75,6 +76,7 @@ class Api:
         self.jobs = doctools.Jobs()
         self.dupes = duplicates.Finder()
         self.receipts = receipts.Reader()
+        self.excel = excelfiles.Desk((store.path.parent if store.path else data_dir()) / "excel")
         self.cutter, self.dragger = moving.cut, dragout.drag_files
         self.last_seen = time.monotonic()
         self.bye_at: float | None = None       # 마지막 창이 닫히며 알려 온 시각
@@ -937,6 +939,64 @@ class Api:
         except KeyError:
             raise ApiError("없는 서식입니다.") from None
 
+    # ------------------------------------------------------------ 엑셀
+
+    def _excel(self, run, *args):
+        try:
+            return run(*args)
+        except excelfiles.ExcelError as e:
+            raise ApiError(str(e)) from None
+        except OSError as e:
+            raise ApiError(f"엑셀 자료 폴더를 쓰지 못했습니다. {e.strerror or ''}".strip()) from None
+
+    def do_excel_save(self, raw, query, _window=""):
+        return self._excel(self.excel.save, query.get("path", ""), raw, float(query.get("mtime") or 0), query.get("force") == "1")
+
+    def do_excel_keep(self, raw, query, window=""):
+        self._excel(self.excel.keep, query.get("id", ""), query.get("name", ""), raw, window)
+        return {}
+
+    def do_excel_drop(self, body):
+        self._excel(self.excel.drop, str(body.get("id") or ""))
+        return {}
+
+    def do_excel_recovery(self, _):
+        now = time.monotonic()
+        return {"list": self.excel.recovery({w for w, seen in self.windows.items() if now - seen < WINDOW_LIMIT})}
+
+    def do_excel_recents(self, _):
+        return {"list": self.excel.recents()}
+
+    def do_excel_forget(self, _):
+        self._excel(self.excel.forget)
+        return {}
+
+    def do_excel_settings(self, body):
+        return self._excel(self.excel.settings, body.get("change") if isinstance(body.get("change"), dict) else None)
+
+    def do_excel_traces(self, _):
+        return self._excel(self.excel.traces)
+
+    def do_excel_purge(self, _):
+        self._excel(self.excel.purge)
+        return {}
+
+    def do_excel_old_copies(self, body):
+        return {"count": self._excel(self.excel.old_copies, str(body.get("path") or ""), body.get("remove") is True)}
+
+    def do_excel_backups(self, _):
+        self.opener(self._excel(self.excel.backup_folder))
+        return {}
+
+    def do_excel_exists(self, body):
+        """저장하기 전에: 고른 폴더에 같은 이름이 있는지."""
+        folder = str(body.get("folder") or "")
+        if not os.path.isdir(folder):
+            raise ApiError("폴더를 찾을 수 없습니다.")
+        name = forms.safe_name(str(body.get("name") or ""))
+        path = os.path.join(folder, name)
+        return {"path": path, "name": name, "exists": os.path.lexists(path)}
+
     # ------------------------------------------------------------ 새 버전 (업데이트)
 
     def do_update_check(self, _):
@@ -1113,6 +1173,16 @@ class Handler(BaseHTTPRequestHandler):
 
             return self._send(200, data, "application/octet-stream",
                               {"Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"})
+        if url.path == "/excel-file":                   # 엑셀 메뉴로 열 파일이나 임시로 보관한 작업의 내용
+            if not self._allowed(token):
+                return self._send(403, b"", MIME[".txt"])
+            try:
+                if query.get("kept"):
+                    return self._send(200, self.api.excel.kept(query["kept"][0]), "application/octet-stream")
+                data, mtime, _ = self.api.excel.read((query.get("path") or [""])[0])
+            except excelfiles.ExcelError as e:
+                return self._json({"error": str(e)}, 400)
+            return self._send(200, data, "application/octet-stream", {"X-Mtime": repr(mtime)})
         if url.path == "/preview":                      # 미리보기 그림 (PDF 쪽, 그림 파일, 문서 속 미리보기 그림)
             if not self._allowed(token):
                 return self._send(403, b"", MIME[".txt"])
@@ -1160,7 +1230,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        limit = {"/api/merge": MAX_MOVE, "/api/restore": MAX_RESTORE, "/api/doc_receive": MAX_RECEIVE}.get(url.path, MAX_BODY)
+        limit = {"/api/merge": MAX_MOVE, "/api/restore": MAX_RESTORE, "/api/doc_receive": MAX_RECEIVE, **{f"/api/{n}": MAX_RECEIVE for n in QUERY_BODY}}.get(url.path, MAX_BODY)
         allowed = self._allowed(token)
         if not allowed or not 0 <= length <= limit:
             self.close_connection = True        # 본문을 읽지 않았으니 이 연결은 더 쓰지 않는다
@@ -1180,6 +1250,8 @@ class Handler(BaseHTTPRequestHandler):
             if name == "doc_receive":
                 query = parse_qs(url.query)
                 result = method(raw, (query.get("name") or [""])[0], float((query.get("mtime") or ["0"])[0]) / 1000)
+            elif name in QUERY_BODY:
+                result = method(raw, {k: v[0] for k, v in parse_qs(url.query).items()}, self.headers.get("X-Window") or "")
             elif name in RAW_BODY:
                 result = method(raw)
             else:

@@ -1001,3 +1001,5 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .excel iframe { display: block; width: 100%; height: 100%; border: 0; }
 .excel > .sub { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; color: #5b6470; }
 .excel[hidden], main[hidden] { display: none; }
+.key-why { margin: 0; padding: 10px 12px; border-radius: 9px; background: var(--mark-soft); }
+.office-warn:empty { display: none; }
