@@ -966,3 +966,28 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 @media (max-width: 480px) { .grid2 > :has(> .with-copy, > input[type="datetime-local"]) { grid-column: 1 / -1; } }
 :root[data-theme="dark"] .toast button { color: #7A5B00; }
 .dock-line select { width: auto; }
+
+/* ---------- 한글 작성 도우미 */
+.write-two { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 30px; align-items: start; }
+.write-left, #write-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.write-pad { min-height: 260px; line-height: 1.75; font-size: 15.5px; resize: vertical; }
+.write-left .write-pad { min-height: 46vh; }
+.write select.input { width: auto; padding: 6px 9px; }
+.write-note { margin: 0; font-size: 13px; }
+.write-put { display: grid; gap: 6px; margin-bottom: 14px; padding: 10px 12px; border-radius: 11px; background: var(--sunk); }
+.write-target { margin: 0; font-size: 13px; color: var(--sub); overflow-wrap: anywhere; }
+.write-found { display: grid; gap: 8px; } .write-found h2 { margin: 0; font-size: 15px; } .write-found p { margin: 0; }
+.write-fix { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.write-spot { flex: 1; min-width: 0; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; overflow-wrap: anywhere; white-space: pre-wrap; }
+.write-spot s { color: var(--sub); } .write-spot .sub { display: block; font-size: 12.5px; }
+.write-list { display: grid; gap: 8px; }
+.write-item { display: flex; align-items: flex-start; gap: 4px; }
+.write-phrase { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); text-align: left; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
+.write-phrase:hover, .write-phrase:focus-visible { border-color: var(--pen); } .write-phrase:active { background: var(--pen-soft); }
+.write-mark { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px; } .write-mark .sub { font-size: 13px; }
+.write-add { display: grid; gap: 8px; justify-items: start; margin-bottom: 8px; }
+.write .office-line .input[type="date"] { width: 156px; }
+.write-keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-top: 8px; } .write-keys .btn { padding: 8px 6px; font-size: 13.5px; }
+.write-sheet { margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); font: inherit; font-size: 14px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.write-table { overflow-x: auto; } .write-table table { border-collapse: collapse; font-size: 13.5px; } .write-table :is(td, th) { padding: 5px 9px; border: 1px solid var(--line); background: var(--surface); white-space: nowrap; } .write-table th { background: var(--sunk); } .write-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.write-doc { display: grid; gap: 8px; } .write div.write-spot { cursor: default; }
