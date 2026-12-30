@@ -1175,15 +1175,16 @@ function companyText(c) {                        // 복사하거나 연락처 �
     ['주소', c.address], ['전화', c.phone], ['홈페이지', c.homepage], ['설립일', c.founded], ['업종', c.business], ['시장', c.market], ['직원 수', c.staff && `${Number(c.staff).toLocaleString()}명`]]
     .filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join('\n');
 }
-async function companySetup() {
+async function companySetup(why = '', then = null) {       // why: 조회하다 막혀 뜬 안내. then: 저장한 뒤 이어서 할 일
   const { has_key: has } = await api('company_status');
   const key = h('input', { type: 'password', class: 'input', autocomplete: 'off', placeholder: has ? '저장된 키가 있습니다. 바꾸려면 새로 붙여 넣으세요' : '일반 인증키 붙여 넣기' });
   const save = async (value) => {
-    try { const r = await api('company_key', { key: value }); closeScrim(); toast(r.has_key ? '인증키를 저장했습니다' : '인증키를 지웠습니다'); if (route().page === 'company') companyPage(); } catch (e) { toast(e.message); }
+    try { const r = await api('company_key', { key: value }); closeScrim(); toast(r.has_key ? '인증키를 저장했습니다' : '인증키를 지웠습니다'); if (r.has_key && then && route().page === 'company') then(); else if (route().page === 'company') companyPage(); } catch (e) { toast(e.message); }
   };
   const page = (which, label) => h('button', { class: 'linkish', type: 'button', onclick: () => api('company_page', { which }) }, label);
-  openScrim(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '기업조회 설정' }, h('h2', null, '기업조회 설정'),
-    h('p', { class: 'sub', style: 'margin:0' }, '공공데이터포털의 무료 인증키 하나로 두 자료를 씁니다. 처음 한 번만 하면 됩니다.'),
+  openScrim(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': why ? '공공데이터포털 인증키 안내' : '기업조회 설정' }, h('h2', null, why ? '공공데이터포털 인증키가 필요합니다' : '기업조회 설정'),
+    why ? h('p', { class: 'key-why', role: 'alert' }, why) : null,
+    h('p', { class: 'sub', style: 'margin:0' }, '국세청·금융위원회 자료는 공공데이터포털에서 받은 개인 인증키가 있어야 조회됩니다. 무료이고, 키 하나로 두 자료를 쓰며, 처음 한 번만 하면 됩니다.'),
     h('ol', { class: 'company-steps' },
       h('li', null, '공공데이터포털에 가입하고 두 자료에서 ‘활용신청’을 누릅니다: ', page('status', '국세청 사업자 상태조회'), ', ', page('outline', '금융위원회 기업기본정보')),
       h('li', null, '포털의 마이페이지에서 ‘일반 인증키’를 복사합니다. 두 자료의 키는 같습니다.'),
@@ -1192,7 +1193,7 @@ async function companySetup() {
     h('p', { class: 'fine', style: 'margin:0' }, '키는 이 PC 에만 따로 저장하며 백업·옮기기 파일에는 들어가지 않습니다.'),
     h('div', { class: 'dialog-foot' }, has ? h('button', { class: 'btn ghost danger', type: 'button', onclick: () => save('') }, '키 지우기') : null, h('span', { class: 'grow' }),
       h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '닫기'),
-      h('button', { class: 'btn primary', type: 'button', onclick: () => (key.value.trim() ? save(key.value) : key.focus()) }, '저장'))));
+      h('button', { class: 'btn primary', type: 'button', onclick: () => (key.value.trim() ? save(key.value) : key.focus()) }, then ? '저장하고 조회' : '저장'))));
   key.focus();
 }
 function companyPage() {
@@ -1205,8 +1206,13 @@ function companyPage() {
     view.running = true; view.error = ''; view.result = null; companyPage();   // 앞 회사의 결과를 새 결과로 잘못 보지 않게
     try { view.result = await api('company_lookup', { text: view.text }); } catch (e) { view.result = null; view.error = e.offline ? '프로그램과 연결이 끊겼습니다' : e.message; }
     view.running = false;
-    if (route().page === 'company') companyPage();
+    if (route().page !== 'company') return;
+    companyPage();
+    const refused = [view.error, ...(view.result?.notes || [])].find((t) => /인증키가 맞지 않/.test(t || ''));
+    if (view.result?.need_key) companySetup('저장된 인증키가 없어 조회하지 못했습니다. 아래 순서대로 받아 넣으면 하던 조회를 이어서 합니다.', again).catch((e) => toast(e.message));
+    else if (refused) companySetup(refused, again).catch((e) => toast(e.message));
   };
+  const again = () => { companyPage(); $('.biz-ask .btn.primary')?.click(); };
   go.addEventListener('click', run);
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); run(); } });
   const toContact = async (c) => {
@@ -1233,13 +1239,13 @@ function companyPage() {
   fill(main, h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, h('span', { class: 'hl' }, '기업조회')),
       h('p', { class: 'sub', style: 'margin:6px 0 0' }, '거래처가 영업 중인지, 대표자와 주소가 맞는지 확인합니다. 번호를 여러 개 붙여 넣으면 한꺼번에 조회합니다.')),
-      h('button', { class: 'btn ghost', type: 'button', onclick: companySetup }, '설정')),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => companySetup() }, '설정')),
     h('div', { class: 'capture biz-ask' }, input, go),
     h('div', { 'aria-live': 'polite' },
       view.error ? h('p', { class: 'biz-note' }, view.error) : null,
       r ? [r.notes.map((n) => h('p', { class: 'biz-note' }, n)),
         r.need_key ? h('div', { class: 'keep-notice' }, h('strong', null, '조회하려면 인증키가 필요합니다'),
-          h('p', null, r.items.length ? '번호의 짜임은 맞습니다. 영업 상태까지 보려면 공공데이터포털의 무료 인증키를 한 번 등록하세요.' : '공공데이터포털의 무료 인증키를 한 번 등록하면 됩니다.'), h('button', { class: 'btn primary', type: 'button', onclick: companySetup }, '인증키 등록')) : null,
+          h('p', null, r.items.length ? '번호의 짜임은 맞습니다. 영업 상태까지 보려면 공공데이터포털의 무료 인증키를 한 번 등록하세요.' : '공공데이터포털의 무료 인증키를 한 번 등록하면 됩니다.'), h('button', { class: 'btn primary', type: 'button', onclick: () => companySetup('', run) }, '인증키 등록')) : null,
         many ? table(r.items) : r.items.map(card),
         !r.items.length && !r.need_key ? h('p', { class: 'sub' }, '찾은 법인이 없습니다. 개인사업자는 상호로 찾을 수 없으니 사업자등록번호로 조회하세요.') : null] : null),
     h('p', { class: 'device-note' }, '조회를 누르면 적은 상호·번호만 공공데이터포털로 보냅니다. 상태는 국세청, 회사 개요는 금융위원회 자료이며 실제와 시차가 있을 수 있습니다.')));
@@ -1323,7 +1329,7 @@ function filesPage() {
       { label: '다른 폴더로 옮기기', run: () => moveFile(fs, left) }, { label: '잘라내기', key: 'Ctrl+X', run: () => toClipboard(fs, left) }, { label: '복사', key: 'Ctrl+C', run: () => toClipboard(fs, left, true) },
       { label: '경로 복사', run: () => copy(fs.map((x) => x.path).join('\n'), '경로를') },
       one ? { label: pins().includes(f.path) ? '고정 풀기' : '자주 쓰는 파일로 고정', run: () => pin(f) } : undefined, null,
-      one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, one && shrinkerOf(f.name) ? { label: '용량 줄이기', run: () => sendToTool(shrinkerOf(f.name), f.path) } : undefined, fs.every((x) => fits('bind', x.name)) ? { label: one ? 'PDF 합치기·나누기' : 'PDF로 합치기', run: () => sendToTool('bind', fs.map((x) => x.path)) } : undefined,
+      one && fits('mask', f.name) ? { label: '개인정보 가리기', run: () => sendToTool('mask', f.path) } : undefined, fs.every((x) => EXCEL_FILE.test(x.name)) ? { label: '엑셀 메뉴로 열기', run: () => openInExcel(fs.map((x) => x.path)) } : undefined, one && shrinkerOf(f.name) ? { label: '용량 줄이기', run: () => sendToTool(shrinkerOf(f.name), f.path) } : undefined, fs.every((x) => fits('bind', x.name)) ? { label: one ? 'PDF 합치기·나누기' : 'PDF로 합치기', run: () => sendToTool('bind', fs.map((x) => x.path)) } : undefined,
       one && fits('edit', f.name) ? { label: 'PDF 편집', run: () => sendToTool('edit', f.path) } : undefined,
       one && fits('image', f.name) ? { label: '이미지 편집', run: () => sendToTool('image', f.path) } : undefined,
       fs.every((x) => fits('photo', x.name)) ? { label: '스캔본으로 보정', run: () => sendToTool('photo', fs.map((x) => x.path)) } : undefined,
@@ -1368,6 +1374,7 @@ function filesPage() {
         h('button', { class: 'btn ghost', type: 'button', onclick: () => api('reveal', { path: f.path }).catch((e) => toast(e.message)) }, '폴더'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => copy(f.path, '경로를') }, '경로 복사'),
         h('button', { class: 'btn ghost', type: 'button', title: '다른 폴더로 옮깁니다', 'aria-label': `${f.name} 옮기기`, onclick: () => moveFile([f], left) }, '옮기기'),
+        EXCEL_FILE.test(f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '서무비서의 엑셀 메뉴에서 엽니다', onclick: () => openInExcel([f.path]) }, '엑셀 메뉴') : null,
         fits('mask', f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '이 파일의 개인정보를 가립니다', onclick: () => sendToTool('mask', f.path) }, '가리기') : null,
         shrinkerOf(f.name) ? h('button', { class: 'btn ghost', type: 'button', title: '이 파일의 용량을 줄입니다', onclick: () => sendToTool(shrinkerOf(f.name), f.path) }, '용량 줄이기') : null,
         h('button', { class: 'btn ghost danger', type: 'button', title: 'Windows 휴지통으로 옮깁니다', 'aria-label': `${f.name} 삭제`, onclick: () => trashFile([f], left) }, '삭제'),
@@ -2286,6 +2293,7 @@ function openUpdate() {
       foot.length ? h('div', { class: 'dialog-foot' }, foot) : null);
   };
   async function start() {
+    if (excelUnsaved()) { toast('엑셀에 저장하지 않은 표가 있습니다. 저장한 뒤 업데이트해 주세요', null, null, 7000); return; }      // 업데이트하면 프로그램이 다시 켜진다
     await flushAll();
     try { UPD.state = await api('update_start'); } catch (e) { toast(e.message); return; }
     draw();
