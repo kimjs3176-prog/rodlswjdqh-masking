@@ -47,6 +47,8 @@ def _pictures(path: str):
     """그림 파일의 장면마다 (바이트, 폭, 높이). 옆으로 찍은 사진은 바로 세운다."""
     from PIL import Image, ImageOps, ImageSequence
 
+    from .imageedit import eight_bit
+
     with Image.open(path) as im:
         if im.format == "JPEG" and im.getexif().get(0x0112, 1) == 1 and im.mode in ("RGB", "L"):
             im.load()                              # 잘린 파일이면 여기서 오류
@@ -55,10 +57,7 @@ def _pictures(path: str):
         photo = im.format in ("JPEG", "MPO")
         for frame in ([im] if photo else ImageSequence.Iterator(im)):
             one = ImageOps.exif_transpose(frame)
-            if one.mode == "I" or one.mode.startswith("I;16"):      # 한 점에 16비트인 흑백. 그대로 바꾸면 하얗게 뭉개진다
-                one = one.convert("I")
-                top = one.getextrema()[1]
-                one = one.point(lambda v: v * (1 if top < 256 else 1 / 16 if top < 4096 else 1 / 257)).convert("L")
+            one = eight_bit(one)
             if one.mode not in ("RGB", "L", "1", "RGBA", "LA", "P"):
                 one = one.convert("RGB")
             out = io.BytesIO()
@@ -106,9 +105,26 @@ def _pages(doc, spec: dict, index: int) -> list[int]:
         raise BindError(index, str(e)) from None
 
 
+def _keep_layers(out, doc, first: int) -> None:
+    """쪽을 옮겨 붙이면 레이어 설정은 따라오지 않아, 꺼 둔 레이어가 드러난다. 새로 들어온 레이어를 다시 적고 꺼 둔 것은 끈다."""
+    hidden = {g["name"] for g in doc.get_ocgs().values() if not g["on"]}
+    new = [x for x in range(first, out.xref_length()) if out.xref_get_key(x, "Type") == ("name", "/OCG")]
+    if not new:
+        return
+    root, old = out.pdf_catalog(), []
+    for key in ("OCGs", "D/OFF"):
+        kind, value = out.xref_get_key(root, f"OCProperties/{key}")
+        old.append([int(x) for x in re.findall(r"(\d+) 0 R", value)] if kind == "array" else [])
+    for x in new:                              # 여러 파일의 같은 이름 레이어가 저장할 때 하나로 합쳐지지 않게 번호를 붙인다
+        out.xref_set_key(x, "WorkNote", str(x))
+    refs = lambda xs: "[" + " ".join(f"{x} 0 R" for x in xs) + "]"      # noqa: E731
+    every, off = old[0] + new, old[1] + [x for x in new if out.xref_get_key(x, "Name")[1] in hidden]
+    out.xref_set_key(root, "OCProperties", f"<</OCGs {refs(every)}/D<</Order {refs(every)}/OFF {refs(off)}>>>>")
+
+
 def _copy(out, doc, pages: list[int], turn: int) -> None:
     """고른 쪽을 차례대로 out 뒤에 붙인다. 이어진 쪽은 한꺼번에."""
-    start = 0
+    start, layers = 0, out.xref_length()
     for i in range(1, len(pages) + 1):
         if i == len(pages) or pages[i] != pages[i - 1] + 1:
             first = out.page_count
@@ -117,6 +133,8 @@ def _copy(out, doc, pages: list[int], turn: int) -> None:
                 for n in range(first, out.page_count):
                     out[n].set_rotation((out[n].rotation + turn) % 360)
             start = i
+    if doc.is_pdf and doc.get_ocgs():
+        _keep_layers(out, doc, layers)
 
 
 def _notes(doc) -> list[str]:

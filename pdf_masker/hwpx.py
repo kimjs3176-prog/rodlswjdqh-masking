@@ -17,7 +17,7 @@ import zlib
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect, note_unsure
-from .patterns import _KEEP, column_kind, column_pieces, is_filled, mask_text
+from .patterns import _KEEP, Match, column_kind, column_pieces, is_filled, mask_text
 
 SUFFIX = ".hwpx"
 
@@ -110,7 +110,7 @@ def _cell_places(xml: str) -> list[tuple[int, int, int, int]]:
 
 
 def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, where: str,
-              text_tags: tuple[str, ...] = ("t",)) -> str:
+              text_tags: tuple[str, ...] = ("t",), names: set[str] | None = None) -> str:
     """XML 글에서 개인정보를 찾아 기록하고, 가린 XML 을 돌려준다.
 
     한 문단의 글자는 서식이 바뀔 때마다 여러 조각(<hp:t>)으로 나뉘므로,
@@ -171,6 +171,8 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
             if place in known:
                 continue
             known.add(place)
+            if names is not None and m.kind == "name":
+                names.add(m.text.strip())
             result.findings.append(Finding(section, m.kind, _preview(m.text), where))
             s, e = (m.mask_start, m.mask_end) if opts.partial else (m.start, m.end)
             for ch, start, end, _ in chars[s:e]:
@@ -247,11 +249,12 @@ def _decode_xml(data: bytes, name: str) -> str:
 _PREVIEW_CELL = re.compile(r"<([^<>\r\n]*)>")
 
 
-def _mask_preview(text: str, opts: MaskOptions, found: list) -> str:
+def _mask_preview(text: str, opts: MaskOptions, found: list, names: set[str] = frozenset()) -> str:
     """미리보기 글(PrvText.txt)을 가린다. 표는 '<성명><홍길동>' 처럼 칸마다 <> 로 묶여 있으므로
-    칸을 하나씩, 바로 앞 칸을 이름표로 삼아 검사한다 ('성명' 칸 다음 칸의 이름 찾기)."""
+    칸을 하나씩, 바로 앞 칸을 이름표로 삼아 검사한다 ('성명' 칸 다음 칸의 이름 찾기).
+    머리글 아래로 이어지는 열도 보고, 합친 칸 때문에 열이 어긋나는 것은 본문에서 찾은 이름(names)으로 가린다."""
     out = list(text)
-    prev = None
+    prev, heads = None, {}
     for line in re.finditer(r"[^\n]+", text):
         cells = list(_PREVIEW_CELL.finditer(line.group()))
         # 칸과 칸 밖의 글을 순서대로 나눈다
@@ -261,16 +264,22 @@ def _mask_preview(text: str, opts: MaskOptions, found: list) -> str:
             spans.append(c.span(1))
             pos = c.end()
         spans.append((pos, len(line.group())))
-        for s, e in spans:
-            piece = line.group()[s:e]
+        if not cells:
+            heads = {}
+        kinds = {i: column_kind(c.group(1)) for i, c in enumerate(cells)}
+        for at, (s, e) in enumerate(spans):
+            piece, i = line.group()[s:e], at // 2 if at % 2 else None
             if not piece.strip():
                 continue
-            matches = detect(piece, opts, prev)
+            matches = detect(piece, opts, prev, None if i is None or kinds[i] else heads.get(i))
+            if not matches and piece.strip() in names:
+                matches = [Match("name", 0, len(piece), 0, len(piece), piece)]
             found.extend(matches)
             if matches:
                 base = line.start() + s
                 out[base:base + len(piece)] = mask_text(piece, matches, opts.partial)
             prev = piece.strip()
+        heads.update({i: k for i, k in kinds.items() if k})
     return "".join(out)
 
 
@@ -285,7 +294,7 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions, recheck: bool = Fal
     from .images import ImageMasker, is_image
 
     images = ImageMasker(opts, result, apply=dst is not None)
-    objects = 0
+    objects, names, preview = 0, set(), None
     with zin:
         for info in zin.infolist():
             data = zin.read(info)
@@ -301,21 +310,12 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions, recheck: bool = Fal
                         "암호가 걸린 한글 파일입니다. 한글에서 암호를 해제해 다시 저장한 뒤 시도하세요."
                     ) from None
                 where = "바탕쪽" if is_master else Path(name).stem
-                data = _mask_xml(xml, opts, result, max(result.pages, 1), where)
+                data = _mask_xml(xml, opts, result, max(result.pages, 1), where, names=names)
                 data = _mask_hwpx_attrs(data, opts, result, max(result.pages, 1)).encode("utf-8")
             elif name.lower() == "preview/prvtext.txt":
                 # 미리보기 글에도 본문이 들어 있다. 본문에서 이미 센 것이므로 건수에는 넣지 않고,
-                # 저장 후 재검사(recheck)에서만 남은 것을 센다.
-                for encoding in ("utf-8", "utf-16"):
-                    try:
-                        text = data.decode(encoding)
-                    except UnicodeDecodeError:
-                        continue
-                    found = []
-                    data = _mask_preview(text, opts, found).encode(encoding)
-                    if recheck:
-                        result.findings.extend(Finding(1, m.kind, _preview(m.text), "미리보기 글") for m in found)
-                    break
+                # 저장 후 재검사(recheck)에서만 남은 것을 센다. 본문에서 찾은 이름을 써야 하므로 다 읽은 뒤에 가린다.
+                preview = len(out)
             elif name.lower().startswith("preview/") and name.lower().endswith(".png"):
                 data = _blank_png()  # 첫 쪽이 그대로 찍힌 미리보기 그림은 빈 그림으로 바꾼다
             elif name.lower() == "contents/content.hpf":
@@ -338,6 +338,20 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions, recheck: bool = Fal
             elif is_image(name):
                 data = images(name, data)
             out.append((info, data))
+
+    if preview is not None:
+        info, data = out[preview]
+        for encoding in ("utf-8", "utf-16"):
+            try:
+                text = data.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+            found = []
+            data = _mask_preview(text, opts, found, names).encode(encoding)
+            if recheck:
+                result.findings.extend(Finding(1, m.kind, _preview(m.text), "미리보기 글") for m in found)
+            break
+        out[preview] = (info, data)
 
     if result.pages == 0:
         raise ValueError("한글 파일에서 본문을 찾을 수 없습니다. hwpx 형식이 맞는지 확인하세요.")

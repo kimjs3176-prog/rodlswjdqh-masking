@@ -92,9 +92,18 @@ function check(text){ const s=String(text||''), out=[], put=(at,from,to,why)=>{ 
   each(/(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일(\s*\()([일월화수목금토])(요일)?\)/g, m=>{ const t=real(+m[1],+m[2],+m[3]);
     if(!t) put(m.index,m[0],null,'달력에 없는 날짜입니다.'); else if(WD[t.getDay()]!==m[5]) put(m.index,m[0],m[0].slice(0,m[0].lastIndexOf('('))+`(${WD[t.getDay()]}${m[6]||''})`,`그날은 ${WD[t.getDay()]}요일입니다. 날짜와 요일 가운데 어느 쪽이 맞는지 확인하세요.`); });
   // 시각 — '2시간'은 시각이 아니다
-  each(/(?:(오전|오후)\s*)?(?<!\d)(\d{1,2})시(?!간|[가-힣]*도|기|점|설|범|행|작|장|군)(?:\s*(\d{1,2})분|\s*(반)(?![가-힣]))?/g, m=>{ if(!m[1]&&+m[2]<13&&!m[3]) return;      // '3시'만으로는 오전인지 모른다
-    const to=clock(m[1],m[2],m[4]?30:m[3]); if(to) put(m.index,m[0],to,TIME); });
-  each(/(오전|오후)\s*(\d{1,2}):(\d{2})(?!\d)/g, m=>{ const to=clock(m[1],m[2],m[3]); if(to) put(m.index,m[0],to,TIME); });
+  // 앞 시각에 이어진 끝 시각은 앞 시각보다 늦은 쪽으로 읽는다 (오후 2시~4시 → 16:00, 오전 10시~2시 → 14:00)
+  const RANGE=/^\s*(?:부터\s*)?[~∼〜～–-]?\s*$/, after=(from,h,mi)=>{ const k=[+h,+h+12].find(x=>x<24&&x*60+ +(mi||0)>=from); return +h>23||k==null?'':clock('',k,mi); };
+  const minutes=t=>+t.slice(0,2)*60+ +t.slice(3); let last=null;
+  each(/(?:(오전|오후)\s*)?(?<!\d)(\d{1,2})시(?!간|[가-힣]*도|기|점|설|범|행|작|장|군)(?:\s*(\d{1,2})분|\s*(반)(?![가-힣]))?/g, m=>{ const mi=m[4]?30:m[3], gap=last&&s.slice(last.end,m.index); let to;
+    if(!m[1]&&last&&gap&&RANGE.test(gap)&&+m[2]<13) to=after(last.min,m[2],mi);
+    else if(!m[1]&&+m[2]<13&&!mi) return;      // '3시'만으로는 오전인지 모른다
+    else if(!m[1]&&/^[1-9]$|^1[01]$/.test(m[2])){ put(m.index,m[0],null,'오전인지 오후인지 알 수 없습니다. 확인해 14:30처럼 적으세요.'); return; }
+    else to=clock(m[1],m[2],mi);
+    if(to){ last={min:minutes(to), end:m.index+m[0].length}; put(m.index,m[0],to,TIME); } });
+  each(/(오전|오후)\s*(\d{1,2}):(\d{2})(?!\d)/g, m=>{ const to=clock(m[1],m[2],m[3]); if(!to) return; put(m.index,m[0],to,TIME);
+    const at=m.index+m[0].length, e=s.slice(at).match(/^(\s*(?:부터\s*)?[~∼〜～–-]?\s*)(\d{1,2}):(\d{2})(?!\d)/);
+    if(e&&e[1]&&+e[2]<13){ const end=after(minutes(to),e[2],e[3]); if(end) put(at+e[1].length,`${e[2]}:${e[3]}`,end,TIME); } });
   each(/(\d{1,2}[.:]\)?(?:\d{2})?|\d\)?|\([일월화수목금토]\))([ \t]+[~∼〜～][ \t]*|[~∼〜～][ \t]+)(?=[\d’(])/g, m=>put(m.index+m[1].length,m[2],'~','물결표는 앞말과 뒷말에 붙여 씁니다.'));
   // 금액
   each(/(?<![가-힣\d])(금)\s*(\d[\d,]*)\s*원(?!\s*[(가-힣])/g, m=>{ const v=+m[2].replace(/,/g,''); if(O&&v>0&&v<1e16) put(m.index,m[0],`금${v.toLocaleString('ko-KR')}원(금${O.hanAmount(v)}원)`,'금액은 숫자 뒤 괄호 안에 한글로도 적습니다.'); });

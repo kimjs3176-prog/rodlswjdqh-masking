@@ -57,7 +57,9 @@ _PHONE_LABELED = re.compile(
 
 # 하이픈 앞뒤를 띄운 계좌번호. 연도·규격의 범위(2024 - 2025 - 2026)와 모양이 같아 이름표가 있을 때만 본다
 _ACCOUNT_LABELED = re.compile(
-    rf"(?:계좌|은행|예금|입금|송금)[^\n\d]{{0,20}}(?P<m>(?<!\d)\d{{2,6}}{_SEP}\d{{2,6}}{_SEP}\d{{2,8}}(?:{_SEP}\d{{1,3}})?)(?![\d\-])")
+    rf"(?:계좌|은행|예금|입금|송금)[^\n\d]{{0,20}}(?P<m>(?<!\d)\d{{2,6}}{_SEP}\d{{2,6}}{_SEP}\d{{2,8}}(?:{_SEP}\d{{1,3}})?)(?![\d\-])"
+    r"|계좌\s?번호[^\n\d]{0,20}(?P<m2>(?<!\d)\d{10,16})(?![\d\-])")                    # 붙여 쓴 것은 '계좌번호' 뒤에 있을 때만
+_CARD_LABELED = re.compile(r"카드\s?번호[^\n\d]{0,12}(?P<m>(?<!\d)\d{15,16})(?!\d)")
 
 _PATTERNS: dict[str, re.Pattern[str]] = {
     "rrn": re.compile(
@@ -88,10 +90,14 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 # ---- 이름: '성명', '대표자' 같은 이름표 바로 뒤의 한글 2~4자 ----
+_GAP = r"[ \t\u3000\xa0]{0,8}"                 # 양식에서 폭을 맞추려고 벌려 적은 사이 ('성    명')
 _NAME_LABEL = (
-    r"(?:성\s?명|이\s?름|대표자(?:\s?성명|명)?|대\s?표|담당자(?:\s?성명|명)?|신청인|작성자|보호자|수령인|수취인"
+    rf"(?:성{_GAP}명|이{_GAP}름|대표자(?:\s?성명|명)?|대{_GAP}표|담당자(?:\s?성명|명)?|신청인|작성자|보호자|수령인|수취인"
     r"|예금주|피보험자|계약자|연구책임자|책임자|발명자|출원인|양도인|양수인|본인|위임인|수임인|참석자|면담자)"
 )
+# 이름표에 붙는 말('성명(한글)', '신청인(대표자)')과 앞의 번호('1. 성명', '① 성명'). '담당자(홍길동)' 은 붙는 말이 아니다
+_LABEL_NOTE = r"(?:\s*[(\[]\s*(?:한글|한자|국문|영문|한글\s?성명|실명|본명|성명|대표자|대표|본인|보호자|법정\s?대리인|법인명|기관명|단체명|상호|업체명|직위|소속|서명|날인|인|자필|필수|선택|공동)\s*[)\]])?"
+_LABEL_NO = r"(?:(?:\d{1,2}\s?[.)]|\(\d{1,2}\)|[가-하][.)]|[①-⑳○●□■◦◯·ㆍ•▪*※-])\s*)?"
 # 이름표 뒤에 와도 이름이 아닌 말
 _NOT_NAMES = set("""
 지급액 지급일 강의료 강의비 주소지 고향
@@ -111,11 +117,11 @@ _TITLES = sorted(set("""
 _TITLE = "(?:" + "|".join(_TITLES) + ")"
 _NOT_NAMES |= set(_TITLES)
 _NAME = re.compile(
-    rf"(?<![가-힣]){_NAME_LABEL}(?:\s*{_NAME_LABEL})*(?:\s*{_TITLE})?\s*(?:[:：]\s*|\s+)(?:{_TITLE}\s+)?"
+    rf"(?<![가-힣]){_NAME_LABEL}(?:\s*{_NAME_LABEL})*{_LABEL_NOTE}(?:\s*{_TITLE})?\s*(?:[:：]\s*|\s+)(?:{_TITLE}\s+)?"
     # 이름: 붙여 쓴 2~4자, 또는 한 글자씩 띄어 쓴 3~4자 ('홍 길 동')
     r"(?P<m>[가-힣]{2,4}|[가-힣](?: [가-힣]){2,3})(?![가-힣])"
 )
-_LABEL_ONLY = re.compile(rf"^\s*{_NAME_LABEL}(?:\s*{_NAME_LABEL})*\s*[:：]?\s*$")
+_LABEL_ONLY = re.compile(rf"^\s*{_LABEL_NO}{_NAME_LABEL}(?:\s*{_NAME_LABEL})*{_LABEL_NOTE}\s*[:：]?\s*$")
 _NAME_ONLY = re.compile(rf"^\s*(?:{_TITLE}\s+)?(?P<m>[가-힣]{{2,4}}|[가-힣](?: {{1,3}}[가-힣]){{1,3}}|[김이박최정강조윤장임한오서신권황안송류유홍전고문양손배백허남심노하곽성차주우구민진] {{1,2}}[가-힣]{{2}}|(?:남궁|황보|제갈|사공|선우|독고|서문) {{1,2}}[가-힣]{{1,2}})\s*(?:{_TITLE}\s*)?$")
 
 # ---- 주소: 시·도 + 시·군·구 + 도로명/동 + 번지 ----
@@ -149,22 +155,22 @@ _ADDRESS = re.compile(
 )
 # '주소' 이름표 뒤에는 시·도가 없어도 주소로 본다 (주소: 강남구 테헤란로 152)
 _ADDRESS_LABEL = (
-    r"(?:주\s?소|도로명\s?주소|지번\s?주소|현\s?주소|자택\s?주소|거주지|주거지|실거주지|본\s?적|등록기준지|Address)"
+    rf"(?:주{_GAP}소|도로명\s?주소|지번\s?주소|현\s?주소|자택\s?주소|거주지|주거지|실거주지|본{_GAP}적|등록기준지|Address)"
     r"(?:\s*[(\[][^)\]\n]{0,12}[)\]])?"
 )
 _ADDR_BODY = rf"(?:{_SIDO}\s?)?(?:[가-힣]{{1,6}}[시군구]\s?){{0,2}}(?P<m>{_ROAD}{_DETAIL})"
 _ADDRESS_LABELED = re.compile(rf"(?<![가-힣]){_ADDRESS_LABEL}\s*[:：]?\s*(?P<a>{_ADDR_BODY})", re.IGNORECASE)
-_ADDRESS_LABEL_ONLY = re.compile(rf"^\s*{_ADDRESS_LABEL}\s*[:：]?\s*$", re.IGNORECASE)
+_ADDRESS_LABEL_ONLY = re.compile(rf"^\s*{_LABEL_NO}{_ADDRESS_LABEL}\s*[:：]?\s*$", re.IGNORECASE)
 _ADDRESS_ONLY = re.compile(rf"^\s*(?P<a>{_ADDR_BODY})")
 
 # ---- 생년월일: '생년월일', '생일', '출생' 이름표 앞뒤나 표의 옆 칸에 있는 날짜 ----
 _BIRTH_LABEL = (
-    r"(?:생\s?년\s?월\s?일|생\s?일|출\s?생(?:\s?년\s?월\s?일|\s?일)?|Date\s?of\s?Birth|Birth\s?date|DOB)"
+    rf"(?:생{_GAP}년{_GAP}월{_GAP}일|생{_GAP}일|출\s?생(?:\s?년\s?월\s?일|\s?일)?|Date\s?of\s?Birth|Birth\s?date|DOB)"
     r"(?:\s*[(\[][^)\]\n]{0,12}[)\]]|\s*/\s*[가-힣A-Za-z]{1,6})?"      # '생년월일(만 나이)', '생년월일/성별'
 )
 _DATE = (
     r"(?P<all>"
-    r"(?P<y>'?\d{2}|(?:19|20)\d{2})\s?[.\-/년]\s?(?P<md>\d{1,2}\s?[.\-/월]\s?\d{1,2}\s?일?\.?)"   # 1990.01.01, 1990년 1월 1일
+    r"(?P<y>'?\d{2}|(?:19|20)\d{2})\s{0,3}[.\-/년]\s{0,3}(?P<md>\d{1,2}\s{0,3}[.\-/월]\s{0,3}\d{1,2}\s?일?\.?)"   # 1990.01.01, 1990년 1월 1일
     r"|(?P<y8>(?:19|20)\d{2})(?P<md8>[01]\d[0-3]\d)"                                     # 19900101
     r"|(?P<y6>\d{2})(?P<md6>[01]\d[0-3]\d)"                                               # 900101
     r"|(?P<md2>\d{1,2}\s?월\s?\d{1,2}\s?일)"                                              # 1월 1일 (생일)
@@ -172,7 +178,7 @@ _DATE = (
 )
 _BIRTH = re.compile(rf"(?<![가-힣]){_BIRTH_LABEL}\s*[:：]?\s*{_DATE}", re.IGNORECASE)
 _BIRTH_AFTER = re.compile(rf"(?<![\d]){_DATE}\s*[(\[]\s*(?:생년월일|생일|출생)\s*[)\]]")   # 1990.01.01 (생년월일)
-_BIRTH_LABEL_ONLY = re.compile(rf"^\s*{_BIRTH_LABEL}\s*[:：]?\s*$", re.IGNORECASE)
+_BIRTH_LABEL_ONLY = re.compile(rf"^\s*{_LABEL_NO}{_BIRTH_LABEL}\s*[:：]?\s*$", re.IGNORECASE)
 _BIRTH_ONLY = re.compile(rf"^\s*{_DATE}\s*$")
 
 
@@ -449,7 +455,8 @@ _NOT_PII = [
         r"(?:출원\s?번호|공개\s?번호|공고\s?번호|특허\s?번호|특허\s?등록\s?번호|등록\s?특허"
         r"|과제\s?(?:고유\s?)?번호|문서\s?번호|접수\s?번호|주문\s?번호|계약\s?번호|관리\s?번호|실용신안\s?등록|디자인\s?등록|상표\s?등록|국제\s?출원|우선권\s?주장|법인\s?(?:등록)?\s?번호"
         r"|(?:Application|Patent|Publication|Registration)\s?(?:No|Number))"
-        rf"[\s.:：()\[\]제第호번]{{0,6}}(?:PCT/)?[A-Z]{{0,3}}\d+(?:\s?(?:{HY}|/)\s?\d+)*",
+        # 다음 줄로 이어질 때는 휴대전화·전화·주민등록번호 모양을 빼지 않는다 (빈 '접수번호' 칸 아래에 온 다른 번호)
+        rf"(?:[ \t.:：()\[\]제第호번]{{0,6}}|[\s.:：()\[\]제第호번]{{0,6}}(?!0\d{{1,2}}\s?{HY}?\s?\d{{3,4}}\s?{HY}?\s?\d{{4}}(?!\d)|\d{{6}}\s?{HY}\s?[1-8]\d{{6}}(?!\d)))(?:PCT/)?[A-Z]{{0,3}}\d+(?:\s?(?:{HY}|/)\s?\d+)*",
         re.IGNORECASE,
     ),
     # 같은 줄에 있을 때만, 그리고 휴대전화·주민등록번호·카드번호 모양이 아닐 때만 제외하는 것
@@ -670,8 +677,12 @@ def find_pii(
             add(kind, m.start(), m.end(), m.start(g), m.end(g))
         if kind == "account":
             for m in _ACCOUNT_LABELED.finditer(text):
-                if 10 <= len(re.sub(r"\D", "", m.group("m"))) <= 16 and not any(m.start("m") < e and s < m.end() for s, e in excluded):
-                    add(kind, m.start("m"), m.end(), m.start("m"), m.end())
+                g = "m" if m.group("m") else "m2"
+                if 10 <= len(re.sub(r"\D", "", m.group(g))) <= 16 and not any(m.start(g) < e and s < m.end() for s, e in excluded):
+                    add(kind, m.start(g), m.end(), m.start(g), m.end())
+        if kind == "card":
+            for m in _CARD_LABELED.finditer(text):
+                add(kind, m.start("m"), m.end("m"), m.start("m") + 4, m.end("m") - 4)
         if kind == "phone":
             for m in _PHONE_LABELED.finditer(text):
                 if not any(m.start("m") < e and s < m.end() for s, e in excluded):

@@ -3,7 +3,6 @@
 'use strict';
 
 const COST = { model: null, panel: null, goal: '', keep: false, said: '' };
-let costTimer = null;
 const comma = (v) => (/^\d[\d,]*$/.test(String(v)) ? Number(String(v).replace(/,/g, '')).toLocaleString('ko-KR') : String(v));
 const wonText = (n) => `${n.toLocaleString('ko-KR')}원`;
 
@@ -24,7 +23,7 @@ async function makeSheet(name, body, button) {
     toast(r.opened ? `‘${file}’ 을 만들어 엽니다` : `‘${file}’ 을 저장했지만 열지 못했습니다. 엑셀이 있는지 확인해 주세요`, '폴더 열기', () => api('reveal', { path: r.path }).catch((e) => toast(e.message)));
   } catch (e) { toast(e.message); } finally { button.disabled = false; }
 }
-function saveCost() { clearTimeout(costTimer); costTimer = setTimeout(() => setting('cost_draft', JSON.stringify(COST.model)).catch(() => {}), 500); }
+function saveCost() { settingSoon('cost_draft', () => JSON.stringify(COST.model), 500); }
 function loadCost() {
   try {
     const m = JSON.parse(S.settings.cost_draft || ''), base = Costs.blank(m.type);
@@ -48,7 +47,7 @@ function costPanel(panel) {
     h('div', { class: 'cost-row cost-heads', 'aria-hidden': 'true' }, ['세목', '단위', ...g.heads, '금액(원)', '비고', ''].map((t) => h('span', null, t))),
     m.rows[g.key].map((r, i) => h('div', { class: 'cost-row' }, cell(r, 'name', '세목', ''), cell(r, 'measure', '단위', 'unit', g.measure), cell(r, 'unit', g.heads[0]), cell(r, 'qty', g.heads[1]), cell(r, 'dur', g.heads[2]), cell(r, 'pct', g.heads[3]),
       shown[`${g.key}${i}`] = h('span', { class: 'cost-amount' }), cell(r, 'note', '비고', ''),
-      h('button', { class: 'btn ghost', type: 'button', 'aria-label': `${r.name || g.name} 줄 빼기`, onclick: () => { m.rows[g.key].splice(i, 1); saveCost(); again(); } }, '✕'))),
+      h('button', { class: 'btn ghost', type: 'button', 'aria-label': `${r.name || g.name} 줄 빼기`, onclick: () => { const old = JSON.parse(JSON.stringify(m)); m.rows[g.key].splice(i, 1); saveCost(); again(); undo('줄을 뺐습니다', old); } }, '✕'))),
     h('button', { class: 'linkish', type: 'button', onclick: () => { m.rows[g.key].push(Costs.blankRow()); saveCost(); again(); panel.querySelectorAll('.cost-group')[T.groups.indexOf(g)].querySelector('.cost-row:last-of-type .input').focus(); } }, `+ ${g.name} 줄`));
   const adds = T.adds.map((a) => h('div', { class: 'cost-line' }, h('label', { class: 'cost-rate' }, h('span', null, a.name),
     h('input', { class: 'input num', type: 'text', inputmode: 'decimal', value: m.rates[a.key] ?? '', placeholder: String(Costs.calc({ ...m, rates: {} }).adds.find((x) => x.key === a.key).rate), 'aria-label': `${a.name} 비율(%)`, oninput: (e) => { m.rates[a.key] = e.target.value; changed(); } }), '%'),

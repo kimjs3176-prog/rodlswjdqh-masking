@@ -87,6 +87,8 @@ const tagsOf = (n) => [...new Set((`${n.title}\n${n.body}`.match(/#[0-9A-Za-z가
 
 const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
 const chosung = (text) => [...text].map((ch) => { const c = ch.charCodeAt(0) - 0xAC00; return c >= 0 && c < 11172 ? CHO[Math.floor(c / 588)] : ch; }).join('');
+const JOINED = { ㄳ: 'ㄱㅅ', ㄵ: 'ㄴㅈ', ㄶ: 'ㄴㅎ', ㄺ: 'ㄹㄱ', ㄻ: 'ㄹㅁ', ㄼ: 'ㄹㅂ', ㄽ: 'ㄹㅅ', ㄾ: 'ㄹㅌ', ㄿ: 'ㄹㅍ', ㅀ: 'ㄹㅎ', ㅄ: 'ㅂㅅ' };
+const splitJoined = (w) => { const s = w.replace(/[ㄳㄵㄶㄺㄻㄼㄽㄾㄿㅀㅄ]/g, (c) => JOINED[c]); return [...s].every((ch) => CHO.includes(ch)) ? s : w; };      // 첫소리를 이어 치면 자판이 겹받침으로 붙인다
 function matches(text, query) {                  // 띄어 쓴 낱말이 모두 들어 있는지. 첫소리(ㅎㄱㄷ)·줄표 없는 전화번호로도 찾는다
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
@@ -94,6 +96,7 @@ function matches(text, query) {                  // 띄어 쓴 낱말이 모두 
   let initials = null, digits = null;
   return words.every((w) => {
     if (low.includes(w)) return true;
+    w = splitJoined(w);
     if ([...w].every((ch) => CHO.includes(ch))) { initials ??= chosung(low); if (initials.includes(w)) return true; }
     const num = w.replace(/[\s-]/g, '');
     if (/^\d{3,}$/.test(num)) { digits ??= low.replace(/[\s\-.()]/g, ''); if (digits.includes(num)) return true; }
@@ -157,6 +160,7 @@ async function api(name, body, raw) {
   let data;
   try { data = await response.json(); } catch { throw new Error('처리하지 못했습니다.'); }
   if (!response.ok) throw new Error(data.error || '처리하지 못했습니다.');
+  if (CHANGES.has(name)) windows?.postMessage(1);
   return data;
 }
 function offline(on) {
@@ -179,11 +183,13 @@ function syncNote(id, body) {
 const pending = new Map();                       // 아직 저장하지 않은 고침
 let savedLabel = null;
 function edit(table, rec, values) {              // 화면의 자료를 바로 고치고, 조금 뒤 저장한다
+  const known = Object.fromEntries(Object.keys(values).map((k) => [k, rec[k]]));      // 고치기 전의 값. 다른 창에서 그사이 고쳤는지 프로그램이 견준다
   Object.assign(rec, values, { updated: nowStamp() });
   if (table === 'notes' && 'body' in values) syncNote(rec.id, values.body);
   const key = `${table}:${rec.id}`;
-  const job = pending.get(key) || { table, rec, values: {} };
+  const job = pending.get(key) || { table, rec, values: {}, before: {} };
   Object.assign(job.values, values);
+  job.before = { ...known, ...job.before };
   clearTimeout(job.timer);
   job.timer = setTimeout(() => flush(key), MOBILE ? 120 : 450);   // 휴대폰은 기기 안에 바로 쓰므로 거의 곧바로 저장한다 (앱을 내리면 곧 멈출 수 있다)
   pending.set(key, job);
@@ -202,23 +208,55 @@ function flush(key) {
 }
 async function send(key, job) {
   try {
-    await api('update', { table: job.table, id: job.rec.id, values: job.values });
+    const { kept } = await api('update', { table: job.table, id: job.rec.id, uid: job.rec.uid, values: job.values, before: job.before });
+    if (kept) { S.notes.push(kept); toast('다른 창에서 함께 고친 글이 있어, 그 글을 메모에 따로 남겼습니다', '보기', () => go('notes', kept.id), 12000); }
     if (savedLabel && !pending.size) savedLabel.textContent = '저장됨';
   } catch (e) {
     if (!e.offline) { toast(`저장하지 못했습니다. ${e.message}`); return; }
     const newer = pending.get(key);              // 연결이 끊겼다: 고친 것을 버리지 않고 조금 뒤 다시 보낸다
     if (newer) clearTimeout(newer.timer);
-    const again = { table: job.table, rec: job.rec, values: { ...job.values, ...(newer ? newer.values : {}) } };
+    const again = { table: job.table, rec: job.rec, values: { ...job.values, ...(newer ? newer.values : {}) }, before: { ...(newer ? newer.before : {}), ...job.before } };
     again.timer = setTimeout(() => flush(key), 3000);
     pending.set(key, again);
     if (savedLabel) savedLabel.textContent = '저장하지 못함 · 다시 시도하는 중';
   }
 }
-const flushAll = () => Promise.all([flushInk(), ...[...new Set([...pending.keys(), ...sending.keys()])].map(flush)]);
+// 설정에 적어 두는 초안(산출내역서, 출장 증빙, 글판, 공문)은 조금 모아 저장한다. 창을 닫거나 업데이트할 때는 flushAll 이 바로 보낸다
+const settingsDue = new Map();
+function settingSoon(key, value, ms) {
+  clearTimeout(settingsDue.get(key)?.timer);
+  settingsDue.set(key, { value, timer: setTimeout(() => flushSetting(key), ms) });
+}
+function flushSetting(key) {
+  const due = settingsDue.get(key);
+  if (!due) return null;
+  settingsDue.delete(key);
+  clearTimeout(due.timer);
+  return setting(key, due.value()).catch(() => {});
+}
+const flushAll = () => Promise.all([flushInk(), ...[...settingsDue.keys()].map(flushSetting), ...[...new Set([...pending.keys(), ...sending.keys()])].map(flush)]);
+
+// ---- 창이 둘일 때: 다른 창에서 고치면 이 창의 자료도 새로 읽는다 (휴대폰판은 local.js 가 한다)
+const CHANGES = new Set(['add', 'update', 'delete', 'untrash', 'empty_trash', 'next_meeting', 'ink_set', 'import_contacts', 'merge', 'restore', 'restore_saved']);
+const windows = MOBILE || typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('worknote-pc');
+let staleTimer = null, stale = false;
+async function refresh() {                       // 적던 것이 있거나 창이 열려 있으면 끝날 때까지 미룬다
+  clearTimeout(staleTimer);
+  if (!stale || !S.notes) return;
+  const typing = document.hasFocus() && document.activeElement?.matches('input, textarea, [contenteditable]');
+  if (pending.size || sending.size || typing || $('.scrim') || $('.ink-pad')) { staleTimer = setTimeout(refresh, 1500); return; }
+  stale = false;
+  let fresh;
+  try { fresh = await api('boot'); } catch { return; }
+  if (pending.size) { stale = true; staleTimer = setTimeout(refresh, 1500); return; }
+  for (const table of ['notes', 'contacts', 'meetings', 'actions', 'ink_pages']) S[table] = fresh[table];
+  if (['home', 'notes', 'contacts', 'meetings'].includes(route().page)) render(); else drawNav();
+}
+if (windows) windows.onmessage = () => { stale = true; clearTimeout(staleTimer); staleTimer = setTimeout(refresh, 400); };
 
 const valuesOf = ({ id, created, updated, uid, ...values }) => values;      // 되돌릴 때 새로 넣을 값 (번호와 때는 새로 붙는다)
-async function create(table, values = {}) {
-  const rec = await api('add', { table, values });
+async function create(table, values = {}, more = {}) {
+  const rec = await api('add', { table, values, ...more });
   S[table].push(rec);
   drawNav();
   return rec;
@@ -463,6 +501,7 @@ function homePage() {
     }
     input.value = '';
     toast(said ? said : V.capture === 'tasks' ? '할 일에 넣었습니다' : '메모로 저장했습니다', undo && '적은 그대로 두기', undo);
+    if (route().page !== 'home') return;         // 저장하는 사이 다른 메뉴로 갔다
     homePage();
     $('.capture textarea').focus();
   };
@@ -511,13 +550,15 @@ function calendarBlock(tasks, today) {           // 한 달 달력과, 고른 �
       lines.length > 3 ? h('span', { class: 'ev more' }, `외 ${lines.length - 2}개`) : null);
   };
   const c = cells.find((x) => x.date === V.day) || cells[0];
-  const input = h('input', { class: 'input', type: 'text', placeholder: '이 날까지 할 일을 적고 Enter', 'aria-label': `${dayLabel(c.date)}까지 할 일 넣기` });
+  const input = h('input', { class: 'input', type: 'text', placeholder: '이 날까지 할 일을 적고 Enter', 'aria-label': `${dayLabel(c.date)}까지 할 일 넣기`, value: V.dayText || '', oninput: (e) => { V.dayText = e.target.value; } });
   const add = async (e) => {
     e.preventDefault();
     const task = input.value.trim();
     if (!task || input.disabled) return;
     input.disabled = true;
     try { await create('actions', { meeting_id: 0, task, due: c.date }); } catch (err) { input.disabled = false; toast(`저장하지 못했습니다. ${err.message}`); return; }
+    V.dayText = '';
+    if (route().page !== 'home') return;
     homePage();
     $('.day-list .input')?.focus();
   };
@@ -582,9 +623,10 @@ async function endTask(t) {
   if (!repeat) { edit('actions', t, { done: 1 }); return; }
   let next;                                      // 다음 것이 생긴 뒤에 끝냄으로 바꾼다. 도중에 실패해도 반복이 사라지지 않게
   try {
-    next = await create('actions', { meeting_id: 0, task: t.task, owner: t.owner, repeat, due: Repeat.next(repeat, t.due, ymd(new Date())) });
-  } catch (e) { toast(`끝냈다고 표시하지 못했습니다. ${e.offline ? '프로그램과 연결이 끊겼습니다' : e.message}`, null, null, 6000); if (route().page === 'home') homePage(); return; }
+    next = await create('actions', { meeting_id: 0, task: t.task, owner: t.owner, repeat, due: Repeat.next(repeat, t.due, ymd(new Date())) }, { after: t.id });
+  } catch (e) { stale = !e.offline && !MOBILE; refresh(); toast(`끝냈다고 표시하지 못했습니다. ${e.offline ? '프로그램과 연결이 끊겼습니다' : e.message}`, null, null, 6000); if (route().page === 'home') homePage(); return; }
   edit('actions', t, { done: 1, repeat: '' });   // 반복은 다음 것이 물려받는다
+  flush(`actions:${t.id}`);
   followed.set(t.id, { next, repeat, was: taskNow(next) });
   const off = Office.HOLIDAYS[next.due];
   toast(`끝냈습니다. 다음은 ${dayLabel(next.due)}까지${off ? `입니다. 쉬는 날(${off})이니 기한을 살펴보세요` : ''}`, '되돌리기', () => finish(t, false));
@@ -694,6 +736,7 @@ function noteBoard() {
   const add = async (color) => {
     view.q = ''; view.tag = '';
     const n = await create('notes', { color });
+    if (route().page !== 'notes') return;
     noteBoard();
     const el = $(`.sticky[data-id="${n.id}"]`);
     el?.classList.add('fresh');
@@ -1158,7 +1201,7 @@ function openScrim(box) {
   return scrim;
 }
 function closeScrim() {
-  const scrim = $('.scrim');
+  const scrim = [...document.querySelectorAll('.scrim')].at(-1);      // 겹쳐 열렸으면 맨 위의 것
   if (!scrim) return false;
   scrim.remove();
   if (scrim.opener?.isConnected) scrim.opener.focus();
@@ -1852,20 +1895,7 @@ function docFrame(tool, panel, { options, buttons, row, summary, empty }) {
   panel.addEventListener('drop', async (e) => {
     if (!hasFiles(e)) return;
     e.preventDefault(); drop.classList.remove('over');
-    if (view.running) { toast('처리가 끝난 뒤 넣어 주세요'); return; }
-    const files = [...e.dataTransfer.files], good = files.filter((f) => fits(tool, f.name));
-    if (!good.length) { toast(oldFormat(files.map((f) => f.name)) || (files.length ? `${cfg.word} 파일만 넣을 수 있습니다` : '파일을 받지 못했습니다. 바탕 화면 같은 폴더에 저장한 뒤 넣어 주세요')); return; }
-    toast('파일을 넣는 중…');
-    let found = [];
-    try { found = (await api('doc_locate', { folders: folders(), files: good.map((f) => ({ name: f.name, size: f.size, mtime: f.lastModified })) })).files; } catch (err) { if (err.offline) { toast(err.message); return; } }
-    let copies = 0, folder = '', trouble = '';
-    for (const [i, f] of good.entries()) {        // 위치를 모르면 내용을 받아 사본으로 넣는다
-      if (found[i]) continue;
-      try { const r = await api(`doc_receive?name=${encodeURIComponent(f.name)}&mtime=${f.lastModified}`, null, f); found[i] = r.file; folder = r.folder; copies++; } catch (err) { trouble = `‘${f.name}’: ${err.message}`; }
-    }
-    const added = addDocs(tool, found.filter(Boolean), true), skipped = files.length - good.length;
-    toast([added ? `파일 ${added}개를 넣었습니다` : trouble ? '' : '새로 넣은 파일이 없습니다', added && copies ? `${copies === added ? '' : `그중 ${copies}개는 `}원래 폴더를 알 수 없어 ‘서무비서 받은 파일’ 폴더에 사본을 두었습니다. 결과도 그 폴더에 저장합니다` : '', trouble,
-      skipped ? `다룰 수 없는 파일 ${skipped}개는 뺐습니다` : ''].filter(Boolean).join(' · '), added && copies ? '폴더 열기' : null, added && copies ? () => api('open', { path: folder }).catch((err) => toast(err.message)) : null, copies || skipped || trouble ? 9000 : 0);
+    await takeDropped(tool, [...e.dataTransfer.files]);
     if (list.isConnected) draw(); else view.redraw?.();
   });
 
@@ -2311,8 +2341,16 @@ function openUpdate() {
 
 // ====================================================================== 통합 검색 (Ctrl+K)
 
+function runQuick(a) {                           // 바로 답하기(quick.js)를 골랐을 때
+  const fail = (e) => toast(`넣지 못했습니다. ${e.message}`);
+  const redraw = () => { if (route().page === 'home') homePage(); };
+  if (a.copy) copy(a.copy, `‘${a.copy}’`).catch((e) => toast(e.message));
+  else if (a.company) { Object.assign(V.company, { text: a.company, result: null, error: '' }); go('company'); requestAnimationFrame(() => $('.biz-ask .btn')?.click()); }
+  else if (a.todo) create('actions', { meeting_id: 0, ...a.todo }).then(() => { toast('할 일에 넣었습니다'); redraw(); }).catch(fail);
+  else if (a.note) create('notes', { title: '', body: a.note }).then(() => { toast('메모로 저장했습니다'); redraw(); }).catch(fail);
+}
 function openPalette() {
-  if ($('.palette')) return;
+  if ($('.scrim')) return;                       // 다른 창에 적던 것이 있을 수 있다
   flushAll();
   const commands = [
     ...PAGES.map(([key, label]) => ({ kind: '이동', title: label, run: () => go(key) })),
@@ -2322,41 +2360,43 @@ function openPalette() {
     { kind: '도구', title: '겹치는 연락처 합치기 (중복 정리)', run: () => { go('contacts'); requestAnimationFrame(() => mergeContacts()); } },
     { kind: '이동', title: '포스트잇 판', run: () => { S.settings.note_view = 'board'; setting('note_view', 'board').catch(() => {}); go('notes'); } },
     ...(S.meetings.length ? [{ kind: '이동', title: '지난 회의록', run: () => go('meetings') }] : []),
-    ...(MOBILE ? [] : [{ kind: '도구', title: '한글 작성 도우미 (빠른 실행, 공문, 표, 글 다듬기, 문구)', run: () => go('write') }, { kind: '도구', title: '엑셀 (값 가져오기, 교차 검증, 일괄 계산, 골라내기, 합치기·나누기, 집계표)', run: () => go('excel') }, { kind: '도구', title: '한글 서식', run: () => openTool('forms') }, ...Object.keys(DOC_TOOLS).filter((key) => key !== 'mask').map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, run: () => openTool(key) }))]),
-    ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),
-    ...Object.keys(OFFICE_TABS).map((key) => ({ kind: '도구', title: OFFICE_TABS[key].find, run: () => openOffice(key) })),
-    { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', run: () => openWeekly() },
-    ...(S.dock_ok ? [{ kind: '설정', title: '화면에 붙이기 · 투명도 (패널, 항상 위)', run: openDock }] : []),
+    ...(MOBILE ? [] : [{ kind: '도구', title: '한글 작성 도우미 (빠른 실행, 공문, 표, 글 다듬기, 문구)', words: Quick.WORDS.write, run: () => go('write') }, { kind: '도구', title: '한글 문서 여러 부 만들기 (명단으로 채우기)', words: Quick.WORDS.merge, run: () => { WRITE.tab = 'merge'; go('write'); } }, { kind: '도구', title: '기업조회 (영업 상태, 회사 개요)', words: Quick.WORDS.company, run: () => go('company') }, { kind: '도구', title: '개인정보 가리기 (주민등록번호·전화번호 지우기)', words: Quick.WORDS.mask, run: () => go('mask') }, { kind: '도구', title: '엑셀 (값 가져오기, 교차 검증, 일괄 계산, 골라내기, 합치기·나누기, 집계표)', words: Quick.WORDS.excel, run: () => go('excel') }, { kind: '도구', title: '한글 서식', words: Quick.WORDS.forms, run: () => openTool('forms') }, ...Object.keys(DOC_TOOLS).filter((key) => key !== 'mask').map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, words: Quick.WORDS[key], run: () => openTool(key) }))]),
+    ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', words: Quick.WORDS.dupes, run: () => { V.files.dupes = true; go('files'); } }]),
+    ...Object.keys(OFFICE_TABS).map((key) => ({ kind: '도구', title: OFFICE_TABS[key].find, words: Quick.WORDS[key], run: () => openOffice(key) })),
+    { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', words: Quick.WORDS.weekly, run: () => openWeekly() },
+    ...(S.dock_ok ? [{ kind: '설정', title: '화면에 붙이기 · 투명도 (패널, 항상 위)', words: Quick.WORDS.dock, run: openDock }] : []),
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
     ...(MOBILE ? [] : [
-      { kind: '자료', title: '자료 백업 (내려받기, 다른 곳에도 남기기)', run: openBackup },
+      { kind: '자료', title: '자료 백업 (내려받기, 다른 곳에도 남기기)', words: Quick.WORDS.backup, run: openBackup },
       { kind: '자료', title: '백업에서 되살리기', run: restoreBackup },
-      { kind: '설정', title: '새 버전 확인 (업데이트)', run: openUpdate }]),
-    { kind: '자료', title: '지운 항목 되살리기 (휴지통)', run: openTrash },
-    { kind: '자료', title: MOBILE ? 'PC 와 자료 주고받기' : '휴대폰과 자료 주고받기', run: openTransfer },
+      { kind: '설정', title: '새 버전 확인 (업데이트)', words: Quick.WORDS.update, run: openUpdate }]),
+    { kind: '자료', title: '지운 항목 되살리기 (휴지통)', words: Quick.WORDS.trash, run: openTrash },
+    { kind: '자료', title: MOBILE ? 'PC 와 자료 주고받기' : '휴대폰과 자료 주고받기', words: Quick.WORDS.transfer, run: openTransfer },
     ...(S.meetings.length && !MOBILE ? [{ kind: '설정', title: 'AI 정리 설정 (지난 회의록)', run: () => openAiSettings() }] : []),
   ];
   const find = (q) => {
     if (!q.trim()) return commands;
-    const out = commands.filter((c) => matches(c.title, q));
+    const out = commands.filter((c) => matches(`${c.title} ${c.words || ''}`, q));
     for (const n of sorted.notes()) if (matches(textOf(n, ['title', 'body']), q)) out.push({ kind: '메모', title: noteTitle(n), desc: firstLine(n.body), run: () => go('notes', n.id) });
     for (const c of sorted.contacts()) if (matches(textOf(c, ['name', 'org', 'dept', 'position', 'mobile', 'phone', 'email', 'memo']), q)) out.push({ kind: '연락처', title: c.name || '이름 없음', desc: [c.org, c.dept, c.mobile || c.phone].filter(Boolean).join(' · '), run: () => go('contacts', c.id) });
     for (const m of sorted.meetings()) if (matches(textOf(m, ['title', 'date', 'place', 'attendees', 'agenda', 'content', 'decisions']), q)) out.push({ kind: '회의록', title: m.title || '제목 없는 회의', desc: dayLabel(m.date), run: () => go('meetings', m.id) });
     for (const a of S.actions) if (matches(`${a.task} ${a.owner}`, q)) out.push({ kind: '할 일', title: a.task, desc: [a.owner, a.done ? '완료' : ''].filter(Boolean).join(' · '), run: () => (a.meeting_id ? go('meetings', a.meeting_id) : go('home')) });
+    const quick = Quick.answers(q, ymd(new Date())).filter((a) => !a.company || !MOBILE).map((a) => ({ ...a, run: () => runQuick(a) }));
     out.sort((x, y) => matches(y.title, q) - matches(x.title, q));      // 이름·제목에 맞는 것을 먼저 (나머지 순서는 그대로)
     for (const f of S.forms?.list || []) if (matches(formText(f), q)) out.push({ kind: '서식', title: f.name, desc: f.desc, run: () => { Object.assign(V.forms, { tab: 'forms', q: '', group: '', open: f.file }); go('forms'); } });
     if (!MOBILE) out.push({ kind: '파일', title: `‘${q.trim()}’ 파일 찾기`, desc: '내 PC 에서', run: () => { Object.assign(V.files, { text: q.trim(), hits: [], deep: [], limit: 200 }); go('files'); } });
-    return out.slice(0, 40);
+    return [...quick, ...out].slice(0, 40);
   };
   let found = [], at = 0;
-  const results = h('div', { class: 'results', role: 'listbox' });
-  const input = h('input', { type: 'text', placeholder: MOBILE ? '메모·연락처·할 일을 한 번에 찾기' : '메모·연락처·할 일·서식·파일을 한 번에 찾기', 'aria-label': '통합 검색' });
+  const results = h('div', { class: 'results', role: 'listbox', id: 'palette-results', 'aria-label': '찾은 것' });
+  const input = h('input', { type: 'text', placeholder: MOBILE ? '찾을 말, 또는 30일 뒤 · 1234000 · 할일 금요일까지 회신' : '찾을 말이나 하려는 일, 또는 30일 뒤 · 1234000 · 할일 금요일까지 회신', 'aria-label': '통합 검색', role: 'combobox', 'aria-expanded': 'true', 'aria-autocomplete': 'list', 'aria-controls': 'palette-results' });
   const close = closeScrim;
   const pick = (i) => { const item = found[i]; if (item) { close(); item.run(); } };
   const draw = () => {
-    fill(results, ...found.map((r, i) => h('button', { class: 'result', type: 'button', role: 'option', 'aria-selected': String(i === at), onclick: () => pick(i), onmousemove: () => { if (at !== i) { at = i; draw(); } } },
+    fill(results, ...found.map((r, i) => h('button', { class: 'result', type: 'button', role: 'option', id: `result-${i}`, tabindex: '-1', 'aria-selected': String(i === at), onclick: () => pick(i), onmousemove: () => { if (at !== i) { at = i; draw(); } } },
       h('span', { class: 'kind' }, r.kind), h('span', { class: 't' }, highlight(r.title, input.value)), h('span', { class: 'd' }, r.desc || ''))));
     results.children[at]?.scrollIntoView({ block: 'nearest' });
+    if (found[at]) input.setAttribute('aria-activedescendant', `result-${at}`); else input.removeAttribute('aria-activedescendant');
   };
   input.addEventListener('input', () => { found = find(input.value); at = 0; draw(); });
   input.addEventListener('keydown', (e) => {
@@ -2545,7 +2585,7 @@ function openTransfer() {                        // 휴대폰판 ↔ PC: 옮기�
 
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
-  else if (e.key === 'Escape') { if (!closeScrim() && !closeInkPad() && !closePreview()) closeLayer(); }
+  else if (e.key === 'Escape') { if (!closeScrim() && !closeInkPad() && !closePreview()) (menuCloser || closeLayer)(); }
 });
 $('#palette-open').addEventListener('click', openPalette);
 $('#theme').addEventListener('click', toggleTheme);
@@ -2554,7 +2594,6 @@ $('#restore')?.addEventListener('click', restoreBackup);
 $('#about').addEventListener('click', () => (MOBILE ? openTransfer() : openUpdate()));
 window.addEventListener('beforeunload', (e) => { if (docRunning()) e.preventDefault(); });     // 문서를 처리하는 중일 때 닫으면 묻는다
 window.addEventListener('dragover', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });    // 창 아무 데나 놓아도 파일이 브라우저로 열리지 않게
-window.addEventListener('drop', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });
 $('#transfer').addEventListener('click', openTransfer);
 for (const id of ['#dock', '#dock-mini']) $(id)?.addEventListener('click', openDock);
 $('#trash').addEventListener('click', () => openTrash().catch((e) => toast(e.message)));

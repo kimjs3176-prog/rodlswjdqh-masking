@@ -7,7 +7,6 @@ const WRITE = { tab: '', q: '', group: '', kind: 0, official: null, table: '', m
 const WRITE_TABS = { quick: '빠른 실행', official: '공문', table: '표', merge: '여러 부', text: '글 다듬기', phrases: '문구', marks: '날짜·금액' };
 const writeWide = window.matchMedia('(min-width: 1080px)');
 writeWide.addEventListener('change', () => { if ($('.write')) writePage(); });
-let writeSaving;
 
 const myPhrases = () => { try { const got = JSON.parse(S.settings.my_phrases || '[]'); return Array.isArray(got) ? got.filter((x) => typeof x === 'string') : []; } catch { return []; } };
 const saveMine = (list) => setting('my_phrases', JSON.stringify(list)).catch((e) => toast(e.message));
@@ -15,8 +14,7 @@ const writeMode = () => { const mode = S.settings.write_mode; return ['pad', 'co
 const draftText = () => (WRITE.draft ??= S.settings.write_draft || '');
 function setDraft(text) {
   WRITE.draft = text;
-  clearTimeout(writeSaving);
-  writeSaving = setTimeout(() => setting('write_draft', text).catch(() => {}), 800);
+  settingSoon('write_draft', () => text, 800);
 }
 
 let putting = false;
@@ -278,13 +276,12 @@ function quickPanel(panel) {
 }
 
 // ---------------------------------------------------------------- 공문: 편람의 짜임(관련·본문·항목·붙임·끝)대로
-let officialSaving;
 function officialPanel(panel) {
   const FIELDS = ['to', 'title', 'refs', 'text', 'items', 'files'], from = (k) => Object.fromEntries(FIELDS.map((f) => [f, String(k[f] || '')]));
   const mine = saved('my_official', []).filter((m) => m && typeof m.name === 'string'), kinds = [...Writing.KINDS, ...mine], first = Writing.KINDS.length;
   if (!WRITE.official) { const old = saved('official_draft', {}); WRITE.kind = 0; WRITE.official = from(old.v ? old.v : kinds[0]); }
   if (!kinds[WRITE.kind]) WRITE.kind = 0;
-  const remember = () => { clearTimeout(officialSaving); officialSaving = setTimeout(() => setting('official_draft', JSON.stringify({ v: WRITE.official })).catch(() => {}), 800); };
+  const remember = () => settingSoon('official_draft', () => JSON.stringify({ v: WRITE.official }), 800);
   const v = WRITE.official, out = h('pre', { class: 'write-sheet', tabindex: '0', 'aria-label': '만든 공문' }), notes = h('div', { class: 'write-found', 'aria-live': 'polite' });
   let made;
   const draw = () => {

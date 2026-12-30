@@ -52,6 +52,8 @@ class MaskResult:
     findings: list[Finding] = field(default_factory=list)
     image_only_pages: list[int] = field(default_factory=list)  # 글자가 없는데 OCR 도 못 한 쪽
     ocr_pages: list[int] = field(default_factory=list)         # OCR 로 처리한 쪽
+    unseen_pages: list[int] = field(default_factory=list)      # 글이 있는 쪽인데 붙인 그림은 읽지 못한 쪽
+    seen_pictures: dict = field(default_factory=dict, repr=False)      # 읽어 본 그림 → 찾은 것
     ocr_error: str = ""
     unit: str = "쪽"                          # 엑셀은 "개 시트"
     notes: list[str] = field(default_factory=list)             # 사용자에게 알릴 사항
@@ -123,6 +125,9 @@ def note_unsure(result: MaskResult, opts: "MaskOptions", kind: str | None, text:
 
 
 def _tell_unsure(result: MaskResult) -> MaskResult:
+    if result.unseen_pages:
+        shown = ", ".join(map(str, result.unseen_pages[:10])) + (" 등" if len(result.unseen_pages) > 10 else "")
+        result.notes.append(f"{shown}쪽에 붙인 그림은 글자 인식(OCR)을 하지 않아 검사하지 못했습니다. 신분증·통장 사본이 아닌지 확인하세요.")
     if result.unsure:
         shown = ", ".join(f"{where} ‘{text}’" for where, text in result.unsure[:5])
         rest = f" 외 {len(result.unsure) - 5}곳" if len(result.unsure) > 5 else ""
@@ -182,6 +187,18 @@ def _left_neighbor(texts: list[str], bounds: list, i: int) -> str | None:
 
 class _Flat(fitz.Rect):
     """가로로 쓴 한 줄의 자리. 글자를 지울 때 위아래 줄을 건드리지 않게 가운데만 쓸 수 있다."""
+
+
+_ACTUAL_TEXT = re.compile(rb"/ActualText\s*(?:<[0-9A-Fa-f\s]*>|\((?:\\.|[^\\()])*\))", re.S)
+
+
+def _drop_actual_text(page: fitz.Page) -> None:
+    """그리기 명령에 적힌 대체 글을 지운다. 보이는 글자를 지워도 복사용 글로 남는다."""
+    doc = page.parent
+    for xref in {*page.get_contents(), *(x[0] for x in page.get_xobjects())}:
+        data = doc.xref_stream(xref) or b""
+        if b"/ActualText" in data:
+            doc.update_stream(xref, _ACTUAL_TEXT.sub(b"", data))
 
 
 def _redact(page: fitz.Page, rects: list[fitz.Rect], color) -> None:
@@ -385,6 +402,27 @@ def _in_widget(match, rects: list[fitz.Rect], widgets: list[tuple[fitz.Rect, str
     )
 
 
+def _pictures(page: fitz.Page) -> list[tuple[fitz.Rect, bytes]]:
+    """글이 있는 쪽에서 글자를 읽어 볼 만한 그림의 자리와 내용값. 작은 아이콘과 가는 띠는 뺀다."""
+    out = []
+    for info in page.get_image_info(hashes=True):
+        box = fitz.Rect(info["bbox"]) & page.rect
+        if min(info["width"], info["height"]) >= 80 and min(box.width, box.height) >= 40 and abs(box) >= 0.03 * abs(page.rect):
+            out.append((box, info["digest"]))
+    return out
+
+
+def _read_picture(page: fitz.Page, box: fitz.Rect, opts: MaskOptions):
+    """쪽에서 그림이 놓인 자리만 그려 글자를 인식한다. 자리는 그림의 왼쪽 위 기준."""
+    scale = 72 / ocr.DPI
+    pix = page.get_pixmap(clip=box, dpi=ocr.DPI, annots=False)
+    with fitz.open() as doc:
+        sheet = doc.new_page(width=pix.width * scale, height=pix.height * scale)
+        sheet.insert_image(sheet.rect, pixmap=pix)
+        shift = (pix.x * scale - box.x0, pix.y * scale - box.y0) * 2
+        return [(m, [fitz.Rect(r) + shift for r in rects]) for m, rects in _hits(sheet, opts, ocr.ocr_textpage(sheet))]
+
+
 def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
     """쪽에서 가릴 곳을 찾는다. 스캔 쪽은 OCR 로 찾고 result 에 기록한다."""
     number = page.number + 1
@@ -411,6 +449,27 @@ def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
                     hits.append((m, rects))
             has_text = True
 
+    elif has_text:
+        # 글이 있는 쪽에 붙인 신분증·통장 사본: 그 그림만 인식한다. 쪽마다 되풀이되는 그림(로고)은 한 번만
+        for box, digest in _pictures(page):
+            if not opts.ocr or result.ocr_error:
+                if number not in result.unseen_pages:
+                    result.unseen_pages.append(number)
+                continue
+            key = (digest, round(box.width), round(box.height), page.rotation)
+            if key not in result.seen_pictures:
+                try:
+                    result.seen_pictures[key] = _read_picture(page, box, opts)
+                except Exception as exc:
+                    result.ocr_error = str(exc) or type(exc).__name__
+                    continue
+            if number not in result.ocr_pages:
+                result.ocr_pages.append(number)
+            for m, areas in result.seen_pictures[key]:
+                rects = [r + (box.x0, box.y0, box.x0, box.y0) for r in areas]
+                if not any(r.intersects(x) for r in rects for _, old in hits for x in old):
+                    hits.append((m, rects))
+
     for kind, text, _, _ in passed:
         note_unsure(result, opts, kind, text, f"{number}쪽", detect(text, opts, None, kind))
     result.form_labels += [(page.number, r) for r in forms[known:]]
@@ -419,12 +478,12 @@ def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
     return hits
 
 
-def _reveal(doc: fitz.Document) -> dict[int, tuple[fitz.Rect, fitz.Matrix]]:
+def _reveal(doc: fitz.Document) -> dict[int, tuple[str, fitz.Matrix]]:
     """숨은 글도 찾고 지울 수 있게 한다.
 
     - 꺼 둔 레이어(선택적 내용)를 모두 켠다 (화면에만 켜지고 파일의 기본 설정은 바뀌지 않음)
     - 잘라 낸 영역(CropBox) 밖의 글도 보이도록 쪽 영역을 MediaBox 전체로 넓힌다
-    돌려주는 값: {쪽 번호: (원래 CropBox, 원래 좌표 → 넓힌 좌표 변환)}. _restore 로 되돌린다.
+    돌려주는 값: {쪽 번호: (파일에 적힌 CropBox, 원래 좌표 → 넓힌 좌표 변환)}. _restore 로 되돌린다.
     """
     try:
         for config in doc.layer_ui_configs():
@@ -435,20 +494,19 @@ def _reveal(doc: fitz.Document) -> dict[int, tuple[fitz.Rect, fitz.Matrix]]:
     state = {}
     for page in doc:
         crop, media = page.cropbox, page.mediabox
-        if crop == media:
+        kept = doc.xref_get_key(page.xref, "CropBox")
+        if crop == media and kept[0] == "null":
             continue
-        try:
-            page.set_cropbox(media)
-        except Exception:
-            continue
-        # 글자 좌표는 (회전 전) CropBox 왼쪽 위 기준이므로 넓히면 그만큼 옮겨진다
-        state[page.number] = (crop, fitz.Matrix(1, 0, 0, 1, crop.x0 - media.x0, crop.y0 - media.y0))
+        # 라이브러리로 고치면 종이(MediaBox)보다 조금 큰 CropBox 를 되돌리지 못하므로 적힌 값을 바로 바꾼다
+        doc.xref_set_key(page.xref, "CropBox", "[%g %g %g %g]" % tuple(media))
+        # 글자 좌표는 (회전 전) 보이는 영역의 왼쪽 위 기준이므로 넓히면 그만큼 옮겨진다. crop 의 세로는 종이 위쪽에서 잰 값이다
+        state[page.number] = (kept[1], fitz.Matrix(1, 0, 0, 1, max(0, crop.x0 - media.x0), max(0, crop.y0)))
     return state
 
 
-def _restore(doc: fitz.Document, state: dict[int, tuple[fitz.Rect, fitz.Matrix]]) -> None:
+def _restore(doc: fitz.Document, state: dict[int, tuple[str, fitz.Matrix]]) -> None:
     for number, (crop, _) in state.items():
-        doc[number].set_cropbox(crop)
+        doc.xref_set_key(doc.page_xref(number), "CropBox", crop)
 
 
 def _to_revealed(state, number: int, rects) -> list[fitz.Rect]:
@@ -521,6 +579,7 @@ def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply
                     record(n, f"{n}쪽 메모", matches)
                     changed[key] = masked
             if apply and changed:
+                doc.xref_set_key(annot.xref, "RV", "null")            # 꾸밈까지 적은 같은 글
                 annot.set_info(**changed)
                 try:
                     annot.update()
@@ -536,6 +595,8 @@ def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply
                 if matches:
                     record(n, f"{n}쪽 입력 칸", matches)
                     widget.field_value, changed = masked, True
+                    if apply:
+                        _set_field_key(doc, widget.xref, "RV", "null")
             # 칸에 마우스를 올리면 보이는 설명
             matches, masked = _mask_value(widget.field_label or "", opts)
             if matches:
@@ -563,7 +624,7 @@ def _doc_extras(doc: fitz.Document, opts: MaskOptions, result: MaskResult, apply
             # 쪽 축소 그림에는 가리기 전의 모습이 그대로 들어 있다
             doc.xref_set_key(page.xref, "Thumb", "null")
         for link in page.get_links():
-            matches, _ = _mask_value(link.get("uri") or "", opts)
+            matches, _ = _mask_value(link.get("uri") or link.get("file") or "", opts)
             if matches:
                 record(n, f"{n}쪽 링크", matches)
                 if apply:
@@ -747,6 +808,8 @@ def mask_pdf(
                     not _all_covered(r, rects) for _, r in _scan_page(page, sure, scratch)
                 )
 
+        for page in doc:
+            _drop_actual_text(page)
         _restore(doc, state)
         if opts.clear_metadata:
             doc.set_metadata({})

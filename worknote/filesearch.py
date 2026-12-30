@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Iterator
 
 from .hwp import hwp_text
-from .store import _CHOSUNG, chosung
+from .store import _CHOSUNG, chosung, split_joined
 
 # 화면의 '종류' 목록
 TYPES: dict[str, tuple[str, ...]] = {
@@ -112,8 +112,8 @@ class Matcher:
                 self.exclude.append(word[1:])
             elif "*" in word or "?" in word:
                 self.wild.append(re.compile(fnmatch.translate(word.replace("[", "[[]"))))     # [붙임1]* 의 [ 는 글자 그대로
-            elif all(ch in _CHOSUNG for ch in word):
-                self.initials.append(word)
+            elif all(ch in _CHOSUNG for ch in split_joined(word)):
+                self.initials.append(split_joined(word))
             else:
                 self.plain.append(word)
 
@@ -330,6 +330,7 @@ class Index:
         self.built_at = 0.0
         self.progress = Progress()
         self.gone: set[str] = set()         # 색인을 만든 뒤 지운 파일
+        self._moves: list[str] = []      # 다시 훑는 동안 옮긴 파일. 새 목록에도 옮겨 적는다
         self._lock = threading.Lock()
         self._initials_lock = threading.Lock()
 
@@ -345,6 +346,7 @@ class Index:
             self.progress.stop.set()            # 폴더가 바뀌어 하던 것을 버린다
             self.progress = progress = Progress()
             self.folders, self.building = folders, True
+            self._moves = []
             if changed:
                 self.entries, self.dirs = [], []
         threading.Thread(target=self._build, args=(folders, progress, changed), daemon=True).start()
@@ -366,6 +368,8 @@ class Index:
             self.entries, self.dirs = entries, dirs
             self.building, self.built_at = False, time.time()
             self.gone = {p for p in self.gone if not os.path.exists(p)}
+            for new in self._moves:
+                self._put(new)
 
     def forget(self, paths) -> None:
         """지운 파일은 폴더를 다시 훑기 전에도 나오지 않게 한다."""
@@ -375,13 +379,17 @@ class Index:
     def moved(self, old: str, new: str) -> None:
         """옮긴 파일은 폴더를 다시 훑기 전에도 새 자리로 나오게 한다."""
         with self._lock:
-            back = new in self.gone             # 되돌린 것: 원래 줄이 다시 보이기만 하면 된다
             self.gone = (self.gone - {new}) | {old}
-            folder, name = os.path.split(new)
-            inside = any(folder == f or folder.startswith(f.rstrip(os.sep) + os.sep) for f in self.folders)
-            if back or not inside:
-                return
-            st = os.stat(new)
+            if self.building:
+                self._moves.append(new)
+            self._put(new)
+
+    def _put(self, path: str) -> None:
+        """목록에 없으면 한 줄 더한다 (되돌린 것은 원래 줄이 남아 있기도 하다). 잠근 채로 부른다."""
+        folder, name = os.path.split(path)
+        inside = any(folder == f or folder.startswith(f.rstrip(os.sep) + os.sep) for f in self.folders)
+        if inside and os.path.exists(path) and not any(e[1] == name and self.dirs[e[2]] == folder for e in self.entries):
+            st = os.stat(path)
             self.dirs.append(folder)
             self.entries.append((_norm(name), name, len(self.dirs) - 1, st.st_size, st.st_mtime, os.path.splitext(name)[1].lower()))
 

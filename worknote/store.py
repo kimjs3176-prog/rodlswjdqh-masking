@@ -49,6 +49,7 @@ CONTACT_CSV = [
 
 TRASH_DAYS = 30         # 지운 항목을 휴지통에 두는 날수
 AUTO_BACKUPS = 7        # 날마다 남기는 자동 백업을 이만큼만 둔다
+COPIES = 10                       # '합치기 전'·'복원 전' 사본은 저마다 이만큼까지
 _CHOSUNG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
 
 
@@ -71,6 +72,15 @@ def _after(stamp: str) -> str:
         return f"{datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S') + timedelta(seconds=1):%Y-%m-%d %H:%M:%S}"
     except (ValueError, OverflowError):
         return ""
+
+
+_JOINED = str.maketrans({"ㄳ": "ㄱㅅ", "ㄵ": "ㄴㅈ", "ㄶ": "ㄴㅎ", "ㄺ": "ㄹㄱ", "ㄻ": "ㄹㅁ", "ㄼ": "ㄹㅂ", "ㄽ": "ㄹㅅ", "ㄾ": "ㄹㅌ", "ㄿ": "ㄹㅍ", "ㅀ": "ㄹㅎ", "ㅄ": "ㅂㅅ"})
+
+
+def split_joined(word: str) -> str:
+    """첫소리를 이어 치면 자판이 겹받침으로 붙인다 (ㄱㅅ → ㄳ). 닿소리만 적은 말이면 다시 뗀다."""
+    parts = word.translate(_JOINED)
+    return parts if all(ch in _CHOSUNG for ch in parts) else word
 
 
 def chosung(text: str) -> str:
@@ -128,6 +138,7 @@ def matches(row: dict, query: str) -> bool:
     for word in words:
         if word in text:
             continue
+        word = split_joined(word)
         if all(ch in _CHOSUNG for ch in word):
             initials = initials if initials is not None else chosung(text)
             if word in initials:
@@ -392,15 +403,11 @@ class Store:
                 if m := self.get("meetings", meeting_id):
                     self._bury(f"ink:{m['uid']}", "inks", now())
 
-    def ink_pages(self) -> dict[int, int]:
-        """손글씨가 있는 회의록과 그 쪽 수."""
-        out = {}
-        for r in self.db.execute("SELECT meeting_id, data FROM inks"):
-            try:
-                out[r["meeting_id"]] = len(json.loads(r["data"]).get("pages") or [])
-            except (ValueError, AttributeError):
-                pass
-        return out
+    def ink_pages(self, meeting_id: int | None = None) -> dict[int, int]:
+        """손글씨가 있는 회의록과 그 쪽 수. 손글씨를 다 풀지 않고 데이터베이스가 센다 (쌓이면 수십 MB 가 된다)."""
+        rows = self.db.execute("SELECT meeting_id, CASE WHEN json_valid(data) THEN json_array_length(data, '$.pages') END AS pages FROM inks"
+                               + (" WHERE meeting_id = ?" if meeting_id is not None else ""), [] if meeting_id is None else [meeting_id])
+        return {r["meeting_id"]: r["pages"] for r in rows if r["pages"] is not None}
 
     def next_meeting(self, meeting_id: int, when: str) -> int:
         """이 회의를 이어 다음 회의를 만든다: 이름·장소·참석자를 옮기고, 끝내지 못한 할 일은 새 회의로 넘긴다."""
@@ -425,7 +432,7 @@ class Store:
         for label, key in (("안건", "agenda"), ("회의 내용", "content"), ("결정 사항", "decisions")):
             if (m[key] or "").strip():
                 lines += ["", f"■ {label}", m[key].strip()]
-        pages = self.ink_pages().get(meeting_id, 0)
+        pages = self.ink_pages(meeting_id).get(meeting_id, 0)
         if pages:
             lines += ["", f"■ 손글씨 메모 {pages}쪽 (서무비서에 그림으로 있음)"]
         todo = self.actions(meeting_id)
@@ -823,6 +830,8 @@ class Store:
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / f"{label}_{datetime.now():%Y%m%d_%H%M%S}.db"
         self.backup(target)
+        for old in sorted(folder.glob(f"{label}_????????_??????.db"))[:-COPIES]:
+            old.unlink(missing_ok=True)
         return target
 
     def backups(self) -> list[dict]:

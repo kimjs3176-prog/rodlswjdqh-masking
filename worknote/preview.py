@@ -57,12 +57,15 @@ def _pil():
 
 def _fit(data: bytes, width: int) -> tuple[str, bytes]:
     """그림을 화면에 맞는 크기의 PNG·JPEG 로 바꾼다. Pillow 가 없거나 못 읽으면 PreviewError."""
+    from .imageedit import eight_bit
+
     Image = _pil()
     if Image is None:
         raise PreviewError("이 그림 형식은 미리 볼 수 없습니다.")
     try:
         with Image.open(io.BytesIO(data)) as img:
             img.seek(0)
+            img = eight_bit(img)
             img.thumbnail((width, width * 4))
             alpha = img.mode in ("RGBA", "LA", "P")
             img = img.convert("RGBA" if alpha else "RGB")
@@ -137,6 +140,7 @@ def _sheets(path: str) -> list[dict] | None:
         sheets = []
         for ws in wb.worksheets[:MAX_SHEETS]:
             rows, more = [], False
+            ws.reset_dimensions()              # 크기를 A1 로 잘못 적어 둔 파일(카드사 내려받기)이 있다
             for row in ws.iter_rows(max_col=MAX_COLS, values_only=True):
                 if len(rows) >= MAX_ROWS:
                     more = True

@@ -40,11 +40,13 @@ def _jpeg(img, quality: int = 88) -> bytes:
 def _photo(data: bytes) -> bytes:
     from PIL import Image, ImageOps
 
+    from .imageedit import eight_bit
+
     try:
         with Image.open(io.BytesIO(data)) as opened:
             if opened.width * opened.height > 120_000_000:
                 raise ReceiptError("사진이 너무 큽니다. 크기를 줄여 다시 넣어 주세요.")
-            img = ImageOps.exif_transpose(opened)
+            img = eight_bit(ImageOps.exif_transpose(opened))
             if img.mode in ("RGBA", "LA", "P"):
                 img = img.convert("RGBA")
                 img = Image.alpha_composite(Image.new("RGBA", img.size, "white"), img)

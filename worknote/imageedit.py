@@ -42,6 +42,15 @@ def _box(step: dict, img) -> tuple[int, int, int, int]:
     return x0, y0, max(x0 + 1, min(img.width, math.ceil(max(a, c) * img.width))), max(y0 + 1, min(img.height, math.ceil(max(b, d) * img.height)))
 
 
+def eight_bit(img):
+    """한 점에 16비트인 흑백(스캐너)을 8비트로. 그대로 바꾸면 하얗게 뭉개진다."""
+    if img.mode != "I" and not img.mode.startswith("I;16"):
+        return img
+    img = img.convert("I")
+    top = img.getextrema()[1]
+    return img.point(lambda v: v * (1 if top < 256 else 1 / 16 if top < 4096 else 1 / 257)).convert("L")
+
+
 def load(path: str, side: int = 0):
     """바로 세운 그림(RGB, 비치는 곳이 있으면 RGBA)과 원래 크기. side 가 있으면 긴 변을 그만큼으로 줄인다."""
     from PIL import Image, ImageOps
@@ -57,6 +66,7 @@ def load(path: str, side: int = 0):
             img = ImageOps.exif_transpose(src)
             if (img.width > img.height) != (full[0] > full[1]):
                 full = full[::-1]
+            img = eight_bit(img)
             clear = img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info
             img = img.convert("RGBA" if clear else "RGB")
     except Exception as e:                      # noqa: BLE001 — 깨진 그림은 종류마다 다른 오류를 낸다

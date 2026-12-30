@@ -4,9 +4,8 @@
 
 const RECEIPT = { doc: null, files: [], seen: new Set(), poll: null, pick: '', list: null, merge: true };
 const RECEIPT_MAX = 14 * 1024 * 1024;            // 한 번에 보낼 수 있는 크기
-let receiptTimer = null;
 const receiptRow = (more = {}) => ({ date: '', content: '', kind: '교통비', amount: 0, end: '', file: '', check: false, others: [], ...more });
-function saveReceipts() { clearTimeout(receiptTimer); receiptTimer = setTimeout(() => setting('receipt_draft', JSON.stringify(RECEIPT.doc)).catch(() => {}), 500); }
+function saveReceipts() { settingSoon('receipt_draft', () => JSON.stringify(RECEIPT.doc), 500); }
 function loadReceipts() {
   const doc = { user: '', dept: '', region: '', purpose: '', rows: [], links: {}, handled: [] };       // handled: 줄에 넣은 적이 있는 사진. 줄을 뺐어도 다시 켰을 때 또 넣지 않는다
   try {
@@ -181,6 +180,7 @@ function receiptPanel(panel) {
     }).catch(() => {});
   }
   RECEIPT.paste = addFiles;
+  if (RECEIPT.incoming) { const files = RECEIPT.incoming; RECEIPT.incoming = null; addFiles(files); }      // 창에 놓은 영수증 (drophub.js)
 }
 window.addEventListener('paste', (e) => {
   if (!RECEIPT.panel?.isConnected) return;

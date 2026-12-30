@@ -38,6 +38,10 @@ MAX_BODY = 20 * 1024 * 1024
 MAX_RECEIVE = 300 * 1024 * 1024             # 끌어다 놓은 파일 하나
 MAX_RESTORE = 1024 * 1024 * 1024              # 백업 파일은 손글씨가 쌓이면 수백 MB 가 된다. 프로그램이 만든 백업은 언제나 되돌릴 수 있어야 한다
 MAX_MOVE = 200 * 1024 * 1024                  # 옮기기 파일은 손글씨까지 전부 들어 있어 더 크게 받는다
+# 두 창에서 함께 고쳤을 때 잃으면 안 되는 글과 그 이름
+KEEP_TEXT = {"notes": {"title": "제목", "body": "내용"}, "actions": {"task": "할 일", "owner": "담당"},
+             "contacts": {"name": "이름", "org": "소속", "dept": "부서", "position": "직위", "mobile": "휴대전화", "phone": "전화", "email": "이메일", "memo": "메모"},
+             "meetings": {"title": "회의명", "place": "장소", "attendees": "참석자", "agenda": "안건", "content": "회의 내용", "decisions": "결정 사항"}}
 QUERY_BODY = {"excel_save", "excel_keep"}                     # 파일 내용은 그대로, 나머지 값은 주소로 받는 기능
 RAW_BODY = {"import_contacts", "restore", "merge"}      # JSON 이 아니라 파일 내용을 그대로 받는 기능
 PERIOD_DAYS = {"today": 1, "week": 7, "month": 31, "year": 366}
@@ -152,15 +156,38 @@ class Api:
     def do_add(self, body):
         table = self._table(body)
         with self.lock:
+            if body.get("after") and table == "actions":        # 반복하는 일을 끝내며 다음 것을 넣는다. 두 창에서 끝내도 하나만 생기게
+                done = self.store.get(table, int(body["after"]))
+                if done is None or done["done"]:
+                    raise ApiError("다른 창에서 이미 끝내거나 지운 일입니다.")
             return self.store.get(table, self.store.add(table, **self._values(table, body)))
 
     def do_update(self, body):
         table = self._table(body)
         with self.lock:
-            if self.store.get(table, int(body["id"])) is None:
+            row = self.store.get(table, int(body["id"]))
+            if row is None:
                 raise ApiError("이미 지워진 항목입니다.")
-            self.store.update(table, int(body["id"]), **self._values(table, body))
-            return self.store.get(table, int(body["id"]))
+            if body.get("uid") and body["uid"] != row["uid"]:      # 다른 창에서 백업을 되살려 번호가 다른 항목을 가리킨다
+                raise ApiError("다른 창에서 자료가 바뀌었습니다. 적은 글을 복사해 두고 이 창을 다시 열어 주세요.")
+            values = self._values(table, body)
+            kept = self._keep_other(table, row, values, body.get("before"))
+            self.store.update(table, int(body["id"]), **values)
+            return {**self.store.get(table, int(body["id"])), **({"kept": kept} if kept else {})}
+
+    def _keep_other(self, table: str, row: dict, values: dict, before) -> dict | None:
+        """이 창이 알던 글(before)과 저장된 글이 다르면 다른 창에서 그사이 고친 것이다. 덮기 전에 그 글을 새 메모로 남긴다."""
+        lost = {}
+        for key, was in before.items() if isinstance(before, dict) else ():
+            old, new = row.get(key), values.get(key)
+            if key in KEEP_TEXT.get(table, {}) and isinstance(old, str) and isinstance(new, str) and isinstance(was, str) \
+                    and old.strip() and old != was and format_phone(was) != old and old.strip() not in new:
+                lost[key] = old
+        if not lost:
+            return None
+        names, title = KEEP_TEXT[table], str(row.get("title") or row.get("name") or row.get("task") or "").strip()[:40]
+        text = lost["body"] if list(lost) == ["body"] else "\n".join(f"{names[k]}: {v}" for k, v in lost.items())
+        return self.store.get("notes", self.store.add("notes", title=f"다른 창에서 고친 내용{f' ({title})' if title else ''}", body=text, color="orange"))
 
     def do_delete(self, body):
         table = self._table(body)
@@ -181,7 +208,7 @@ class Api:
                 raise ApiError(str(e)) from None
             return {"table": table, "rec": self.store.get(table, new_id),
                     "actions": self.store.actions(new_id) if table == "meetings" else [],
-                    "ink_pages": self.store.ink_pages().get(new_id, 0) if table == "meetings" else 0}
+                    "ink_pages": self.store.ink_pages(new_id).get(new_id, 0) if table == "meetings" else 0}
 
     def do_empty_trash(self, body):
         with self.lock:
@@ -274,7 +301,7 @@ class Api:
             if self.store.get("meetings", int(body["id"])) is None:
                 raise ApiError("이미 지워진 회의록입니다.")
             self.store.set_ink(int(body["id"]), data)
-            return {"pages": self.store.ink_pages().get(int(body["id"]), 0)}
+            return {"pages": self.store.ink_pages(int(body["id"])).get(int(body["id"]), 0)}
 
     def do_organize(self, body):
         """적은 글을 규칙으로 나눈다 (인터넷을 쓰지 않음)."""
@@ -1133,7 +1160,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, data, status: int = 200) -> None:
-        self._send(status, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        try:
+            out = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:              # 깨진 글자가 든 파일 이름. \u 로 적으면 화면이 그대로 돌려보낼 수 있다
+            out = json.dumps(data).encode("ascii")
+        self._send(status, out, "application/json; charset=utf-8")
 
     def _allowed(self, token: str) -> bool:
         """이 서버 주소로 직접 온 요청이고 암호가 맞는지. (다른 사이트가 주소를 속여 부르는 것을 막는다)"""

@@ -22,7 +22,7 @@ from .patterns import mask_text
 SUFFIXES = (".docx", ".docm", ".pptx", ".pptm")
 
 _WORD_PARTS = [
-    (re.compile(r"word/document\.xml$"), "본문"),
+    (re.compile(r"word/document\d*\.xml$"), "본문"),
     (re.compile(r"word/header\d*\.xml$"), "머리글"),
     (re.compile(r"word/footer\d*\.xml$"), "바닥글"),
     (re.compile(r"word/footnotes\.xml$"), "각주"),
@@ -140,7 +140,7 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
     from .images import ImageMasker, is_image
 
     images = ImageMasker(opts, result, apply=dst is not None)
-    embeds = 0
+    embeds, people = 0, set()
     with zin:
         names = zin.namelist()
         if not any(n.startswith(("word/", "ppt/")) for n in names):
@@ -156,7 +156,7 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
                 where, number = part if part is not None else (extra, 1)
                 tags = ("t", "delText", "instrText", "text")
                 xml = data.decode("utf-8")
-                xml = _mask_xml(xml, opts, result, number or 1, where, tags)
+                xml = _mask_xml(xml, opts, result, number or 1, where, tags, people)
                 data = _mask_attrs(xml, opts, result, number or 1).encode("utf-8")
             elif name.endswith(".xml") and name.startswith(("word/", "ppt/")):
                 # 설정(문서 변수)·메모 작성자 목록 등: 속성만 검사한다
@@ -194,6 +194,10 @@ def _process(src: Path, dst: Path | None, opts: MaskOptions) -> MaskResult:
                 embeds += 1
             out.append((info, data))
 
+    for i, (info, data) in enumerate(out):          # 차트의 가로축에 따로 저장된 이름. 본문이나 표에서 찾은 것과 같으면 가린다
+        if people and "/charts/chart" in info.filename and info.filename.endswith(".xml"):
+            out[i] = info, re.sub(r"(<(?:\w+:)?v>)([^<]+)(?=</(?:\w+:)?v>)", lambda m: m[1] + (
+                "*" * len(m[2]) if html.unescape(m[2]).strip() in people else m[2]), data.decode("utf-8")).encode("utf-8")
     images.notes()
     if embeds:
         result.notes.append(f"문서에 붙여 넣은 개체(엑셀 표 등) {embeds}개는 검사하지 않았습니다.")

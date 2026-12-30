@@ -168,6 +168,7 @@ class _Walker:
     def __init__(self, wb, opts: MaskOptions, result: MaskResult, apply: bool, values=None):
         self.wb, self.opts, self.result, self.apply = wb, opts, result, apply
         self.heads: dict[int, tuple[str, int]] = {}       # 열 번호 → 위쪽에 있는 '생년월일'·'연락처' 같은 머리글
+        self.changed: dict[str, str] = {}     # 가린 칸의 원래 글 → 가린 글. 차트에 저장된 사본을 고칠 때 쓴다
         self.values = values                  # 수식의 저장된 결과를 읽기 위한 같은 문서
         self.formulas = 0
 
@@ -189,6 +190,15 @@ class _Walker:
                         new = self.text(value, no, f"{ws.title} 드롭다운·입력 규칙")
                         if self.apply and new != value:
                             setattr(dv, attr, new)
+            for area in list(ws.conditional_formatting):
+                for rule in area.rules:
+                    formula = [self.text(f, no, f"{ws.title} 조건부 서식") if isinstance(f, str) else f for f in rule.formula]
+                    if self.apply:
+                        rule.formula = formula
+                    if isinstance(rule.text, str):
+                        new = self.text(rule.text, no, f"{ws.title} 조건부 서식")
+                        if self.apply and new != rule.text:
+                            rule.text = new
             pivots = getattr(ws, "_pivots", [])
             if pivots:
                 if self.apply:
@@ -452,6 +462,7 @@ class _Walker:
                 note_unsure(self.result, self.opts, column, value, where, _find(value, self.opts, prev, column))
             if self.apply and new != value:
                 cell.value = new
+                self.changed[value.strip()] = new
             if cell.data_type != "f":
                 name = value.strip()
                 kind = column_kind(name)
@@ -534,7 +545,7 @@ _NODE = re.compile(r"(<(?:\w+:)?(t|v)(?:\s[^>]*)?>)([^<]+)(</(?:\w+:)?\2>)")
 _TARGET = re.compile(r'(Target=")([^"]*)(")')
 
 
-def _mask_part(name: str, xml: str, opts: MaskOptions, result: MaskResult) -> str:
+def _mask_part(name: str, xml: str, opts: MaskOptions, result: MaskResult, changed: dict[str, str] | None = None) -> str:
     """openpyxl 이 손대지 않는 부분: 차트 제목·축 이름·저장된 값, 외부 연결의 저장된 값·경로."""
     import html
 
@@ -544,6 +555,8 @@ def _mask_part(name: str, xml: str, opts: MaskOptions, result: MaskResult) -> st
         matches = _find(value, opts)
         for m in matches:
             result.findings.append(Finding(0, m.kind, _preview(m.text), where))
+        if value.strip() in (changed or {}):        # 가린 칸의 사본 (차트의 가로축에 저장된 이름)
+            return changed[value.strip()]
         return mask_text(value, matches, opts.partial) if matches else None
 
     def node(m: re.Match) -> str:
@@ -568,7 +581,7 @@ def _is_extra_part(name: str) -> bool:
     return bool(_CHART.search(name) or _EXTERNAL.search(name) or _EXTERNAL_RELS.search(name))
 
 
-def _extra_parts(src: Path, dst: Path | None, opts: MaskOptions, result: MaskResult) -> None:
+def _extra_parts(src: Path, dst: Path | None, opts: MaskOptions, result: MaskResult, masked: dict[str, str] | None = None) -> None:
     """차트·외부 연결처럼 셀 밖에 따로 저장된 글을 검사한다. dst 가 있으면 그 파일에서 가린다."""
     if dst is None:
         with zipfile.ZipFile(src) as z:
@@ -581,7 +594,7 @@ def _extra_parts(src: Path, dst: Path | None, opts: MaskOptions, result: MaskRes
     changed, out = False, []
     for info, data in items:
         if _is_extra_part(info.filename):
-            new = _mask_part(info.filename, data.decode("utf-8"), opts, result).encode("utf-8")
+            new = _mask_part(info.filename, data.decode("utf-8"), opts, result, masked).encode("utf-8")
             changed |= new != data
             data = new
         out.append((info, data))
@@ -654,7 +667,8 @@ def mask_xlsx(src: str | Path, dst: str | Path, opts: MaskOptions | None = None)
     styled = _take_styled(wb)
     result.pages = len(wb.worksheets)
     values = _load_values(src)
-    _Walker(wb, opts, result, apply=True, values=values).run()
+    walker = _Walker(wb, opts, result, apply=True, values=values)
+    walker.run()
     if values is not None:
         values.close()
 
@@ -667,7 +681,7 @@ def mask_xlsx(src: str | Path, dst: str | Path, opts: MaskOptions | None = None)
     plain = {(ws.title, c.coordinate): c.value for ws in wb.worksheets for c in ws._cells.values()} if _has_drawings(src) else {}
     _give_styled(styled)
     wb.save(dst)
-    _extra_parts(src, dst, opts, result)
+    _extra_parts(src, dst, opts, result, walker.changed)
     copy_shapes(src, dst, opts, result, lambda sheet, cell: plain.get((sheet, cell)))
     wb.close()
     _images(src, dst, opts, result)

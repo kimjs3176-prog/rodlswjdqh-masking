@@ -14,9 +14,9 @@ test("날짜·기한: 쉬는 날에 걸린 기한은 앞으로 세면 다음 근
 });
 
 test("날짜·기한: 공휴일 자료에 없는 때의 날짜는 알린다", () => {
-  assert.equal(O.holGap(O.HOLIDAYS, ["2025-01-01", "2027-12-31"]), null);
+  assert.equal(O.holGap(O.HOLIDAYS, ["2025-01-01", "2029-12-31"]), null);
   assert.ok(O.holGap(O.HOLIDAYS, ["2024-09-16", "2026-09-18"]));
-  assert.deepEqual({ ...O.holGap(O.HOLIDAYS, ["2027-12-01", "2028-01-03"]) }, { first: "2025-01-01", last: "2027-12-31" });
+  assert.deepEqual({ ...O.holGap(O.HOLIDAYS, ["2029-12-01", "2030-01-03"]) }, { first: "2025-01-01", last: "2029-12-31" });
 });
 
 test("금액: 숫자와 한글을 함께 적으면 두 금액을 견준다", () => {
