@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, dock, doctools, dragout, duplicates, filesearch, forms, hangul, hangulcom, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
+from . import __version__, company, dock, doctools, dragout, duplicates, filesearch, forms, hangul, hangulcom, merge, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone, now
 
 WEB = Path(__file__).parent / "web"
@@ -871,12 +871,45 @@ class Api:
             raise ApiError(str(e)) from e
 
     def do_hangul_run(self, body):
-        """한글의 기능 하나(합계, 셀 너비 같게 …)를 커서 자리에 실행한다."""
-        self._in_hangul(self.hangul_app.run, str(body.get("name", "")))
+        """한글의 기능(합계, 셀 너비 같게 …)을 커서 자리에 차례로 실행한다."""
+        names = body.get("names")
+        if not isinstance(names, list) or not 0 < len(names) <= 20:
+            raise ApiError("실행할 기능을 골라 주세요.")
+        self._in_hangul(self.hangul_app.run, [str(n) for n in names])
         return {}
 
     def do_hangul_text(self, _):
-        return {"text": self._in_hangul(self.hangul_app.whole_text)}
+        return self._in_hangul(self.hangul_app.whole_text)
+
+    def do_hangul_link(self, _):
+        return self._in_hangul(self.hangul_app.link)
+
+    def do_hangul_find(self, body):
+        text = str(body.get("text") or "")
+        if not text or len(text) > 200 or set(text) & set("^\n\r"):
+            raise ApiError("찾을 글이 없습니다.")
+        self._in_hangul(self.hangul_app.find, text, str(body.get("document") or ""))
+        return {}
+
+    def do_merge_fields(self, body):
+        """양식에 적힌 {{이름}} 칸."""
+        path = self._existing(body)
+        try:
+            return {"fields": merge.fields(path), "name": os.path.basename(path)}
+        except (ValueError, OSError) as e:
+            raise ApiError(str(e)) from None
+
+    def do_merge_make(self, body):
+        """명단의 줄마다 한 부씩 만든다. copies: [{name, values}]"""
+        path, copies = self._existing(body), body.get("copies")
+        if not isinstance(copies, list) or not all(isinstance(c, dict) and isinstance(c.get("values"), dict) and all(isinstance(v, str) for v in c["values"].values()) for c in copies):
+            raise ApiError("명단을 다시 확인해 주세요.")
+        try:
+            return merge.make(path, [{"name": str(c.get("name") or ""), "values": c["values"]} for c in copies])
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+        except OSError as e:
+            raise ApiError(f"양식이 있는 폴더에 저장하지 못했습니다. {e.strerror or ''}".strip()) from None
 
     def do_hangul_replace(self, body):
         """문서 전체에서 찾아 바꾸기. pairs: [[찾을 글, 바꿀 글], …]"""
@@ -884,7 +917,7 @@ class Api:
         if not isinstance(pairs, list) or not 0 < len(pairs) <= 300 or not all(
                 isinstance(p, list) and len(p) == 2 and all(isinstance(t, str) and len(t) <= 200 and not set(t) & set("^\n\r") for t in p) and p[0] for p in pairs):
             raise ApiError("바꿀 글을 다시 확인해 주세요.")
-        return {"done": self._in_hangul(self.hangul_app.replace, pairs)}
+        return {"done": self._in_hangul(self.hangul_app.replace, pairs, str(body.get("document") or ""))}
 
     def do_hangul_table(self, body):
         rows, right = body.get("rows"), body.get("right", [])

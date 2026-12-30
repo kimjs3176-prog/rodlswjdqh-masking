@@ -34,6 +34,7 @@ def test_document_name():
     assert hangul.doc_name("빈 문서 1 - 한글") == "빈 문서 1"
     assert hangul.doc_name("2026-예산 [검토].hwp [D:\\] - 한글 2022") == "2026-예산 [검토].hwp"
     assert hangul.doc_name("한글") == "한글"
+    assert hangul.doc_name("계획.hwpx* [D:\\] - 한글") == hangul.doc_name("계획.hwpx [D:\\] - 한글") == "계획.hwpx"      # 고치는 중에도 같은 문서
     assert hangul.same_text("가\r\n나", "가\n나") and not hangul.same_text("가", "나")
 
 

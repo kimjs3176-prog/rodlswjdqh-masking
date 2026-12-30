@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import ctypes
+import re
 import sys
 from contextlib import contextmanager
 
@@ -19,7 +20,7 @@ ACTIONS = {
     "sum": ["TableFormulaSumAuto"], "sum_across": ["TableFormulaSumHor"], "sum_down": ["TableFormulaSumVer"], "average": ["TableFormulaAvgAuto"],
     "comma": ["TableInsertComma"], "uncomma": ["TableDeleteComma"], "numbers": ["TableInsertComma", "ParagraphShapeAlignRight"],
     "even": ["TableDistributeCellWidth", "TableDistributeCellHeight"], "even_width": ["TableDistributeCellWidth"], "even_height": ["TableDistributeCellHeight"],
-    "head": ["CharShapeBold", "TableCellAlignCenterCenter"], "center": ["TableCellAlignCenterCenter"], "merge": ["TableMergeCell"], "fill": ["TableAutoFill"],
+    "head": ["TableCellAlignCenterCenter", "CharShapeBold"], "center": ["TableCellAlignCenterCenter"], "merge": ["TableMergeCell"], "fill": ["TableAutoFill"],
     "row": ["TableAppendRow"], "split_table": ["TableSplitTable"], "join_table": ["TableMergeTable"],
     "hang": ["ParagraphShapeIndentAtCaret"], "one_line": ["ParagraphShapeSingleRow"], "with_next": ["ParagraphShapeWithNext"],
     "tight": ["CharShapeSpacingDecrease"], "loose": ["CharShapeSpacingIncrease"], "narrow": ["CharShapeWidthDecrease"], "wide": ["CharShapeWidthIncrease"],
@@ -29,49 +30,78 @@ ACTIONS = {
 MAX_CELLS = 600
 
 
-def run(name: str) -> None:
-    """ACTIONS 의 기능 하나를 지금 커서·고른 자리에 실행한다."""
-    if name not in ACTIONS:
+def run(names: list[str]) -> None:
+    """ACTIONS 의 기능을 지금 커서·고른 자리에 차례로 실행한다."""
+    if not names or any(name not in ACTIONS for name in names):
         raise HangulError("모르는 기능입니다.")
     with _hangul() as app:
-        act(app, name)
+        run_in(app, names)
+
+
+def run_in(app, names: list[str]) -> None:
+    for i, name in enumerate(names, 1):
+        try:
+            act(app, name)
+        except HangulError as e:
+            raise HangulError(f"{i}번째 기능에서 멈췄습니다. 앞의 {i - 1}가지는 실행했습니다. {e}" if i > 1 else str(e)) from None
 
 
 def act(app, name: str) -> None:
     actions = app.get("HAction")
     for one in ACTIONS[name]:
-        if not actions.call("Run", one):
+        if actions.call("Run", one) is False:           # 결과를 알려 주지 않는 기능은 된 것으로 본다
             table = one.startswith("Table")
             raise HangulError("지금 자리에서는 할 수 없습니다. " + ("표 안에 커서를 두거나 셀을 끌어 고른 뒤 다시 눌러 주세요." if table else "한글에서 글을 고르거나 커서를 둔 뒤 다시 눌러 주세요."))
 
 
-def whole_text() -> str:
-    """열린 문서의 글 전체."""
+def link() -> dict:
+    """연결을 확인한다: 어느 문서에, 어느 한글에 실행하게 되는지."""
     with _hangul(front=False) as app:
-        text = app.call("GetTextFile", "UNICODE", "") or ""
+        version = str(app.get("Version") or "")
+        return {"name": app.document, "version": version_name(version)}
+
+
+def version_name(version: str) -> str:
+    """'13, 0, 0, 2151' → '한글 2024 (13.0.0.2151)'"""
+    parts = re.findall(r"\d+", version)
+    year = {"10": " 2018", "11": " 2020", "12": " 2022", "13": " 2024"}.get(parts[0], "") if parts else ""
+    return f"한글{year} ({'.'.join(parts)})" if parts else "한글"
+
+
+def whole_text() -> dict:
+    """열린 문서의 이름과 글 전체."""
+    with _hangul(front=False) as app:
+        name, text = app.document, app.call("GetTextFile", "UNICODE", "") or ""
     if len(text) > 2_000_000:
         raise HangulError("문서가 너무 길어 한 번에 살필 수 없습니다.")
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return {"name": name, "text": text.replace("\r\n", "\n").replace("\r", "\n")}
 
 
-def replace(pairs: list) -> int:
-    """문서 전체에서 [찾을 글, 바꿀 글] 을 차례로 바꾼다. 글자 모양은 그대로 둔다. 바꾼 짝의 수를 돌려준다."""
-    with _hangul() as app:
+def replace(pairs: list, document: str) -> int:
+    """문서 전체에서 [찾을 글, 바꿀 글] 을 차례로 바꾼다. 글자 모양은 그대로 둔다. 바꾼 짝의 수를 돌려준다. document: 살핀 문서. 그 사이 다른 문서로 옮겼으면 그만둔다."""
+    with _hangul(only=document) as app:
         return replace_in(app, pairs)
 
 
 def replace_in(app, pairs: list) -> int:
-    done = 0
-    for old, new in pairs:
-        p = app.get("HParameterSet").get("HFindReplace")
-        action = app.get("HAction")
-        action.call("GetDefault", "AllReplace", p.get("HSet"))
-        for key, value in (("FindString", old), ("ReplaceString", new), ("Direction", app.call("FindDir", "AllDoc")), ("IgnoreMessage", 1), ("MatchCase", 1), ("ReplaceMode", 1), ("FindType", 1),
-                           ("AllWordForms", 0), ("SeveralWords", 0), ("UseWildCards", 0), ("WholeWordOnly", 0), ("AutoSpell", 0), ("IgnoreFindString", 0), ("IgnoreReplaceString", 0),
-                           ("HanjaFromHangul", 0), ("FindJaso", 0), ("FindRegExp", 0)):
-            p.put(key, value)
-        done += bool(action.call("Execute", "AllReplace", p.get("HSet")))
-    return done
+    return sum(_search(app, "AllReplace", old, new) for old, new in pairs)
+
+
+def find(text: str, document: str) -> None:
+    """살핀 문서에서 text 를 찾아 고른 채로 보여 준다. 다시 부르면 다음 것."""
+    with _hangul(only=document) as app:
+        if not _search(app, "RepeatFind", text):
+            raise HangulError("문서에서 찾지 못했습니다. 그 사이 글이 바뀌었으면 다시 살펴 주세요.")
+
+
+def _search(app, name: str, old: str, new: str | None = None) -> bool:
+    p, action = app.get("HParameterSet").get("HFindReplace"), app.get("HAction")
+    action.call("GetDefault", name, p.get("HSet"))
+    for key, value in (("FindString", old), *((("ReplaceString", new), ("ReplaceMode", 1), ("IgnoreReplaceString", 0)) if new is not None else ()), ("Direction", app.call("FindDir", "AllDoc")),
+                       ("IgnoreMessage", 1), ("MatchCase", 1), ("FindType", 1), ("AllWordForms", 0), ("SeveralWords", 0), ("UseWildCards", 0), ("WholeWordOnly", 0), ("AutoSpell", 0),
+                       ("IgnoreFindString", 0), ("HanjaFromHangul", 0), ("FindJaso", 0), ("FindRegExp", 0)):
+        p.put(key, value)
+    return action.call("Execute", name, p.get("HSet")) is not False
 
 
 def table(rows: list, right: list, head: bool) -> None:
@@ -86,7 +116,7 @@ def table_in(app, rows: list, right: list, head: bool) -> None:
     action.call("GetDefault", "TableCreate", make.get("HSet"))
     for key, value in (("Rows", len(rows)), ("Cols", len(rows[0])), ("WidthType", 0), ("HeightType", 0)):       # 너비는 단에 맞춘다
         make.put(key, value)
-    if not action.call("Execute", "TableCreate", make.get("HSet")):
+    if action.call("Execute", "TableCreate", make.get("HSet")) is False:
         raise HangulError("커서 자리에 표를 만들지 못했습니다. 본문에 커서를 둔 뒤 다시 눌러 주세요.")
     for r, row in enumerate(rows):
         for c, cell in enumerate(row):
@@ -103,24 +133,31 @@ def table_in(app, rows: list, right: list, head: bool) -> None:
 
 # ---------------------------------------------------------------- 연결
 @contextmanager
-def _hangul(front: bool = True):
-    """쓰던 한글. 바꾸는 일은 창을 앞으로 부른 뒤에 해서, 어디가 바뀌는지 사람이 보게 한다."""
+def _hangul(front: bool = True, only: str = ""):
+    """쓰던 한글. 바꾸는 일은 창을 앞으로 부른 뒤에 해서, 어디가 바뀌는지 사람이 보게 한다. only: 이 문서일 때만."""
     with hangul._turn():
         desk = hangul._Desk()
         window = desk.ready_window(hangul.PROGRAMS)
+        name = hangul.doc_name(desk.title(window))
+        if only and name != only:
+            raise HangulError(f"살핀 문서는 ‘{only}’인데 지금 앞에 있는 문서는 ‘{name}’입니다. 고치지 않았습니다. 고칠 문서를 한 번 누른 뒤 다시 살펴 주세요.")
         with running("!HwpObject.") as found:
             if not found:
                 raise HangulError("켜져 있는 한글에 연결하지 못했습니다. 한글을 관리자 권한으로 켰다면 보통으로 다시 켜 주세요. 이 기능을 쓸 수 없는 한글일 수도 있습니다.")
-            app = found[-1]
-            for one in found if len(found) > 1 else ():         # 한글이 여러 개면 가장 앞에 있는 창의 것
-                try:
-                    if one.get("XHwpWindows").get("Active_XHwpWindow").get("WindowHandle") == window:
-                        app = one
-                except HangulError:
-                    continue
+            app = found[0] if len(found) == 1 else next((one for one in found if _handle(one) == window), None)
+            if app is None:                     # 엉뚱한 문서를 바꾸느니 그만둔다
+                raise HangulError("한글이 여러 개 켜져 있어 어느 것인지 가려내지 못했습니다. 쓰지 않는 한글을 닫고 다시 눌러 주세요.")
+            app.document = name
             if front:
                 desk.front(window)
             yield app
+
+
+def _handle(app):
+    try:
+        return app.get("XHwpWindows").get("Active_XHwpWindow").get("WindowHandle")
+    except (HangulError, AttributeError):
+        return None
 
 
 class _Guid(ctypes.Structure):

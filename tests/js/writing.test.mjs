@@ -93,3 +93,23 @@ test("문서 전체 고치기: 다른 낱말 속의 같은 글은 건드리지 �
   assert.equal(done, "입금일 확인. 오늘 회의\n(오늘) 1,234,000원과 11,234,000원, 1,234,000원"); assert.deepEqual(missed, []);
   assert.deepEqual(W.plan(text, new Set()).pairs, []);
 });
+
+test("문서 점검: 빠진 번호, 남은 빈칸, 거꾸로 된 기간, 닫지 않은 괄호", () => {
+  const why = (text) => W.audit(text).map((f) => f.from);
+  assert.deepEqual(why("1. 배경\n가. 하나\n나. 둘\n라. 넷\n3. 계획\n1) 가\n2) 나\n2) 다"), ["라. 넷", "3. 계획", "2) 다"]);
+  assert.match(W.audit("1. 가\n3. 나")[0].why, /다음은 2\./);
+  assert.deepEqual(why("1. 가\n 가. 나\n 나. 다\n2. 라\n 가. 마\n□ 바\n1. 사\n붙임  1. 가 1부.\n      2. 나 1부.\n2026. 1. 5.~2027. 1. 4. (공고)"), []);
+  assert.deepEqual(why("담당 김○○, 장소 ○○○○, {{이름}}, 서명 ____"), ["○○○○", "{{이름}}", "____"]);
+  assert.deepEqual(why("기간: 2026. 5. 1.~4. 30., 16:00~14:00"), ["2026. 5. 1.~4. 30.", "16:00~14:00"]);
+  assert.deepEqual(why("회의(총괄\n회의(가(나))\n붙임과 같이 제출"), ["(총괄", "붙임과 같이"]);
+  const text = "1. 가\n가 없음\n3. 나", f = W.audit(text)[0], spot = W.locate(text, f);
+  assert.ok(text.split(spot).length === 2 && !/[\n^]/.test(spot));
+});
+
+test("여러 부: 명단의 줄마다 값과 파일 이름", () => {
+  const table = W.tableOf("이름\t금액\t날짜\n가나\t1200000\t2026-01-05\n다라\tx\t");
+  const r = W.mergeRows(["이름", "금액:공문", "날짜:요일", "연번", "오늘", "없음"], table, { today: "2026. 1. 1." });
+  assert.deepEqual(r.copies[0], { name: "1 가나", values: { 이름: "가나", "금액:공문": "금1,200,000원(금일백이십만원)", "날짜:요일": "2026. 1. 5.(월)", 연번: "1", 오늘: "2026. 1. 1." } });
+  assert.deepEqual([r.missing, r.blanks, r.wrong.length, r.copies[1].values["금액:공문"]], [["없음"], 1, 1, "x"]);
+  assert.equal(W.mergeRows(["이름"], table, { file: "위촉장_{{이름}}" }).copies[1].name, "위촉장_다라");
+});

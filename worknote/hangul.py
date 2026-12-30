@@ -26,7 +26,7 @@ def ready() -> bool:
 
 def doc_name(title: str) -> str:
     """'계획(안).hwpx [C:\\문서\\] - 한글' → '계획(안).hwpx'"""
-    name = re.sub(r"\s*(?:\[[^\[\]]*\])?\s*-\s*[^-\[\]]{1,12}$", "", title).strip()
+    name = re.sub(r"[\s*]*(?:\[[^\[\]]*\])?\s*-\s*[^-\[\]]{1,12}$", "", title).strip(" *")          # * 는 저장하지 않은 문서의 표시
     return name or title.strip()
 
 
