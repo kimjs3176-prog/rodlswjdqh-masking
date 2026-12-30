@@ -42,13 +42,82 @@ def test_runs_only_known_actions():
     with pytest.raises(HangulError, match="표 안에"):
         hangulcom.act(Fake([], fail=("TableFormulaSumAuto",)), "sum")
     with pytest.raises(HangulError, match="모르는"):
-        hangulcom.run("FileClose")
+        hangulcom.run(["sum", "FileClose"])
     # 화면의 단추는 모두 실행할 수 있는 이름이어야 한다
     from pathlib import Path
     page = (Path(hangulcom.__file__).parent / "web" / "writepage.js").read_text("utf-8")
     import re
-    names = re.findall(r"\['([a-z_]+)', '", page.split("const QUICK")[1].split("const quickUsed")[0])
+    names = re.findall(r"\['([a-z_]+)', '", page.split("const QUICK")[1].split("const saved")[0])
     assert len(names) > 20 and set(names) == set(hangulcom.ACTIONS)
+
+
+def test_runs_a_set_in_order():
+    log = []
+    hangulcom.run_in(Fake(log), ["even", "head"])
+    assert [x[1] for x in log] == ["TableDistributeCellWidth", "TableDistributeCellHeight", "TableCellAlignCenterCenter", "CharShapeBold"]
+    log = []
+    with pytest.raises(HangulError, match="2번째 기능에서 멈췄습니다. 앞의 1가지는"):
+        hangulcom.run_in(Fake(log, fail=("TableMergeCell",)), ["tight", "merge", "center"])
+    assert len(log) == 2                                # 멈춘 뒤의 것은 하지 않는다
+
+    class Quiet(Fake):                                  # 결과를 알려 주지 않는 기능
+        def get(self, name):
+            return self
+
+        def call(self, name, *args):
+            return None
+    hangulcom.act(Quiet([]), "sum")
+
+
+def test_version_and_find():
+    assert hangulcom.version_name("13, 0, 0, 2151") == "한글 2024 (13.0.0.2151)"
+    assert hangulcom.version_name("") == "한글" and hangulcom.version_name("9, 1") == "한글 (9.1)"
+    log = []
+    assert hangulcom._search(Fake(log), "RepeatFind", "○○○○")
+    assert log[-1] == ("Execute", "RepeatFind", "HSet") and not any(x[1] == "ReplaceString" for x in log)
+    assert not hangulcom._search(Fake([], fail=("RepeatFind",)), "RepeatFind", "없음")
+
+
+@pytest.mark.parametrize("handles, picked", [([7], 0), ([None], 0), ([7, 5], 1), ([7, 8], None)])
+def test_picks_the_front_window_only(monkeypatch, handles, picked):
+    """앞에 있는 창의 한글에만, 살핀 그 문서에만 한다."""
+    from contextlib import contextmanager, nullcontext
+    fronts, apps = [], []
+
+    class Desk:
+        def ready_window(self, programs):
+            return 5
+
+        def title(self, window):
+            return "계획.hwpx - 한글"
+
+        def front(self, window):
+            fronts.append(window)
+
+    class App:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def get(self, name):
+            return self.handle if name == "WindowHandle" else self
+
+    @contextmanager
+    def running(prefix):
+        yield apps
+    apps += [App(x) for x in handles]
+    monkeypatch.setattr(hangulcom.hangul, "_turn", nullcontext)
+    monkeypatch.setattr(hangulcom.hangul, "_Desk", Desk)
+    monkeypatch.setattr(hangulcom, "running", running)
+    if picked is None:
+        with pytest.raises(HangulError, match="여러 개"), hangulcom._hangul():
+            pass
+        assert not fronts
+        return
+    with hangulcom._hangul(only="계획.hwpx") as app:
+        assert app is apps[picked] and app.document == "계획.hwpx" and fronts == [5]
+    with pytest.raises(HangulError, match="고치지 않았습니다"), hangulcom._hangul(only="다른 문서.hwpx"):
+        pass
+    assert fronts == [5]
 
 
 def test_replace_and_table_steps():
@@ -71,14 +140,21 @@ def test_api(tmp_path):
     got = []
 
     class App:
-        def run(self, name):
+        def run(self, names):
+            got.append(names)
             raise HangulError("지금 자리에서는 할 수 없습니다.")
 
         def whole_text(self):
-            return "가"
+            return {"name": "계획.hwpx", "text": "가"}
 
-        def replace(self, pairs):
-            got.append(pairs)
+        def link(self):
+            return {"name": "계획.hwpx", "version": "한글"}
+
+        def find(self, text, document):
+            got.append((text, document))
+
+        def replace(self, pairs, document):
+            got.append((pairs, document))
             return 1
 
         def table(self, *args):
@@ -94,15 +170,20 @@ def test_api(tmp_path):
 
     api.hangul_app = App()
     try:
-        assert call("hangul_run", {"name": "sum"}) == (400, {"error": "지금 자리에서는 할 수 없습니다."})
-        assert call("hangul_text") == (200, {"text": "가"})
-        assert call("hangul_replace", {"pairs": [["금번", "이번"]]}) == (200, {"done": 1})
+        assert call("hangul_run", {"names": ["sum", "head"]}) == (400, {"error": "지금 자리에서는 할 수 없습니다."})
+        for bad in (None, [], "sum", ["sum"] * 21):
+            assert call("hangul_run", {"names": bad})[0] == 400
+        assert call("hangul_text") == (200, {"name": "계획.hwpx", "text": "가"}) and call("hangul_link")[1]["version"] == "한글"
+        assert call("hangul_find", {"text": "○○○○", "document": "계획.hwpx"}) == (200, {})
+        for bad in ("", "가\n나", "^n", "가" * 201):
+            assert call("hangul_find", {"text": bad})[0] == 400
+        assert call("hangul_replace", {"pairs": [["금번", "이번"]], "document": "계획.hwpx"}) == (200, {"done": 1})
         for bad in (None, [], [["가"]], [["", "나"]], [["가\n", "나"]], [["^n", "나"]], ["가나"], [[1, 2]]):
             assert call("hangul_replace", {"pairs": bad})[0] == 400, bad
         assert call("hangul_table", {"rows": [["가", "1"]], "right": [1], "head": True})[0] == 200
         for bad in ([], [["가"], ["나", "다"]], [[1]], [["가"] * 30] * 30):
             assert call("hangul_table", {"rows": bad})[0] == 400
-        assert got == [[["금번", "이번"]], ([["가", "1"]], [1], True)]
+        assert got == [["sum", "head"], ("○○○○", "계획.hwpx"), ([["금번", "이번"]], "계획.hwpx"), ([["가", "1"]], [1], True)]
     finally:
         server.shutdown()
         server.server_close()
@@ -111,7 +192,7 @@ def test_api(tmp_path):
 @pytest.mark.skipif(sys.platform == "win32", reason="윈도우가 아닌 곳")
 def test_only_on_windows():
     with pytest.raises(HangulError, match="Windows"):
-        hangulcom.run("sum")
+        hangulcom.run(["sum"])
 
 
 @pytest.fixture
@@ -180,4 +261,4 @@ def test_talks_to_a_running_object(shared_book):
 @windows
 def test_says_when_no_hangul_is_open():
     with pytest.raises(HangulError, match="열려 있는 한글 문서가 없습니다"):
-        hangulcom.run("sum")
+        hangulcom.run(["sum"])

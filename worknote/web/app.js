@@ -2196,7 +2196,7 @@ function shrinkPanel(panel, tool = 'shrink') {   // tool: shrink(PDF) 나 hwp(�
     empty: [h('strong', null, `줄일 ${DOC_TOOLS[tool].word} 파일을 넣어 주세요`), '사진이 많이 들어간 문서일수록 많이 줄어듭니다. 원본은 그대로 두고 ‘이름_용량줄임’ 으로 따로 저장합니다.'] });
 }
 
-function pickDocs(done, wholeFolder, tool) {    // 폴더를 돌아다니며 파일을 골라 넣는다
+function pickDocs(done, wholeFolder, tool, one = '') {    // 폴더를 돌아다니며 파일을 골라 넣는다. one: 하나만 고를 때의 제목
   const { exts, word } = DOC_TOOLS[tool];
   const body = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': wholeFolder ? '넣을 폴더 고르기' : '넣을 파일 고르기' });
   let seq = 0;
@@ -2208,7 +2208,7 @@ function pickDocs(done, wholeFolder, tool) {    // 폴더를 돌아다니며 파
       if (r.path && !wholeFolder) files = (await api('doc_folder', { path: r.path, exts })).files;
     } catch (e) { if (mine === seq) toast(e.message); return; }
     if (mine !== seq) return;
-    const checks = files.map((f) => h('input', { type: 'checkbox', checked: true, 'aria-label': f.name }));
+    const checks = one ? [] : files.map((f) => h('input', { type: 'checkbox', checked: true, 'aria-label': f.name }));
     const addFolder = async () => {
       let res;
       try { res = await api('doc_folder', { path: r.path, exts, recursive: true }); } catch (e) { toast(e.message); return; }
@@ -2217,13 +2217,13 @@ function pickDocs(done, wholeFolder, tool) {    // 폴더를 돌아다니며 파
       done(res.files);
       if (res.truncated) toast('파일이 너무 많아 2,000개까지만 넣었습니다');
     };
-    fill(body, h('h2', null, wholeFolder ? '넣을 폴더 고르기' : '넣을 파일 고르기'), h('div', { class: 'path' }, r.path || '자주 쓰는 폴더와 드라이브'),
+    fill(body, h('h2', null, one || (wholeFolder ? '넣을 폴더 고르기' : '넣을 파일 고르기')), h('div', { class: 'path' }, r.path || '자주 쓰는 폴더와 드라이브'),
       h('div', { class: 'dirs' }, r.parent != null ? h('button', { type: 'button', onclick: () => show(r.parent) }, '‹ 위 폴더로') : null,
         r.dirs.map((d) => h('button', { class: 'dir', type: 'button', onclick: () => show(d.path) }, d.name)),
-        files.map((f, i) => h('label', { class: 'pick' }, checks[i], h('span', { class: 'grow' }, f.name), h('small', null, size(f.size)))),
+        files.map((f, i) => one ? h('button', { type: 'button', onclick: () => { closeScrim(); done([f]); } }, f.name, h('small', { class: 'sub', style: 'float:right' }, size(f.size))) : h('label', { class: 'pick' }, checks[i], h('span', { class: 'grow' }, f.name), h('small', null, size(f.size)))),
         !r.dirs.length && !files.length ? h('p', { class: 'sub', style: 'margin:8px 10px' }, r.path ? `이 폴더에는 하위 폴더도 ${word} 파일도 없습니다.` : '') : null),
       h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: closeScrim }, '취소'),
-        wholeFolder ? h('button', { class: 'btn primary', type: 'button', disabled: !r.path, onclick: addFolder }, `이 폴더의 파일 모두 넣기 (하위 폴더 포함)`)
+        one ? null : wholeFolder ? h('button', { class: 'btn primary', type: 'button', disabled: !r.path, onclick: addFolder }, `이 폴더의 파일 모두 넣기 (하위 폴더 포함)`)
           : h('button', { class: 'btn primary', type: 'button', disabled: !files.length, onclick: () => { const picked = files.filter((_, i) => checks[i].checked); closeScrim(); done(picked); } }, files.length ? '고른 파일 넣기' : '파일이 있는 폴더로 가세요')));
     body.querySelector('button')?.focus();
   };

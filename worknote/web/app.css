@@ -991,3 +991,7 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .write-sheet { margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); font: inherit; font-size: 14px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
 .write-table { overflow-x: auto; } .write-table table { border-collapse: collapse; font-size: 13.5px; } .write-table :is(td, th) { padding: 5px 9px; border: 1px solid var(--line); background: var(--surface); white-space: nowrap; } .write-table th { background: var(--sunk); } .write-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .write-doc { display: grid; gap: 8px; } .write div.write-spot { cursor: default; }
+.write-link { grid-template-columns: minmax(0, 1fr) auto; align-items: center; } .write-link .btn { padding: 4px 8px; font-size: 13px; }
+.write-steps { display: block; font-size: 12.5px; } .write-new { justify-self: start; margin-top: 8px; } .write-doc h3 { margin: 8px 0 0; font-size: 14px; }
+.write-making { display: grid; gap: 8px; padding: 12px; border: 1px dashed var(--pen); border-radius: 11px; } .write-making ol { margin: 0; padding-left: 22px; } .write-making .btn.ghost { padding: 2px 7px; }
+.write-file { overflow-wrap: anywhere; min-width: 0; }

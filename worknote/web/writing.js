@@ -203,7 +203,40 @@ const fixId=f=>`${f.from}→${f.to}`;
 function plan(text, wanted){ const pairs=[], missed=new Set(); let now=text; while(pairs.length<300){ const found=check(now), f=found.find(x=>x.to!=null&&!x.tail&&wanted.has(fixId(x))&&!missed.has(fixId(x))); if(!f) break;
     const pair=pinpoint(now,f,found); if(!pair){ missed.add(fixId(f)); continue; } pairs.push(pair); now=now.split(pair[0]).join(pair[1]); } return {pairs, missed:[...missed]}; }
 
-const api={outline, fixId, plan, KINDS, compose, tableOf, tidy, pinpoint, PHRASES, findPhrases, check, apply, heads, HEADS:Object.keys(HEADS), dateForms};
+// ── 문서 점검 ────────────────────────────────────────────────────────────
+// 고칠 답이 정해지지 않아 사람이 보아야 하는 곳: 빠지거나 겹친 번호, 남은 빈칸, 거꾸로 된 기간, 닫지 않은 괄호, 없는 붙임, 되풀이한 문단
+const VALUE=t=>{ const n=t.match(/\d+/); if(n) return +n[0]; const c=t.match(/[①-⑳]/); if(c) return c[0].codePointAt(0)-0x2460+1; const k=t.match(/[가-힣]/); return k?ORDER.indexOf(k[0])+1:0; };
+function audit(text){ const s=String(text||''), out=[]; let at=0, stack=[], seen=[]; const put=(p,from,why)=>out.push({at:p, len:from.length, from, to:null, why}); const lines=new Map();
+  for(const line of s.split('\n')){ const t=line.trim(), start=at+line.indexOf(t), m=t&&mark(t);
+    if(/^붙\s*임/.test(t)){ stack=[]; seen=[]; }
+    if(m){ const sign=t.slice(0,t.length-m.rest.length).trim(), v=/[□○ㆍ◇-]/.test(m.kind)?0:VALUE(sign), k=stack.indexOf(m.kind); if(k<0){ stack.push(m.kind); seen.push(v); }
+      else { const was=seen[k]; stack=stack.slice(0,k+1); seen=seen.slice(0,k+1); seen[k]=v; if(v>1&&v!==was+1) put(start,t.slice(0,40),v===was?`‘${sign}’가 두 번 나옵니다.`:`앞의 번호 다음은 ${LEVELS[['1.','가.','1)','가)','(1)','(가)','①','㉮'].indexOf(m.kind)]?.(was)||'다음 번호'}인데 ${sign}(으)로 적혀 있습니다.`); } }
+    const body=m?m.rest:t; for(const [a,b,name] of [['(',')','괄호'],['「','」','낫표'],['“','”','큰따옴표'],['‘','’','작은따옴표']]){ let open=-1, n=0; for(let i=0;i<body.length;i++){ if(body[i]===a){ if(!n++) open=i; } else if(body[i]===b&&n) n--; } if(n) put(start+t.length-body.length+open,body.slice(open,open+30),`${name}를 닫지 않았습니다.`); }
+    if(t.length>=25){ if(lines.has(t)) put(start,t.slice(0,40),'같은 문단이 앞에도 있습니다.'); lines.set(t,1); }
+    at+=line.length+1; }
+  for(const m of s.matchAll(/\{\{[^{}\n]+\}\}|(?:20)?○{2,}(?:[^\s가-힣]*○+)*|(?<![A-Za-z])O{3,}(?![A-Za-z])|_{4,}/g)){ if(m[0]==='○○'&&/[가-힣]/.test(s[m.index-1]||'')) continue; put(m.index,m[0],'채우지 않은 빈칸이 남아 있습니다.'); }      // 김○○ 은 가린 이름
+  for(const m of s.matchAll(/(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.(?:\([^)]*\))?\s*[~∼～]\s*(?:(\d{4})\.\s*)?(\d{1,2})\.\s*(\d{1,2})\./g)){ const a=real(+m[1],+m[2],+m[3]), b=real(+(m[4]||m[1]),+m[5],+m[6]); if(a&&b&&a>b) put(m.index,m[0],'끝나는 날이 시작하는 날보다 앞섭니다.'); }
+  for(const m of s.matchAll(/(?<!\d)(\d{1,2}):(\d{2})\s*[~∼～]\s*(\d{1,2}):(\d{2})(?!\d)/g)) if(+m[1]*60+ +m[2]>=+m[3]*60+ +m[4]) put(m.index,m[0],'끝나는 시각이 시작하는 시각보다 늦지 않습니다. 다음 날까지면 그대로 두세요.');
+  const says=s.match(/붙임(?:과 같이|을 참고|의 )/); if(says&&!/^[ \t]*붙임(?:[ \t]|[:：]|\d|\.)/m.test(s)) put(says.index,says[0],'붙임을 말하지만 ‘붙임’ 줄이 없습니다.');
+  return out.sort((a,b)=>a.at-b.at); }
+// 한글의 찾기에 넣을, 이 자리만 가리키는 글. 없으면 그 글 자체(여럿이면 차례로 찾아간다)
+const locate=(text,f)=>(pinpoint(text,{...f,to:f.from},[{...f,to:f.from}])||[f.from.split('\n')[0].replace(/[\^\t]/g,'').slice(0,60)])[0];
+
+// ── 여러 부 만들기 ───────────────────────────────────────────────────────
+// 칸 이름 뒤에 :꼴 을 적으면 값을 그 표기로 바꾼다. {{금액:한글}} {{날짜:요일}}
+const SHAPES={'쉼표':v=>{ const r=O.readMoney(v); return r?r.v.toLocaleString('ko-KR'):null; }, '한글':v=>{ const r=O.readMoney(v); return r?`금${O.hanAmount(r.v)}원`:null; }, '공문':v=>{ const r=O.readMoney(v); return r?`금${r.v.toLocaleString('ko-KR')}원(금${O.hanAmount(r.v)}원)`:null; },
+  '날짜':v=>dateForms(isoOf(v))[0]?.[1]??null, '요일':v=>dateForms(isoOf(v))[1]?.[1]??null, '한글날짜':v=>dateForms(isoOf(v))[4]?.[1]??null};
+const isoOf=v=>{ const m=String(v).match(/(\d{4})\D{1,3}(\d{1,2})\D{1,3}(\d{1,2})/); return m?`${m[1]}-${two(m[2])}-${two(m[3])}`:''; };
+// 표(첫 줄이 칸 이름)와 양식의 칸 → {copies, missing 명단에 없는 칸, blanks 빈 값의 수, wrong 바꾸지 못한 값}
+function mergeRows(fields, table, {file='', today=''}={}){ const head=(table[0]||[]).map(x=>x.replace(/^\{\{|\}\}$/g,'').trim()), rows=table.slice(1), missing=[], wrong=[]; let blanks=0;
+  const parts=fields.map(f=>{ const i=f.search(/[:：]/), whole=head.indexOf(f); if(whole>=0||i<0) return {f, name:f, at:whole, shape:null}; const shape=f.slice(i+1).trim(); return {f, name:f.slice(0,i).trim(), at:head.indexOf(f.slice(0,i).trim()), shape:SHAPES[shape]?shape:null}; });
+  const auto=(name,i)=>name==='연번'?String(i+1):name==='오늘'?today:null;
+  for(const p of parts) if(p.at<0&&auto(p.name,0)==null&&!missing.includes(p.f)) missing.push(p.f);
+  const copies=rows.map((r,i)=>{ const values={}; for(const p of parts){ let v=p.at>=0?r[p.at]:auto(p.name,i); if(v==null) continue; if(!v) blanks++; else if(p.shape){ const to=SHAPES[p.shape](v); if(to==null) wrong.push(`${i+1}번째 줄의 ‘${p.name}’: ${v}`); else v=to; } values[p.f]=v; }
+    const name=(file||`{{연번}} {{${head[0]||''}}}`).replace(/\{\{\s*([^{}]+?)\s*\}\}/g,(_,k)=>k==='연번'&&!head.includes(k)?String(i+1).padStart(String(rows.length).length,'0'):head.includes(k)?r[head.indexOf(k)]:values[k]??''); return {name:name.trim(), values}; });
+  return {copies, missing, blanks, wrong}; }
+
+const api={audit, locate, mergeRows, outline, fixId, plan, KINDS, compose, tableOf, tidy, pinpoint, PHRASES, findPhrases, check, apply, heads, HEADS:Object.keys(HEADS), dateForms};
 if(typeof window!=='undefined') window.Writing=api;
 if(typeof module!=='undefined') module.exports=api;
 })();
