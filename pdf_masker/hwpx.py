@@ -17,7 +17,7 @@ import zlib
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect, note_unsure
-from .patterns import _KEEP, Match, column_kind, column_pieces, is_filled, mask_text
+from .patterns import HY, _KEEP, Match, column_kind, column_pieces, find_pii, is_filled, mask_text, split_number
 
 SUFFIX = ".hwpx"
 
@@ -120,6 +120,7 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
     prev: list[str | None] = [None]   # 바로 앞 문단 (표의 '성명' 칸 다음 칸 이름 찾기용)
 
     def flush(chars: list[tuple[str, int | None, int | None, str | None]]) -> None:
+        side(chars)
         layers = {c[3] for c in chars}
         if "old" in layers:
             # 변경 추적: 고친 뒤의 글과 고치기 전의 글을 따로 본다. 이어 붙이면 두 번호가 한 덩어리가 되어 놓친다
@@ -182,6 +183,52 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
             prev[0] = text
         return known
 
+    run: list[tuple[str, list]] = []                       # 나란한 칸에 이어진 숫자들 (글, 글자들)
+    spot: list = [None, None, ""]                          # 바로 앞에 본 칸, run 의 첫 칸, 그 왼쪽 칸의 글
+    tops: dict[tuple[int, int], tuple[str, int]] = {}      # (표, 열) → (위쪽에 있는 짧은 글, 그 글이 있는 칸의 첫 열)
+
+    def join() -> None:
+        if len(run) > 1:
+            table, _, col, _ = spot[1]
+            top = tops.get((table, col), ("", -1))
+            names = [spot[2]] + ([top[0]] if any(tops.get((table, c), ("", -2))[1] == top[1] for c in range(col + 1, spot[0][2] + 1)) else [])      # 머리글이 첫 두 칸을 덮을 때만
+            for _, parts, sep in split_number([t for t, _ in run], [n.strip() for n in names if n.strip()], [True] * len(run)):
+                text = sep.join(parts)
+                m = next((m for m in find_pii(text, opts.kinds, (), (), opts.exceptions) if m.start == 0 and m.end == len(text)), None)
+                if m is None:
+                    continue
+                result.findings.append(Finding(section, m.kind, _preview(text), where))
+                hidden, at = mask_text(text, [m], opts.partial), 0
+                for (own, chars), part in zip(run, parts):
+                    lead = at + len(part) - len(own)
+                    edits.extend((c[1], c[2]) for i, c in enumerate(chars) if hidden[lead + i] == "*")
+                    at += len(part) + len(sep)
+                break
+        run.clear()
+
+    def side(chars) -> None:
+        """칸마다 나눠 적은 번호를 모은다. 숫자가 아닌 칸이나 다음 줄이 나오면 모은 것을 본다."""
+        text = "".join(c[0] for c in chars).strip()
+        if not text:
+            return
+        here = cell[-1] if cell else None
+        near = bool(here and spot[0] and here[:2] == spot[0][:2] and 0 < here[2] - spot[0][2] <= spot[0][3] + 2)
+        number = here and re.fullmatch(r"\d{1,8}", text) and all(c[3] != "old" for c in chars)
+        if run and near and re.fullmatch(HY, text):
+            spot[0] = here
+            return
+        if not (number and near):
+            join()
+        if number:
+            if not run:
+                spot[1], spot[2] = here, last[0] if near else ""
+            run.append((text, [c for c in chars if c[0].isdigit()]))
+        elif here and len(text) <= 20:
+            for c in range(here[2], here[2] + here[3]):
+                tops[here[0], c] = (text, here[2])
+        spot[0], last[0] = here, text
+
+    last: list[str] = [""]
     layer: list[str | None] = [None]
 
     def chars_of(raw: str, offset: int):
@@ -231,6 +278,7 @@ def _mask_xml(xml: str, opts: MaskOptions, result: MaskResult, section: int, whe
             paragraphs[-1].append(("-" if name in _HYPHEN_TAGS else "\n" if name in ("lineBreak", "br", "cr") else " ", None, None, layer[0]))
     while paragraphs:
         flush(paragraphs.pop())
+    join()
 
     pieces, at = [], 0
     for start, end in sorted(set(edits)):

@@ -413,6 +413,43 @@ def column_pieces(kind: str | None, text: str):
                 yield m.start() + dressed.start("m") + last.start(1), last[1], "성명"
 
 
+# ---- 여러 칸에 나눠 적은 번호: 900101 | 1234567, 010 | 1234 | 5678, 한 칸에 한 자씩 적은 것 ----
+_PHONE_FULL = re.compile(r"[가-힣\s]{0,5}(?:전화|연락처|휴대폰|휴대전화|핸드폰|직통|팩스|tel|phone|fax|mobile|h\.?p)\s?(?:번호)?\s*[.:：]?(?:\([^)]*\))?", re.I)
+_RRN_FULL = re.compile(r".{0,6}(?:주민\s?(?:등록)?\s?번호|외국인\s?등록\s?번호).{0,10}")
+_LONG_FULL = re.compile(r".{0,8}(?:계좌|카드|면허)\s?번호.{0,10}")
+
+
+def _valid_rrn_sum(digits: str) -> bool:
+    """주민등록번호 끝자리 검증."""
+    total = sum(int(c) * w for c, w in zip(digits, (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5)))
+    return len(digits) == 13 and (11 - total % 11) % 10 == int(digits[12])
+
+
+def split_number(texts: list[str], names: list[str], written: list[bool]) -> list[tuple[int, list[str], str]]:
+    """나란한 칸의 숫자들(texts)을 한 번호로 볼 수 있는 방법 [(칸 수, 칸마다의 글, 사이에 넣을 글자)].
+
+    names 는 그 줄이나 열의 이름표, written 은 칸의 값이 숫자가 아니라 글로 적혀 있는지."""
+    def named(rx) -> bool:
+        return any(rx.fullmatch(t) for t in names)
+
+    phone, rrn = named(_PHONE_FULL), named(_RRN_FULL)
+    tries: list[tuple[int, list[str], str]] = []
+    if all(len(t) == 1 for t in texts):
+        whole = "".join(texts)
+        if (len(texts) == 13 and (rrn or _valid_rrn_sum(whole))) or (len(texts) in (10, 11) and phone):
+            tries.append((len(texts), texts, ""))
+    elif len(texts) == 2 and len(texts[1]) == 7 and 4 <= len(texts[0]) <= 6:
+        if rrn or (written[0] and written[1] and _valid_rrn_sum(texts[0] + texts[1])):
+            tries.append((2, [texts[0].zfill(6), texts[1]], "-"))
+    elif len(texts) == 3:
+        code = texts[0] if texts[0].startswith("0") else "0" + texts[0]
+        if phone or (written[0] and re.fullmatch(r"01[016789]", texts[0]) and len(texts[1]) in (3, 4) and len(texts[2]) == 4):
+            tries.append((3, [code, texts[1], texts[2].zfill(4)], "-"))
+    if named(_LONG_FULL) and len(texts) in (3, 4):
+        tries.append((len(texts), [t.zfill(4) if any("카드" in n for n in names) else t for t in texts], "-"))
+    return tries
+
+
 # ---- 차량번호: 12가3456, 123가4567, 서울12가3456 ----
 _CAR_HANGUL = "가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주아바사자배하허호"
 _CAR = re.compile(
@@ -609,7 +646,8 @@ def find_pii(
     for kind in enabled:
         if kind == "name":
             for m in _NAME.finditer(text):
-                if m.group("m").replace(" ", "") not in _NOT_NAMES:
+                word = m.group("m").replace(" ", "")
+                if word not in _NOT_NAMES and not (word[-1] in "을를의에와는" and word[:-1] in _NOT_NAMES):      # '참석자 명단을'
                     add(kind, m.start("m"), m.end("m"), *_name_mask_range(m.start("m"), m.end("m")))
             # 표에서 '성명' 칸 다음 칸에 이름만 있는 경우
             if prev is not None and _LABEL_ONLY.match(prev):
