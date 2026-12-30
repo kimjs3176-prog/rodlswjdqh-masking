@@ -13,7 +13,7 @@ import re
 import pymupdf as fitz
 
 from . import ocr
-from .masker import Finding, MaskOptions, MaskResult, _hits, _preview
+from .masker import Finding, MaskOptions, MaskResult, _ocr_hits, _preview
 
 IMAGE_PATH = re.compile(r"(?:BinData|word/media|ppt/media|xl/media)/[^/]+$", re.I)
 _WRITABLE = {"png": "png", "jpg": "jpeg", "jpeg": "jpeg"}
@@ -73,7 +73,7 @@ def _find_on(pix: fitz.Pixmap, opts: MaskOptions, ground):
         page.draw_rect(page.rect, color=ground, fill=ground)
     page.insert_image(page.rect, pixmap=pix)
     hits = [(m, [fitz.Rect(r.x0 / scale, r.y0 / scale, r.x1 / scale, r.y1 / scale) for r in rects])
-            for m, rects in _hits(page, opts, ocr.ocr_textpage(page))]
+            for m, rects in _ocr_hits(page, opts)[0]]
     doc.close()
     return hits
 
@@ -147,7 +147,7 @@ class ImageMasker:
             self.result.notes.append(
                 f"그림 {self.checked}개의 글자를 인식(OCR)해 검사했습니다"
                 + (f" ({self.masked}개에서 가림)." if self.apply and self.masked else ".")
-                + " 손글씨나 흐린 사진, 옆으로 누운 그림은 빠질 수 있습니다."
+                + " 손글씨나 흐린 사진은 빠질 수 있습니다."
             )
         if self.skipped:
             why = "글자 인식(OCR)이 꺼져 있어" if not self.opts.ocr else "형식(GIF·BMP·EMF 등) 때문에"

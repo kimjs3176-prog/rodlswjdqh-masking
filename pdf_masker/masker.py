@@ -53,6 +53,7 @@ class MaskResult:
     image_only_pages: list[int] = field(default_factory=list)  # 글자가 없는데 OCR 도 못 한 쪽
     ocr_pages: list[int] = field(default_factory=list)         # OCR 로 처리한 쪽
     unseen_pages: list[int] = field(default_factory=list)      # 글이 있는 쪽인데 붙인 그림은 읽지 못한 쪽
+    turns: dict = field(default_factory=dict, repr=False)              # 쪽 → 바로 읽히게 돌린 각도
     seen_pictures: dict = field(default_factory=dict, repr=False)      # 읽어 본 그림 → 찾은 것
     ocr_error: str = ""
     unit: str = "쪽"                          # 엑셀은 "개 시트"
@@ -378,6 +379,15 @@ def _hits(page: fitz.Page, opts: MaskOptions, textpage: fitz.TextPage | None = N
     return hits
 
 
+def _ocr_hits(page: fitz.Page, opts: MaskOptions, carry: list | None = None, forms: list | None = None, first: int | None = None):
+    """글자를 인식해 찾는다: (_hits 와 같은 목록, 쪽을 돌려 읽은 각도)."""
+    textpage, sheet, back, angle = ocr.read(page, first)
+    if not angle and not page.rotation:
+        return _hits(sheet, opts, textpage, carry, forms), 0
+    back = back * page.derotation_matrix           # 그림은 보이는 방향으로 읽지만, 글자의 자리는 회전 값을 빼고 적는다
+    return [(m, [r * back for r in rects]) for m, rects in _hits(sheet, opts, textpage)], angle
+
+
 def _squeeze(text: str) -> str:
     return "".join(text.split())
 
@@ -406,7 +416,7 @@ def _pictures(page: fitz.Page) -> list[tuple[fitz.Rect, bytes]]:
     """글이 있는 쪽에서 글자를 읽어 볼 만한 그림의 자리와 내용값. 작은 아이콘과 가는 띠는 뺀다."""
     out = []
     for info in page.get_image_info(hashes=True):
-        box = fitz.Rect(info["bbox"]) & page.rect
+        box = fitz.Rect(info["bbox"]) & page.rect * page.derotation_matrix
         if min(info["width"], info["height"]) >= 80 and min(box.width, box.height) >= 40 and abs(box) >= 0.03 * abs(page.rect):
             out.append((box, info["digest"]))
     return out
@@ -415,12 +425,12 @@ def _pictures(page: fitz.Page) -> list[tuple[fitz.Rect, bytes]]:
 def _read_picture(page: fitz.Page, box: fitz.Rect, opts: MaskOptions):
     """쪽에서 그림이 놓인 자리만 그려 글자를 인식한다. 자리는 그림의 왼쪽 위 기준."""
     scale = 72 / ocr.DPI
-    pix = page.get_pixmap(clip=box, dpi=ocr.DPI, annots=False)
+    pix = page.get_pixmap(clip=box * page.rotation_matrix, dpi=ocr.DPI, annots=False)
     with fitz.open() as doc:
         sheet = doc.new_page(width=pix.width * scale, height=pix.height * scale)
         sheet.insert_image(sheet.rect, pixmap=pix)
-        shift = (pix.x * scale - box.x0, pix.y * scale - box.y0) * 2
-        return [(m, [fitz.Rect(r) + shift for r in rects]) for m, rects in _hits(sheet, opts, ocr.ocr_textpage(sheet))]
+        back = fitz.Matrix(1, 0, 0, 1, pix.x * scale, pix.y * scale) * page.derotation_matrix * fitz.Matrix(1, 0, 0, 1, -box.x0, -box.y0)
+        return [(m, [fitz.Rect(r) * back for r in rects]) for m, rects in _ocr_hits(sheet, opts)[0]]
 
 
 def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
@@ -437,12 +447,11 @@ def _scan_page(page: fitz.Page, opts: MaskOptions, result: MaskResult):
 
     if opts.ocr and not result.ocr_error and ocr.needs_ocr(page):
         try:
-            textpage = ocr.ocr_textpage(page)
+            seen, result.turns[number] = _ocr_hits(page, opts, before, forms, result.turns.get(number))
         except Exception as exc:  # OCR 을 못 써도 나머지 처리는 계속
             result.ocr_error = str(exc) or type(exc).__name__
         else:
             result.ocr_pages.append(number)
-            seen = _hits(page, opts, textpage, before, forms)
             result.open_columns = result.open_columns or before
             for m, rects in seen:
                 if not any(r.intersects(x) for r in rects for _, old in hits for x in old):
@@ -772,7 +781,7 @@ def mask_pdf(
             is_ocr = clean = False
             # 스캔 쪽은 가린 뒤 다시 인식해서, 처음에 놓친 것이 보이면 또 가린다
             for attempt in range(MAX_OCR_PASSES):
-                scratch = result if attempt == 0 else MaskResult(source=src, output=None)
+                scratch = result if attempt == 0 else MaskResult(source=src, output=None, turns=result.turns)
                 hits = [h for h in _scan_page(page, opts if attempt == 0 else sure, scratch) if not _all_covered(h[1], rects)]
                 is_ocr = page.number + 1 in result.ocr_pages
                 if attempt == 0:
@@ -803,7 +812,7 @@ def mask_pdf(
                 if not is_ocr:
                     break  # 글자 정보가 있는 쪽은 저장 후 재검사로 확인
             if is_ocr and not clean:
-                scratch = MaskResult(source=src, output=None)
+                scratch = MaskResult(source=src, output=None, turns=result.turns)
                 result.remaining += sum(
                     not _all_covered(r, rects) for _, r in _scan_page(page, sure, scratch)
                 )

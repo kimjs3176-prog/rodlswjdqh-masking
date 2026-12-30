@@ -14,7 +14,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from .masker import Finding, MaskOptions, MaskResult, _preview, detect, note_unsure
-from .patterns import _BIRTH_LABEL_ONLY, HY, column_kind, column_pieces, goes_on, is_filled, mask_text, starts_table
+from .patterns import (_BIRTH_LABEL_ONLY, _LONG_FULL, _PHONE_FULL, _RRN_FULL, HY, column_kind, column_pieces, goes_on, is_filled,
+                       mask_text, split_number, starts_table)
 from .shapes import copy_shapes
 
 SUFFIXES = (".xlsx", ".xlsm")
@@ -94,9 +95,6 @@ _AMOUNT_FORMAT = re.compile(r",[#0]|0\.0|[₩$€£¥%]|원")          # 천 단
 _AMOUNT = re.compile(r"[가-힣\s]{0,8}(?:금액|합계|총액|총계|소계|예산액?|단가|매출액?|비용|잔액|수입액?|지출액?|집행액?|가액)\s*(?:\([^)]*\))?")
 _PHONE = re.compile(r"전화|연락|휴대|핸드폰|직통|팩스|(?<![A-Za-z])(?:tel|phone|fax|mobile|h\.?p)(?![A-Za-z])", re.I)
 # 여러 칸을 이어 볼 때는 이름표 전체가 그 번호를 가리켜야 한다 ('전화 상담 건수' 같은 머리글이 아니라)
-_PHONE_FULL = re.compile(r"[가-힣\s]{0,5}(?:전화|연락처|휴대폰|휴대전화|핸드폰|직통|팩스|tel|phone|fax|mobile|h\.?p)\s?(?:번호)?\s*[.:：]?(?:\([^)]*\))?", re.I)
-_RRN_FULL = re.compile(r".{0,6}(?:주민\s?(?:등록)?\s?번호|외국인\s?등록\s?번호).{0,10}")
-_LONG_FULL = re.compile(r".{0,8}(?:계좌|카드|면허)\s?번호.{0,10}")
 _BLANK_WORD = re.compile(r"\s*(?:없음|해당\s?없음|미상|미기재|비공개|미제출|N/?A|[^\w\s]+)\s*", re.I)
 
 
@@ -106,12 +104,6 @@ _HEADS = set("연락처 전화 전화번호 휴대폰 휴대전화 이메일 소
 def _known_label(text: str) -> bool:
     """다른 표의 머리글로 보이는 글 (연락처, 금액, 비고 등)."""
     return re.sub(r"\s", "", text) in _HEADS
-
-
-def _valid_rrn_sum(digits: str) -> bool:
-    """주민등록번호 끝자리 검증."""
-    total = sum(int(c) * w for c, w in zip(digits, (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5)))
-    return len(digits) == 13 and (11 - total % 11) % 10 == int(digits[12])
 
 
 def _number_text(value, number_format: str | None = None, label: str = "") -> list[str]:
@@ -319,26 +311,7 @@ class _Walker:
         self.joined(run, [t.strip() for t in label.split("\n") if t.strip()], no, sheet)
 
     def joined(self, run: list, names: list[str], no: int, sheet: str) -> None:
-        def named(rx) -> bool:
-            return any(rx.fullmatch(t) for t in names)
-
-        texts = [d for _, d in run]
-        written = [isinstance(c.value, str) for c, _ in run]
-        phone, rrn = named(_PHONE_FULL), named(_RRN_FULL)
-        tries: list[tuple[int, list[str], str]] = []         # (칸 수, 칸마다의 글, 사이에 넣을 글자)
-        if all(len(t) == 1 for t in texts):
-            whole = "".join(texts)
-            if (len(run) == 13 and (rrn or _valid_rrn_sum(whole))) or (len(run) in (10, 11) and phone):
-                tries.append((len(run), texts, ""))
-        elif len(texts[1]) == 7 and 4 <= len(texts[0]) <= 6 and len(run) == 2:
-            if rrn or (written[0] and written[1] and _valid_rrn_sum(texts[0] + texts[1])):
-                tries.append((2, [texts[0].zfill(6), texts[1]], "-"))
-        elif len(run) == 3:
-            code = texts[0] if texts[0].startswith("0") else "0" + texts[0]
-            if phone or (written[0] and re.fullmatch(r"01[016789]", texts[0]) and len(texts[1]) in (3, 4) and len(texts[2]) == 4):
-                tries.append((3, [code, texts[1], texts[2].zfill(4)], "-"))
-        if named(_LONG_FULL) and len(run) in (3, 4):
-            tries.append((len(run), [t.zfill(4) if any("카드" in n for n in names) else t for t in texts], "-"))
+        tries = split_number([d for _, d in run], names, [isinstance(c.value, str) for c, _ in run])
         for size, parts, sep in tries:
             text = sep.join(parts)
             found = [m for m in _find(text, self.opts) if m.start == 0 and m.end == len(text)]

@@ -86,11 +86,13 @@ def _card() -> bytes:
         return page.get_pixmap(alpha=False).tobytes("png")
 
 
-def test_picture_on_a_page_with_text(tmp_path):
+@pytest.mark.parametrize("rotate", [0, 90, 180])
+def test_picture_on_a_page_with_text(tmp_path, rotate):
     doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((72, 80), "application form")
-    page.insert_image((72, 150, 372, 250), stream=_card())
+    page.insert_image((72, 150, 172, 450) if rotate == 90 else (72, 150, 372, 250), stream=_card(), rotate=rotate)      # 보이는 모습은 늘 바로 서 있다
+    page.set_rotation(rotate)
     src, dst = tmp_path / "a.pdf", tmp_path / "b.pdf"
     doc.save(src)
     assert "그림은 글자 인식" in " ".join(scan_file(src, MaskOptions(ocr=False)).notes)
@@ -215,3 +217,8 @@ def test_sixteen_bit_scan_and_wrong_sheet_size(tmp_path):
         for name in z.namelist():
             out.writestr(name, re.sub(rb'<dimension ref="[^"]*"', b'<dimension ref="A1"', z.read(name)))
     assert len(preview._sheets(str(tmp_path / "a.xlsx"))[0]["rows"]) == 20
+
+
+def test_a_word_with_a_particle_is_not_a_name():
+    assert kinds("참석자 명단을 제출") == [] and kinds("신청인 주소를 확인") == []
+    assert kinds("참석자: 지정은") == ["name"]
