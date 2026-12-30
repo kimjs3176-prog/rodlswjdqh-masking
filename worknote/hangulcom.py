@@ -179,7 +179,7 @@ class Remote:
         self._invoke(name, 4, value)
 
     def call(self, name, *args):
-        return self._invoke(name, 1, *args)
+        return self._invoke(name, 1 | 2, *args)         # 값을 넘겨 읽는 속성(Item 같은)도 있어, VB 처럼 함수 또는 속성으로 부른다
 
     def _invoke(self, name, how, *args):
         _, aut = _libs()
