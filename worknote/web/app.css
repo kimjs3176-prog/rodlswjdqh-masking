@@ -1003,3 +1003,9 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .excel[hidden], main[hidden] { display: none; }
 .key-why { margin: 0; padding: 10px 12px; border-radius: 9px; background: var(--mark-soft); }
 .office-warn:empty { display: none; }
+body.dropping::after { content: '여기에 놓으면 이 파일로 할 수 있는 일을 보여 줍니다'; position: fixed; inset: 10px; z-index: 60; display: grid; place-items: center; border: 2px dashed var(--pen); border-radius: 14px; background: color-mix(in srgb, var(--pen-soft) 86%, transparent); color: var(--ink); font-weight: 700; font-size: 17px; pointer-events: none; }
+.drop-jobs { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; margin: 12px 0 4px; }
+.drop-jobs button { display: grid; gap: 3px; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); color: var(--ink); cursor: pointer; font: inherit; }
+.drop-jobs button:hover, .drop-jobs button:focus-visible { border-color: var(--pen); background: var(--pen-soft); }
+.drop-jobs .sub { font-size: 13px; }
+.chip { max-width: 100%; } .chips .chip { overflow-wrap: anywhere; }

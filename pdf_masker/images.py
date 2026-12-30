@@ -7,6 +7,7 @@ PNG·JPEG 그림만 처리하고, 작은 그림(아이콘·로고)은 건너뛴�
 
 from __future__ import annotations
 
+import io
 import re
 
 import pymupdf as fitz
@@ -22,6 +23,31 @@ MIN_SIDE = 80   # 이보다 작은 그림은 글자가 있어도 읽을 수 없�
 def is_image(name: str) -> bool:
     return bool(IMAGE_PATH.search(name)) and name.rsplit(".", 1)[-1].lower() in (
         "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "emf", "wmf", "webp")
+
+
+# EXIF 의 방향값 → 바로 세우는 방법. 되돌릴 때는 5~8 가운데 6 과 8 만 서로 바뀐다
+_UPRIGHT = {2: "FLIP_LEFT_RIGHT", 3: "ROTATE_180", 4: "FLIP_TOP_BOTTOM", 5: "TRANSPOSE", 6: "ROTATE_270", 7: "TRANSVERSE", 8: "ROTATE_90"}
+
+
+def _turned(data: bytes) -> int:
+    """옆으로 저장하고 방향만 적어 둔 사진(휴대전화)의 방향값. 바로 선 그림이면 0."""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            way = img.getexif().get(0x0112, 1)
+    except Exception:
+        return 0
+    return way if way in _UPRIGHT else 0
+
+
+def _turn(data: bytes, way: int, **save) -> bytes:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as img:
+        out = io.BytesIO()
+        img.convert("RGB").transpose(getattr(Image.Transpose, _UPRIGHT[way])).save(out, **save)
+        return out.getvalue()
 
 
 def _find(pix: fitz.Pixmap, opts: MaskOptions):
@@ -67,8 +93,9 @@ class ImageMasker:
         if ext not in _WRITABLE:
             self.skipped += 1
             return data
+        way = _turned(data) if _WRITABLE[ext] == "jpeg" else 0
         try:
-            pix = fitz.Pixmap(data)
+            pix = fitz.Pixmap(_turn(data, way, format="PNG") if way else data)
         except Exception:
             self.skipped += 1
             return data
@@ -107,6 +134,12 @@ class ImageMasker:
             if not all(any(abs(fitz.Rect(r) & c) >= 0.5 * abs(fitz.Rect(r)) for c in covered) for r in rects)
         )
         self.masked += 1
+        if way:                                     # 저장된 방향과 방향값을 처음 그대로 둔다. 보이는 모습이 바뀌지 않게
+            from PIL import Image
+
+            exif = Image.Exif()
+            exif[0x0112] = way
+            return _turn(pix.tobytes("png"), {6: 8, 8: 6}.get(way, way), format="JPEG", quality=92, exif=exif)
         return pix.tobytes(_WRITABLE[ext], **({"jpg_quality": 92} if _WRITABLE[ext] == "jpeg" else {}))
 
     def notes(self) -> None:
@@ -114,7 +147,7 @@ class ImageMasker:
             self.result.notes.append(
                 f"그림 {self.checked}개의 글자를 인식(OCR)해 검사했습니다"
                 + (f" ({self.masked}개에서 가림)." if self.apply and self.masked else ".")
-                + " 손글씨나 흐린 사진은 빠질 수 있습니다."
+                + " 손글씨나 흐린 사진, 옆으로 누운 그림은 빠질 수 있습니다."
             )
         if self.skipped:
             why = "글자 인식(OCR)이 꺼져 있어" if not self.opts.ocr else "형식(GIF·BMP·EMF 등) 때문에"

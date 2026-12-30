@@ -18,6 +18,12 @@ async function excelBytes(query) {               // 파일 내용. 엑셀 화면
 }
 const excelPut = (name, query, data) => api(`${name}?${new URLSearchParams(query)}`, null, new Blob([data]));
 
+const excelGuess = new Set();                    // 끌어온 파일의 자리를 이름·크기·시각으로 짐작한 것. 똑같은 사본이 다른 곳에 있을 수 있어 처음 저장할 때 묻는다
+const excelSure = (path) => new Promise((done) => {
+  askSure('이 파일에 저장할까요?', ['끌어다 놓은 파일은 이 자리에 있는 것으로 보입니다.', path], '저장', () => done(true));
+  const scrim = $('.scrim'), gone = new MutationObserver(() => { if (!scrim.isConnected) { gone.disconnect(); done(false); } });
+  gone.observe($('#layer'), { childList: true });
+});
 let excelPrefs = null, excelReady = null, excelQueue = [];
 window.excelNative = {
   prefs() {                                      // 화면 설정과 내 계산식. 1.34.0 은 excel 에 글로 적어 두었다
@@ -31,7 +37,10 @@ window.excelNative = {
   pick: (name, from) => excelDialog(name, from),
   pathOf: () => null,                            // 브라우저는 끌어온 파일의 자리를 알려 주지 않는다. excelDrop 이 찾는다
   read: async (path) => ({ path, name: path.split(/[\\/]/).pop(), ...await excelBytes({ path }) }),
-  save: (path, data, mtime, force) => excelPut('excel_save', { path, mtime: mtime || 0, force: force ? 1 : 0 }, data),
+  save: async (path, data, mtime, force) => {
+    if (excelGuess.has(path)) { if (!await excelSure(path)) throw new Error('저장하지 않았습니다. 다른 곳에 두려면 ‘다른 이름으로 저장’을 쓰세요'); excelGuess.delete(path); }
+    return excelPut('excel_save', { path, mtime: mtime || 0, force: force ? 1 : 0 }, data);
+  },
   write: (path, data) => excelPut('excel_save', { path, force: 1 }, data),
   recents: async () => (await api('excel_recents')).list,
   forget: () => api('excel_forget'),
@@ -45,7 +54,7 @@ window.excelNative = {
   oldCopies: async (path, remove) => (await api('excel_old_copies', { path, remove: !!remove })).count,
   about: async () => ({ version: `엑셀 로컬 ${excelFrame().document.lastChild?.nodeValue?.match(/\d+\.\d+\.\d+/)?.[0] || ''}`, kind: null, state: null }),      // 새 판은 서무비서와 함께 온다
   checkUpdate: async () => {}, applyUpdate: async () => {}, onUpdate: () => {},
-  onFiles: (fn) => { excelReady = fn; if (excelQueue.length) fn(excelQueue.splice(0)); },
+  onFiles: (fn) => { excelReady = (list) => fn(list.map(excelInside)); if (excelQueue.length) excelReady(excelQueue.splice(0)); },
 };
 
 // 열 파일이나 저장할 자리 고르기. save 는 저장할 파일 이름. 그만두면 null
@@ -96,10 +105,13 @@ async function excelDrop(e) {
   view.document.body.classList.remove('drop');
   let found = [];
   try { found = (await api('doc_locate', { folders: folders(), files: files.map((f) => ({ name: f.name, size: f.size, mtime: f.lastModified })) })).files; } catch { /* 내용만 연다 */ }
+  for (const f of found) if (f) excelGuess.add(f.path);
   view.app.open(files.map((f, i) => found[i]?.path || f));
 }
 
-function openInExcel(paths) {                    // 파일 찾기에서
+// 자리를 모르는 파일은 내용을 엑셀 화면의 배열로 옮겨 담아 넘긴다
+const excelInside = (f) => (typeof f === 'string' ? f : { name: f.name, arrayBuffer: async () => { const from = new Uint8Array(await f.arrayBuffer()), to = new (excelFrame().Uint8Array)(from.length); to.set(from); return to.buffer; } });
+function openInExcel(paths) {                    // 파일 찾기에서, 또는 창에 놓은 파일
   if (excelReady) excelReady(paths); else excelQueue.push(...paths);
   location.hash = '#/excel';
 }

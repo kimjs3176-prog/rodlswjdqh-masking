@@ -62,7 +62,6 @@ const DATES = [
   [/(오늘|내일|모레|글피)/, (m, now) => plus(now, ['오늘', '내일', '모레', '글피'].indexOf(m[1]))],
   [/(\d{1,3})일\s?[뒤후]/, (m, now) => plus(now, +m[1])],
   [new RegExp(`(이번|다음)\\s?주(?:\\s?${WEEKDAY})?`), (m, now) => plus(monday(now), (m[1] === '다음' ? 7 : 0) + (m[2] ? (DAYS.indexOf(m[2]) + 6) % 7 : 4))],
-  [new RegExp(WEEKDAY), (m, now) => plus(now, (DAYS.indexOf(m[1]) - at(now).getDay() + 7) % 7)],
   [/(다음\s?달|이번\s?달|이달)\s?(?:(\d{1,2})일|말일?)/, (m, now) => dated(at(now).getFullYear(), at(now).getMonth() + (m[1][0] === '다' ? 1 : 0), m[2])],
   [/(?:월말|말일)/, (m, now) => dated(at(now).getFullYear(), at(now).getMonth())],
   [/(\d{4}|\d{2}(?=년|\.\s\d{1,2}\.\s\d{1,2}))[-./년]\s?(\d{1,2})[-./월]\s?(\d{1,2})[.일]?/, (m) => (m[2] > 12 ? '' : dated(+m[1] % 2000 + 2000, m[2] - 1, m[3]))],
@@ -71,9 +70,10 @@ const DATES = [
     return d && !said && d < plus(now, -60) ? dated(y + 1, mon - 1, day) : d;
   }],
   [/(\d{1,2})일/, (m, now) => { const y = at(now).getFullYear(), k = at(now).getMonth(), d = dated(y, k, m[1]); return d && d < now ? dated(y, k + 1, m[1]) : d; }],
-].map(([rx, f]) => [new RegExp(`(?:^|\\s)~?${rx.source}(?:\\s?\\([월화수목금토일]\\))?\\s?까지(?=\\s|$)`), f]);
+  [new RegExp(WEEKDAY), (m, now) => plus(now, (DAYS.indexOf(m[1]) - at(now).getDay() + 7) % 7)],
+].map(([rx, f]) => [new RegExp(`(?:^|\\s)~?${rx.source}(?:\\s?(?:\\([월화수목금토일](?:요일)?\\)|[월화수목금토일]요일))?\\s?까지(?=\\s|$)`), f]);
 // '다다음 주 금요일', '매월 10일', '지난주 금요일': 앞말까지 읽어야 하는 날은 어림잡지 않는다
-const LEAD = /(?:^|\s)(?:(?:다*음|지난|저번|이번|매|격|내|작|올|\d{1,4})\s?(?:주|달|월|년|해)도?|이달|매일|[차담]주|다음(?:\s?다음\s?[주달]?)?|[내재]?후년도?|올|지난|\d\s?분기|[상하]반기|[^\s]*학기)\s*$/;
+const LEAD = /(?:^|\s)(?:(?:다*음|지난|저번|이번|매|격|내|작|올|\d{1,4})\s?(?:주|달|월|년|해)도?|이달|매일|[차담]주|다음(?:\s?다음\s?[주달]?)?|[내재]?후년도?|올|지난|\d\s?분기|[상하]반기|[^\s]*학기|(?:첫|둘|셋|넷|다섯|마지막|\d)(?:번?째)?(?:\s?주)?|\d{1,2}일|\d[./-]\s?\d{1,2}\.?)\s*$/;
 function dated(y, m, day) {                      // 없는 날(2월 30일)이면 빈 값. day 가 없으면 말일
   const first = new Date(y, m, 1), end = lastOf(first.getFullYear(), first.getMonth()), d = day ? +day : end;
   return first.getMonth() === ((m % 12) + 12) % 12 && m < 24 && d >= 1 && d <= end ? iso(new Date(first.getFullYear(), first.getMonth(), d)) : '';
