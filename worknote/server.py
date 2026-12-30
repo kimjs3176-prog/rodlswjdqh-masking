@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, dock, doctools, dragout, duplicates, filesearch, forms, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
+from . import __version__, company, dock, doctools, dragout, duplicates, filesearch, forms, hangul, hangulcom, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
 from .store import INT_COLUMNS, SCHEMA, Store, format_phone, now
 
 WEB = Path(__file__).parent / "web"
@@ -85,6 +85,7 @@ class Api:
         self.web_opener = webbrowser.open
         self.updates = updates                              # 시험할 때 바꿔 끼운다
         self.reminder = remind.Reminder()
+        self.hangul, self.hangul_app = hangul, hangulcom     # 시험할 때 바꿔 끼운다
         self.dock = dock.Dock(self._docked)
         self.release: updates.Release | None = None         # 마지막으로 확인한 새 버전
         self.update: dict = {"state": "idle"}               # 내려받는 중인 업데이트의 상태
@@ -103,6 +104,7 @@ class Api:
         data["file_types"] = {k: list(v) for k, v in filesearch.TYPES.items()}
         data["remind_ok"] = self.reminder.ready()
         data["dock_ok"] = self.dock.ready()
+        data["hangul_ok"] = self.hangul.ready()
         data["native_drag"] = sys.platform == "win32"
         data["pdf_ok"] = filesearch.PDF_OK
         data["data_path"] = str(self.store.path or "")
@@ -840,6 +842,58 @@ class Api:
         except OSError as e:
             raise ApiError(f"저장하지 못했습니다. 저장 폴더를 확인해 주세요. ({folder}) {e.strerror or ''}".strip()) from None
         return {"path": path, "opened": self._open_new(path)}
+
+    def do_hangul_where(self, _):
+        """작성 도우미의 글이 들어갈 한글 문서."""
+        return {"name": self.hangul.where()}
+
+    def do_hangul_paste(self, body):
+        """화면이 방금 복사한 글(text)을 한글의 커서 자리에 넣는다."""
+        text = body.get("text")
+        if not isinstance(text, str) or not text:
+            raise ApiError("넣을 글이 없습니다.")
+        try:
+            return {"name": self.hangul.paste(text)}
+        except hangul.HangulError as e:
+            raise ApiError(str(e)) from e
+
+    def do_hangul_take(self, _):
+        """한글에서 고른 글을 가져온다."""
+        try:
+            return {"text": self.hangul.take()}
+        except hangul.HangulError as e:
+            raise ApiError(str(e)) from e
+
+    def _in_hangul(self, work, *args):
+        try:
+            return work(*args)
+        except hangul.HangulError as e:
+            raise ApiError(str(e)) from e
+
+    def do_hangul_run(self, body):
+        """한글의 기능 하나(합계, 셀 너비 같게 …)를 커서 자리에 실행한다."""
+        self._in_hangul(self.hangul_app.run, str(body.get("name", "")))
+        return {}
+
+    def do_hangul_text(self, _):
+        return {"text": self._in_hangul(self.hangul_app.whole_text)}
+
+    def do_hangul_replace(self, body):
+        """문서 전체에서 찾아 바꾸기. pairs: [[찾을 글, 바꿀 글], …]"""
+        pairs = body.get("pairs")
+        if not isinstance(pairs, list) or not 0 < len(pairs) <= 300 or not all(
+                isinstance(p, list) and len(p) == 2 and all(isinstance(t, str) and len(t) <= 200 and not set(t) & set("^\n\r") for t in p) and p[0] for p in pairs):
+            raise ApiError("바꿀 글을 다시 확인해 주세요.")
+        return {"done": self._in_hangul(self.hangul_app.replace, pairs)}
+
+    def do_hangul_table(self, body):
+        rows, right = body.get("rows"), body.get("right", [])
+        if not isinstance(rows, list) or not rows or not all(isinstance(r, list) and r and len(r) == len(rows[0]) and all(isinstance(c, str) for c in r) for r in rows) or not isinstance(right, list):
+            raise ApiError("표에 넣을 내용이 없습니다.")
+        if len(rows) * len(rows[0]) > hangulcom.MAX_CELLS:
+            raise ApiError(f"한 번에 {hangulcom.MAX_CELLS}칸까지 넣을 수 있습니다. ‘표 복사’를 누른 뒤 한글에 붙여 넣으세요.")
+        self._in_hangul(self.hangul_app.table, rows, right, bool(body.get("head")))
+        return {}
 
     def do_form_save_all(self, body):
         folder = str(body.get("folder") or "")

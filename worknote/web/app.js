@@ -28,6 +28,7 @@ const ICONS = {
   contacts: '<circle cx="12" cy="9" r="3.5"/><path d="M5 20c.8-3.5 3.6-5 7-5s6.2 1.500 7 5"/>',
   board: '<path d="M5 5h14v9l-5 5H5z"/><path d="M19 14h-5v5"/>',
   company: '<path d="M5 20V5.500A1.500 1.500 0 0 1 6.500 4h7A1.500 1.500 0 0 1 15 5.500V20M15 10h3a1.500 1.500 0 0 1 1.500 1.500V20M3.500 20h17"/><path d="M8.500 8h3M8.500 11.500h3M8.500 15h3"/>',
+  write: '<path d="M4.500 6h8M4.500 10.500h6M4.500 15h4"/><path d="M16.500 7v12M14 5.500c1.500 0 2.500.500 2.500 1.500 0-1 1-1.500 2.500-1.500M14 20.500c1.500 0 2.500-.500 2.500-1.500 0 1 1 1.500 2.500 1.500"/>',
   office: '<path d="M5 20h14M7 16.500 16 7.500l2.500 2.500L9.500 19H7z"/><path d="M5 5h7M5 9h4"/>',
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   forms: '<rect x="5" y="4" width="14" height="16" rx="1.500"/><path d="M8.500 8h7M8.500 11.500h7v5h-7zM12 11.500v5"/>',
@@ -36,7 +37,7 @@ const ICONS = {
   mask: '<path d="M12 3.500 5 6v5.500c0 4.300 2.900 7.300 7 9 4.100-1.700 7-4.700 7-9V6z"/><path d="M8.500 11.500h7"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
-const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'],
+const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['write', '한글 작성'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'],
   ['files', '파일 찾기'], ['forms', '한글 도구'], ['tools', 'PDF 도구'], ['image', '이미지 편집'], ['mask', '개인정보 가리기']]
   .filter(([key]) => !MOBILE || ['home', 'notes', 'contacts', 'office'].includes(key));      // 나머지는 PC 에서만. 산출내역서와 출장 증빙은 사무 도구의 탭이다
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'orange', 'lilac'];
@@ -312,10 +313,13 @@ window.addEventListener('unhandledrejection', (e) => {
   e.preventDefault();
   toast(e.reason?.offline ? '프로그램과 연결이 끊겨 처리하지 못했습니다' : `처리하지 못했습니다. ${e.reason?.message || ''}`.trim());
 });
-async function copy(text, what = '') {
+async function toClipboard(text) {
   try { await navigator.clipboard.writeText(text); } catch {
     const t = h('textarea', { value: text }); document.body.append(t); t.select(); document.execCommand('copy'); t.remove();
   }
+}
+async function copy(text, what = '') {
+  await toClipboard(text);
   toast(`${what} 복사했습니다`.trim());
 }
 
@@ -362,7 +366,7 @@ function render() {
   if (page !== 'forms') V.forms.open = null;
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)?.[1] || '지난 회의록'} · 서무비서`;
-  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, office: officePage, company: companyPage, files: filesPage, forms: () => (V.forms.tab === 'forms' ? formsPage() : toolsPage('forms')), tools: () => toolsPage('tools'), image: () => toolsPage('image'), mask: () => toolsPage('mask') })[page](id);
+  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, write: writePage, office: officePage, company: companyPage, files: filesPage, forms: () => (V.forms.tab === 'forms' ? formsPage() : toolsPage('forms')), tools: () => toolsPage('tools'), image: () => toolsPage('image'), mask: () => toolsPage('mask') })[page](id);
 }
 
 // 목록 + 편집 화면의 틀
@@ -2308,7 +2312,7 @@ function openPalette() {
     { kind: '도구', title: '겹치는 연락처 합치기 (중복 정리)', run: () => { go('contacts'); requestAnimationFrame(() => mergeContacts()); } },
     { kind: '이동', title: '포스트잇 판', run: () => { S.settings.note_view = 'board'; setting('note_view', 'board').catch(() => {}); go('notes'); } },
     ...(S.meetings.length ? [{ kind: '이동', title: '지난 회의록', run: () => go('meetings') }] : []),
-    ...(MOBILE ? [] : [{ kind: '도구', title: '한글 서식', run: () => openTool('forms') }, ...Object.keys(DOC_TOOLS).filter((key) => key !== 'mask').map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, run: () => openTool(key) }))]),
+    ...(MOBILE ? [] : [{ kind: '도구', title: '한글 작성 도우미 (빠른 실행, 공문, 표, 글 다듬기, 문구)', run: () => go('write') }, { kind: '도구', title: '한글 서식', run: () => openTool('forms') }, ...Object.keys(DOC_TOOLS).filter((key) => key !== 'mask').map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, run: () => openTool(key) }))]),
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', run: () => { V.files.dupes = true; go('files'); } }]),
     ...Object.keys(OFFICE_TABS).map((key) => ({ kind: '도구', title: OFFICE_TABS[key].find, run: () => openOffice(key) })),
     { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', run: () => openWeekly() },

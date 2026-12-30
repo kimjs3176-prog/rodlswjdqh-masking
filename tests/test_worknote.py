@@ -1858,11 +1858,11 @@ def test_office_tools():
     """사무 도구: 셈법 시험(node)과, 공개 저장소에 특정 기관 이름이 섞이지 않았는지."""
     root = Path(__file__).resolve().parent.parent
     index = (root / "worknote" / "web" / "index.html").read_text("utf-8")
-    assert index.index("office.js") < index.index("officepage.js") < index.index("people.js") < index.index("costs.js") < index.index("costpage.js") < index.index("receiptpage.js") < index.index('"app.js"')
+    assert index.index("office.js") < index.index("officepage.js") < index.index("writing.js") < index.index("writepage.js") < index.index("people.js") < index.index("costs.js") < index.index("costpage.js") < index.index("receiptpage.js") < index.index('"app.js"')
     tests = sorted((root / "tests" / "js").glob("*.test.mjs"))
-    pages = [root / "worknote" / "web" / f"{n}.js" for n in ("office", "officepage", "repeat", "people", "costs", "costpage", "receipts", "receiptpage", "explorer", "duplicatespage")]
+    pages = [root / "worknote" / "web" / f"{n}.js" for n in ("office", "officepage", "writing", "writepage", "repeat", "people", "costs", "costpage", "receipts", "receiptpage", "explorer", "duplicatespage")]
     assert len(tests) >= 4
-    for path in [*pages, *tests, root / "worknote" / "receipts.py", root / "worknote" / "sheets.py", root / "worknote" / "tolls.py", root / "worknote" / "moving.py"]:
+    for path in [*pages, *tests, root / "worknote" / "receipts.py", root / "worknote" / "sheets.py", root / "worknote" / "tolls.py", root / "worknote" / "moving.py", root / "worknote" / "hangul.py", root / "worknote" / "hangulcom.py"]:
         assert not re.search(r"koat|농업기술진흥|농진원", path.read_text("utf-8"), re.I), path.name
     import shutil
     import subprocess
