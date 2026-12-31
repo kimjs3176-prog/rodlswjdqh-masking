@@ -1,9 +1,26 @@
-# 서무비서
+<h1 align="center">서무비서</h1>
 
-공공기관 서무 업무에 자주 쓰는 기능을 한 창에 모은 **Windows 용 프로그램**입니다.
-설치 과정이 없고, 자료는 내 컴퓨터에만 저장됩니다.
+<p align="center"><b>메모부터 한글·엑셀·PDF, 개인정보 가리기까지 한 창에서 하는 서무 도구</b></p>
 
-**[⬇ 최신 버전 내려받기](https://github.com/kimjs3176-prog/rodlswjdqh-masking/releases/latest)** · [사용 설명](docs/guide.md) · [개인정보 가리기 설명](docs/masking.md) · [개발](docs/develop.md)
+<p align="center">Windows 에서 파일 하나로 바로 쓰고, 자료는 내 컴퓨터에만 저장합니다.</p>
+
+<p align="center">
+  <a href="https://github.com/kimjs3176-prog/rodlswjdqh-masking/releases/latest"><img alt="최신 버전" src="https://img.shields.io/github/v/release/kimjs3176-prog/rodlswjdqh-masking?label=%EB%B2%84%EC%A0%84&color=2ea043"></a>
+  <img alt="설치 필요 없음" src="https://img.shields.io/badge/%EC%84%A4%EC%B9%98-%ED%95%84%EC%9A%94%20%EC%97%86%EC%9D%8C-2ea043">
+  <img alt="자료 내 PC 에만" src="https://img.shields.io/badge/%EC%9E%90%EB%A3%8C-%EB%82%B4%20PC%20%EC%97%90%EB%A7%8C-555">
+  <img alt="서식 73종" src="https://img.shields.io/badge/%EC%84%9C%EC%8B%9D-73%EC%A2%85-555">
+</p>
+
+<p align="center">
+  <a href="https://github.com/kimjs3176-prog/rodlswjdqh-masking/releases/latest"><b>내려받기</b></a> ·
+  <a href="#시작하기">시작하기</a> ·
+  <a href="#주요-기능">주요 기능</a> ·
+  <a href="#꼭-알아-두세요">꼭 알아 두세요</a> ·
+  <a href="docs/guide.md">사용 설명</a> ·
+  <a href="docs/guide.md#내려받을-때실행할-때-경고가-뜨면">경고가 뜰 때</a>
+</p>
+
+---
 
 ## 시작하기
 
@@ -50,6 +67,10 @@
 
 업무수첩의 새 이름입니다. 자료를 잇기 위해 파일 이름 `WorkNote.exe` 와 자료 폴더 `%APPDATA%\WorkNote` 는 그대로 씁니다.
 PDF-Masker 의 기능과 설정은 개인정보 가리기로 옮겨 왔습니다. `%APPDATA%\PDF-Masker` 폴더에는 처리 대장이 있으니 지우지 마세요.
+
+## 더 보기
+
+[사용 설명](docs/guide.md) · [개인정보 가리기 설명](docs/masking.md) · [개발](docs/develop.md)
 
 ## 라이선스
 
