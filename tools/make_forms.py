@@ -211,6 +211,9 @@ def build(blocks, title, landscape=False, number=False) -> bytes:
     return out.getvalue()
 
 
+GROUPS = ["기술이전 서식", "계획서", "보고서", "공문·대외", "신청·확인 서식", "심의·인사"]                 # 화면에 나오는 차례
+
+
 def main() -> int:
     from form_defs import FORMS
     items = json.loads((FILES / "forms.json").read_text(encoding="utf-8"))
@@ -221,6 +224,7 @@ def main() -> int:
         stem = Path(f["file"]).stem
         previews = sorted((p for p in (FILES / "previews").glob("*.png") if p.stem.rpartition("-")[0] == stem), key=lambda p: int(p.stem.rpartition("-")[2]))
         kept.append({**{k: f[k] for k in ("kind", "file", "title", "desc", "guide", "group", "origin", "source")}, "previews": [f"previews/{p.name}" for p in previews]})
+    kept.sort(key=lambda f: GROUPS.index(f["group"]))
     (FILES / "forms.json").write_text(json.dumps(kept, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print(f"{len(FORMS)}종을 만들었습니다 (모두 {len(kept)}종)")
     return 0
