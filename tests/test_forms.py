@@ -58,7 +58,7 @@ def web(tmp_path):
 
 def test_every_form_is_complete():
     items = forms.catalog()
-    assert len({f["file"] for f in items}) == len(items) == 27
+    assert len({f["file"] for f in items}) == len(items) == 29
     for f in items:
         assert f["group"] and f["desc"] and f["guide"] and f["previews"], f["file"]
         with zipfile.ZipFile(forms.FILES / f["file"]) as z:

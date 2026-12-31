@@ -8,7 +8,7 @@
   <a href="https://github.com/kimjs3176-prog/rodlswjdqh-masking/releases/latest"><img alt="최신 버전" src="https://img.shields.io/github/v/release/kimjs3176-prog/rodlswjdqh-masking?label=%EB%B2%84%EC%A0%84&color=2ea043"></a>
   <img alt="설치 필요 없음" src="https://img.shields.io/badge/%EC%84%A4%EC%B9%98-%ED%95%84%EC%9A%94%20%EC%97%86%EC%9D%8C-2ea043">
   <img alt="자료 내 PC 에만" src="https://img.shields.io/badge/%EC%9E%90%EB%A3%8C-%EB%82%B4%20PC%20%EC%97%90%EB%A7%8C-555">
-  <img alt="서식 27종" src="https://img.shields.io/badge/%EC%84%9C%EC%8B%9D-27%EC%A2%85-555">
+  <img alt="서식 29종" src="https://img.shields.io/badge/%EC%84%9C%EC%8B%9D-29%EC%A2%85-555">
 </p>
 
 <p align="center">
@@ -42,7 +42,7 @@
 | **사무 도구** | 근무일·기한 계산, 금액 한글 표기, 문자표, 산출내역서, 출장 증빙 |
 | **기업조회** | 사업자등록번호로 휴업·폐업과 회사 개요 확인 (무료 인증키 필요) |
 | **파일 찾기** | 이름과 내용으로 찾기, 옮기기, 중복 파일 정리 |
-| **한글 도구** | 기술이전·계획서·보고서·명부 등 서식 27종, 한글(hwpx) 용량 줄이기 |
+| **한글 도구** | 기술이전·계획서·보고서·명부 등 서식 29종, 한글(hwpx) 용량 줄이기 |
 | **PDF 도구** | 편집, 합치기·나누기, 용량 줄이기 |
 | **이미지 편집** | 자르기·모자이크·도장, 문서 사진을 스캔본으로 |
 | **개인정보 가리기** | PDF·한글·엑셀·워드·파워포인트·스캔에서 주민등록번호·전화번호 등을 찾아 지우기 |
