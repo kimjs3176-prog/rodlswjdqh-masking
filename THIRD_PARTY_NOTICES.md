@@ -12,7 +12,7 @@ exe 에 실제로 들어간 정확한 버전은 릴리스에 첨부된 `WorkNote
 | openpyxl | 엑셀 읽기·쓰기 | openpyxl 기여자 | MIT | [licenses/openpyxl.txt](licenses/openpyxl.txt) | https://foss.heptapod.net/openpyxl/openpyxl |
 | et_xmlfile | openpyxl 의존 구성 요소 | openpyxl 기여자 | MIT | [licenses/et_xmlfile.txt](licenses/et_xmlfile.txt) | https://foss.heptapod.net/openpyxl/et_xmlfile |
 | Pillow | 그림 읽기·쓰기 (엑셀 속 그림 유지) | Jeffrey A. Clark 외 (Secret Labs AB, Fredrik Lundh) | MIT-CMU (안에 든 libjpeg-turbo·libpng·zlib·FreeType 등 각 라이선스 포함) | [licenses/Pillow.txt](licenses/Pillow.txt) | https://github.com/python-pillow/Pillow |
-| ExcelJS, JSZip, @noble/ciphers, @noble/hashes | 엑셀 메뉴(`worknote/web/excel.html`, 엑셀 로컬)의 파일 읽기·쓰기와 암호 | Guyon Roche, Stuart Knightley 외, Paul Miller | MIT | [licenses/excel-local.txt](licenses/excel-local.txt) | https://github.com/kimjs3176-prog/exel-local |
+| ExcelJS, JSZip, @noble/ciphers, @noble/hashes | 엑셀 메뉴(`excel/` → `worknote/web/excel.html`)의 파일 읽기·쓰기와 암호 | Guyon Roche, Stuart Knightley 외, Paul Miller | MIT | [licenses/excel-local.txt](licenses/excel-local.txt) | https://github.com/kimjs3176-prog/exel-local |
 | SheetJS Community Edition | 엑셀 메뉴의 옛 형식(xls 등) 읽기 | SheetJS LLC | Apache-2.0 | [licenses/excel-local.txt](licenses/excel-local.txt), [Apache-2.0 전문](licenses/Apache-2.0_tessdata.txt) | https://git.sheetjs.com/sheetjs/sheetjs |
 | Python | 실행 환경 (exe 에 포함) | Python Software Foundation | PSF License | [licenses/Python.txt](licenses/Python.txt) | https://www.python.org |
 | OpenSSL, expat, libffi, zlib, libmpdec 등 | Python 에 포함된 구성 요소 | 각 저작권자 | Apache-2.0, MIT, zlib 등 | [licenses/Python-incorporated.txt](licenses/Python-incorporated.txt) | https://www.python.org/downloads/source/ |

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 엑셀: 따로 개발하는 ‘엑셀 로컬’의 화면(excel.html)을 서무비서 안에 띄운다. 그 파일은 고치지 않는다 (tools/update_excel.py 로 새 판을 가져온다).
+// 엑셀: 저장소의 excel 폴더에서 만든 화면(excel.html)을 서무비서 안에 띄운다. excel.html 은 직접 고치지 않는다 (docs/develop.md).
 // 처음 누를 때 불러오고, 다른 메뉴로 가도 숨기기만 해서 열어 둔 표가 그대로 남는다.
-// 엑셀 로컬은 EXE 본체에 부탁하던 파일 일을 window.native 로 한다. 여기서 같은 약속으로 만들어 준다 (excelNative → worknote/excelfiles.py).
+// 그 화면은 파일 일을 window.native 에 부탁한다. 여기서 만들어 준다 (excelNative → worknote/excelfiles.py).
 'use strict';
 
 const EXCEL_FILE = /\.(xlsx|xlsm|xls|xlsb|ods|csv|tsv)$/i;
@@ -52,8 +52,6 @@ window.excelNative = {
   traces: () => api('excel_traces'),
   purge: () => api('excel_purge'),
   oldCopies: async (path, remove) => (await api('excel_old_copies', { path, remove: !!remove })).count,
-  about: async () => ({ version: `엑셀 로컬 ${excelFrame().document.lastChild?.nodeValue?.match(/\d+\.\d+\.\d+/)?.[0] || ''}`, kind: null, state: null }),      // 새 판은 서무비서와 함께 온다
-  checkUpdate: async () => {}, applyUpdate: async () => {}, onUpdate: () => {},
   onFiles: (fn) => { excelReady = (list) => fn(list.map(excelInside)); if (excelQueue.length) excelReady(excelQueue.splice(0)); },
 };
 
@@ -119,7 +117,8 @@ function openInExcel(paths) {                    // 파일 찾기에서, 또는 
 // ---------------------------------------------------------------- 엑셀과 다른 메뉴 잇기
 // 엑셀 화면의 ‘복사’가 만드는 글을 그대로 받는다. 보이는 모양(쉼표, 날짜)대로 나오고 숨기거나 거른 줄은 빠진다. 클립보드는 건드리지 않는다
 const EXCEL_JOBS = { lookup: ['엑셀 값 가져오기 (다른 표에서 찾아 채우기)', '브이룩업 vlookup xlookup 매칭'], compare: ['엑셀 교차 검증 (두 표 비교)', '대조 차이 맞는지'], merge: ['엑셀 시트 합치기', '취합 여러 파일 하나로 병합'],
-  batch: ['엑셀 일괄 계산', '모든 행 함수 비율'], same: ['엑셀 동일값 정리', '중복 표기 통일'], extract: ['엑셀 골라내기 (조건에 맞는 자료 뽑기)', '필터 추출'], form: ['엑셀 양식에 자료 채우기', '확인서 여러 장'] };
+  batch: ['엑셀 일괄 계산', '모든 행 함수 비율'], same: ['엑셀 동일값 정리', '중복 표기 통일'], extract: ['엑셀 골라내기 (조건에 맞는 자료 뽑기)', '필터 추출'], form: ['엑셀 양식에 자료 채우기', '확인서 여러 장'],
+  routine: ['엑셀 작업 순서 (되풀이하는 일을 저장해 한 번에)', '매크로 자동화 매달 월말 반복'], summary: ['엑셀 자료 요약 (열마다 종류·빈칸·합계)', '통계 훑어보기 살펴보기 현황'] };
 
 // 커서가 있는 칸과 이어진 표의 범위. 위에 얹힌 제목 줄(한 칸만 찬 줄)은 뺀다
 function excelRegion(sheet, r, c) {

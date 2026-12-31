@@ -18,7 +18,14 @@ python -m pytest
 
 - 휴대폰판 만들기: `python tools/build_mobile.py` → `site/` 폴더 (정적 파일뿐이라 어느 웹 호스팅에 올려도 됩니다).
 - 서식의 바탕이 된 공개 서식 틀(MIT·Apache-2.0)의 출처와 라이선스는 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)와 `licenses/forms/` 에 있습니다. 서식을 더하려면 `worknote/form_files/` 에 hwpx 와 첫 쪽부터의 미리보기 PNG 를 넣고 `forms.json` 에 적습니다. 법령 별지 서식과 직접 짠 서식은 `tools/form_defs.py` 에 내용을 적고 `python tools/make_forms.py` 를 돌리면 hwpx 와 `forms.json` 이 만들어집니다(미리보기 PNG 는 따로).
-- 엑셀 메뉴의 화면(`worknote/web/excel.html`)은 여기서 고치지 않습니다. 엑셀 로컬의 새 판은 `python tools/update_excel.py` 로 가져옵니다.
+- 엑셀 메뉴의 화면은 `excel/` 폴더에 소스가 있습니다. 전에 따로 있던 엑셀 로컬 1.7.0 을 옮겨 온 것입니다. `worknote/web/excel.html` 은 거기서 만든 파일이니 직접 고치지 말고, 소스를 고친 뒤 다시 만들어 함께 올리세요 (Node.js 22 이상).
+
+```bash
+cd excel
+npm ci --ignore-scripts
+npm test
+npm run build
+```
 
 ## 경고를 없애려면: 코드 서명
 
