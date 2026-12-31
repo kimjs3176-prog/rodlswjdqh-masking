@@ -211,7 +211,7 @@ def build(blocks, title, landscape=False, number=False) -> bytes:
     return out.getvalue()
 
 
-GROUPS = ["기술이전 서식", "계획서", "보고서", "공문·대외", "신청·확인 서식", "심의·인사"]                 # 화면에 나오는 차례
+GROUPS = ["기술이전 서식", "계획·보고", "업무 문서", "공문·대외", "신청·확인 서식", "심의·인사"]                 # 화면에 나오는 차례
 
 
 def main() -> int:

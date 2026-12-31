@@ -67,16 +67,14 @@ PyMuPDF 에 들어 있는 MuPDF(이 빌드는 MuPDF 1.28.6)는 아래 라이브�
 
 ### 서무비서의 한글 서식 (`worknote/form_files/`)
 
-서식 보관함의 한글(hwpx) 서식 가운데 15종은 아래 공개 저장소의 서식 틀을 바탕으로, 내용을 일반 공공기관용 자리표시(○○)로 새로 채우고 색과 정렬을 고친 것입니다.
+서식 보관함의 한글(hwpx) 서식 가운데 12종은 아래 공개 저장소의 서식 틀을 바탕으로, 내용을 일반 공공기관용 자리표시(○○)로 새로 채우고 색과 정렬을 고친 것입니다.
 "기술이전 서식" 6종은 국가공무원 등 직무발명의 처분ㆍ관리 및 보상 등에 관한 규정 시행규칙과 국유재산법 시행규칙의 별지 서식을 옮긴 것으로, 법령은 저작권법 제7조에 따라 보호받지 않는 저작물입니다.
-색과 칸 너비는 새로 정했고, 원문은 국가법령정보센터(https://www.law.go.kr)에 있습니다. 나머지 8종은 직접 만들었습니다.
+색과 칸 너비는 새로 정했고, 원문은 국가법령정보센터(https://www.law.go.kr)에 있습니다. 나머지 9종은 직접 만들었습니다.
 어느 서식이 어느 틀에서 왔는지는 `worknote/form_files/forms.json` 과 서식 미리보기 아래에 적혀 있습니다.
 "HWPX"는 한글과컴퓨터의 문서 형식이며, 이 프로그램은 한글과컴퓨터와 관계가 없습니다.
 
 | 서식 틀 | 쓴 곳과 고친 것 | 저작권자 | 라이선스 | 전문 | 소스 |
 |---|---|---|---|---|---|
-| school-gongmun-plugin | 계획서·보고서·회의록·신청서·서명부의 틀(색 제목 띠, 장 띠, 번호 상자) | © 2026 school-gongmun contributors | MIT | [licenses/forms/school-gongmun-plugin.txt](licenses/forms/school-gongmun-plugin.txt) | https://github.com/seungyeon980808-pixel/school-gongmun-plugin |
-| hwpx-reporter | 검토 보고서의 틀 | © 2026 Eum-Jium, SeungJun Lee (@tmdwnsdl) | MIT | [licenses/forms/hwpx-reporter.txt](licenses/forms/hwpx-reporter.txt) | https://github.com/Eum-Jium/hwpx-reporter |
-| hwpx_new | 행사 운영 계획의 틀 | © 2026 ZZombie04 | MIT | [licenses/forms/hwpx_new.txt](licenses/forms/hwpx_new.txt) | https://github.com/ZZombie04/hwpx_new |
-| gongmun | 업무협약 체결 계획의 틀 (제목 선을 남색으로 바꾸고 날짜 줄을 고침) | © 2026 JHyeok5 | Apache-2.0 | [licenses/forms/gongmun.txt](licenses/forms/gongmun.txt) | https://github.com/JHyeok5/gongmun |
+| school-gongmun-plugin | 회의록·안내문·공고문·신청서·서명부의 틀(색 제목 띠, 장 띠, 번호 상자) | © 2026 school-gongmun contributors | MIT | [licenses/forms/school-gongmun-plugin.txt](licenses/forms/school-gongmun-plugin.txt) | https://github.com/seungyeon980808-pixel/school-gongmun-plugin |
+| hangeul-gosu | 추진 계획 보고를 짠 엔진 (엔진은 넣지 않음, 그림·로고를 빼고 고침) | © 2026 유영재 (yoorrard) | MIT | [licenses/forms/hangeul-gosu.txt](licenses/forms/hangeul-gosu.txt) | https://github.com/yoorrard/hangeul-gosu |
 | bogoseo | 한 장 보고서의 항목 구성 (모양은 새로 짬) | © 2026 Rion Hwang | MIT | [licenses/forms/bogoseo.txt](licenses/forms/bogoseo.txt) | https://github.com/RionHwang0/bogoseo |
