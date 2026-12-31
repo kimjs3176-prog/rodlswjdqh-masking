@@ -33,14 +33,15 @@ const ICONS = {
   files: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   excel: '<rect x="4" y="5" width="16" height="14" rx="1.500"/><path d="M4 9.700h16M4 14.300h16M9.500 5v14"/>',
   forms: '<rect x="5" y="4" width="14" height="16" rx="1.500"/><path d="M8.500 8h7M8.500 11.500h7v5h-7zM12 11.500v5"/>',
+  settings: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h9M17 17h3"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="17" r="2"/>',
   more: '<circle cx="5.500" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.500" cy="12" r="1"/>',
   image: '<rect x="4" y="5" width="16" height="14" rx="1.500"/><circle cx="9" cy="10" r="1.500"/><path d="m5 17.500 4.500-4 3 2.500 3.500-4 3.500 3.500"/>',
   mask: '<path d="M12 3.500 5 6v5.500c0 4.300 2.900 7.300 7 9 4.100-1.700 7-4.700 7-9V6z"/><path d="M8.500 11.500h7"/>',
   tools: '<path d="M6 4h9l4 4v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M12 9.5v6.500M9.200 13.200 12 16l2.800-2.800"/>',
 };
 const PAGES = [['home', '홈'], ['notes', '메모'], ['contacts', '연락처'], ['write', '한글 작성'], ['excel', '엑셀'], ['office', MOBILE ? '도구' : '사무 도구'], ['company', '기업조회'],
-  ['files', '파일 찾기'], ['forms', '한글 도구'], ['tools', 'PDF 도구'], ['image', '이미지 편집'], ['mask', '개인정보 가리기']]
-  .filter(([key]) => !MOBILE || ['home', 'notes', 'contacts', 'office'].includes(key));      // 나머지는 PC 에서만. 산출내역서와 출장 증빙은 사무 도구의 탭이다
+  ['files', '파일 찾기'], ['forms', '한글 도구'], ['tools', 'PDF 도구'], ['image', '이미지 편집'], ['mask', '개인정보 가리기'], ['settings', '설정']]
+  .filter(([key]) => !MOBILE || ['home', 'notes', 'contacts', 'office', 'settings'].includes(key));      // 나머지는 PC 에서만. 산출내역서와 출장 증빙은 사무 도구의 탭이다
 const COLORS = ['yellow', 'pink', 'green', 'blue', 'orange', 'lilac'];
 const COLOR_NAMES = { yellow: '노랑', pink: '분홍', green: '연두', blue: '하늘', orange: '살구', lilac: '보라' };
 const paperOf = (n) => (COLORS.includes(n.color) ? n.color : 'yellow');      // 색을 고르지 않은 메모는 노란 포스트잇
@@ -369,6 +370,11 @@ function route() {
   if (['cost', 'receipt'].includes(page) && OFFICE_TABS[page]) { OFFICE.tab = page; page = 'office'; history.replaceState(null, '', '#/office'); }      // 메뉴에 따로 있던 때의 주소
   return { page: PAGES.some(([p]) => p === page) || (page === 'meetings' && S.meetings.length) ? page : 'home', id: id ? Number(id) : null };
 }
+function goThen(page, run) {                      // 화면이 바뀐 다음에 한다. 먼저 하면 연 창이 화면과 함께 닫힌다
+  if (route().page === page) { run(); return; }
+  window.addEventListener('hashchange', () => run(), { once: true });
+  go(page);
+}
 function go(page, id) {
   const hash = `#/${page}${id ? `/${id}` : ''}`;
   if (location.hash === hash) render(); else location.hash = hash;
@@ -383,11 +389,11 @@ const sorted = {
 const navBusy = (key) => (TOOL_GROUPS[key]?.tabs || [key]).some((k) => V.tools[k]?.running);      // 처리 중인 문서가 있는 메뉴
 const openTasks = () => S.actions.filter((a) => !a.done);
 
-const MORE = MOBILE ? [] : ['excel', 'office', 'company', 'forms', 'tools', 'image', 'mask'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
+const MORE = MOBILE ? [] : ['excel', 'office', 'company', 'forms', 'tools', 'image', 'mask', 'settings'];         // 창이 아주 좁으면 ‘더보기’로 묶는다
 function openMore(e) {
   const now = route().page, { dock_ok: dock } = S;
   openMenu(e.currentTarget, [...PAGES.filter(([key]) => MORE.includes(key)).map(([key, label]) => ({ label, hint: key === now ? '보는 중' : key === 'forms' && S.forms?.new.length ? `새 서식 ${S.forms.new.length}` : '', run: () => go(key) })),
-    ...['theme', ...(dock ? ['dock'] : []), 'backup', 'trash', 'transfer'].map((id) => ({ label: $(`#${id}`).textContent, run: () => $(`#${id}`).click() }))]);
+    ...['theme', ...(dock ? ['dock'] : [])].map((id) => ({ label: $(`#${id}`).textContent, run: () => $(`#${id}`).click() }))]);
 }
 function drawNav() {
   const { page } = route();
@@ -406,7 +412,7 @@ function render() {
   if (page !== 'excel') leaveExcel();
   drawNav();
   document.title = `${PAGES.find(([p]) => p === page)?.[1] || '지난 회의록'} · 서무비서`;
-  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, write: writePage, excel: excelPage, office: officePage, company: companyPage, files: filesPage, forms: () => (V.forms.tab === 'forms' ? formsPage() : toolsPage('forms')), tools: () => toolsPage('tools'), image: () => toolsPage('image'), mask: () => toolsPage('mask') })[page](id);
+  ({ home: homePage, notes: notesPage, contacts: contactsPage, meetings: meetingsPage, write: writePage, excel: excelPage, office: officePage, company: companyPage, settings: settingsPage, files: filesPage, forms: () => (V.forms.tab === 'forms' ? formsPage() : toolsPage('forms')), tools: () => toolsPage('tools'), image: () => toolsPage('image'), mask: () => toolsPage('mask') })[page](id);
 }
 
 // 목록 + 편집 화면의 틀
@@ -675,7 +681,7 @@ function openRemind() {
     let r;
     try { r = await api('remind', { at: value }); } catch (e) { toast(e.message, null, null, 7000); return; }
     S.settings.remind = value;
-    closeScrim(); homePage();
+    closeScrim(); if (route().page === 'home') homePage();
     toast(!value ? '기한 알림을 껐습니다' : !r.daily ? '컴퓨터를 켤 때만 알립니다. 정한 시각의 알림은 이 PC 에서 막혀 있습니다' : !r.logon ? `날마다 ${value} 에 알립니다. 켤 때의 알림은 이 PC 에서 막혀 있습니다` : `컴퓨터를 켤 때와 ${value} 에 확인해 하루 한 번 알립니다`, null, null, 6000);
   };
   openScrim(h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '기한 알림' }, h('h2', null, '기한 알림'),
@@ -846,6 +852,7 @@ function contactsPage(id) {
     chips: () => [mergeChip(), mailChip(view.q.trim() ? visible() : [], (n) => `찾은 ${n}명 메일 주소 복사`, 2), h('button', { class: 'chip', type: 'button', title: '명함, 메일 서명, 메신저 글, 엑셀 표를 그대로 붙여 넣으면 나눠 담습니다', onclick: () => pasteContacts() }, '붙여넣기로 추가'),
       MOBILE ? null : h('button', { class: 'chip', type: 'button', title: '엑셀 CSV, 휴대전화·아웃룩·구글에서 내보낸 vCard(.vcf)', onclick: () => picker.click() }, '가져오기'),
       h('button', { class: 'chip', type: 'button', title: '엑셀에서 바로 열립니다', onclick: () => download('contacts.csv') }, '엑셀로 내보내기'),
+      MOBILE ? null : h('button', { class: 'chip', type: 'button', title: '서무비서의 엑셀 메뉴에서 바로 엽니다', onclick: () => contactsToExcel().catch((e) => toast(e.message)) }, '엑셀 메뉴에서 열기'),
       h('button', { class: 'chip', type: 'button', title: '휴대전화·아웃룩·구글 주소록에 넣을 수 있는 vCard(.vcf)', onclick: () => download('contacts.vcf') }, '휴대폰 주소록으로 내보내기'), picker],
     items: () => {
       const rows = [];
@@ -2356,13 +2363,15 @@ function openPalette() {
     ...PAGES.map(([key, label]) => ({ kind: '이동', title: label, run: () => go(key) })),
     { kind: '만들기', title: '새 메모', run: async () => { go('notes', (await create('notes', { color: 'yellow' })).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
     { kind: '만들기', title: '새 연락처', run: async () => { go('contacts', (await create('contacts')).id); requestAnimationFrame(() => $('.title-input')?.focus()); } },
-    { kind: '만들기', title: '연락처 붙여넣기로 추가', run: () => { go('contacts'); requestAnimationFrame(() => pasteContacts()); } },
-    { kind: '도구', title: '겹치는 연락처 합치기 (중복 정리)', run: () => { go('contacts'); requestAnimationFrame(() => mergeContacts()); } },
+    { kind: '만들기', title: '연락처 붙여넣기로 추가', run: () => goThen('contacts', () => pasteContacts()) },
+    { kind: '도구', title: '겹치는 연락처 합치기 (중복 정리)', run: () => goThen('contacts', () => mergeContacts()) },
     { kind: '이동', title: '포스트잇 판', run: () => { S.settings.note_view = 'board'; setting('note_view', 'board').catch(() => {}); go('notes'); } },
     ...(S.meetings.length ? [{ kind: '이동', title: '지난 회의록', run: () => go('meetings') }] : []),
     ...(MOBILE ? [] : [{ kind: '도구', title: '한글 작성 도우미 (빠른 실행, 공문, 표, 글 다듬기, 문구)', words: Quick.WORDS.write, run: () => go('write') }, { kind: '도구', title: '한글 문서 여러 부 만들기 (명단으로 채우기)', words: Quick.WORDS.merge, run: () => { WRITE.tab = 'merge'; go('write'); } }, { kind: '도구', title: '기업조회 (영업 상태, 회사 개요)', words: Quick.WORDS.company, run: () => go('company') }, { kind: '도구', title: '개인정보 가리기 (주민등록번호·전화번호 지우기)', words: Quick.WORDS.mask, run: () => go('mask') }, { kind: '도구', title: '엑셀 (값 가져오기, 교차 검증, 일괄 계산, 골라내기, 합치기·나누기, 집계표)', words: Quick.WORDS.excel, run: () => go('excel') }, { kind: '도구', title: '한글 서식', words: Quick.WORDS.forms, run: () => openTool('forms') }, ...Object.keys(DOC_TOOLS).filter((key) => key !== 'mask').map((key) => ({ kind: '도구', title: DOC_TOOLS[key].title, words: Quick.WORDS[key], run: () => openTool(key) }))]),
     ...(MOBILE ? [] : [{ kind: '도구', title: '중복 파일 정리', words: Quick.WORDS.dupes, run: () => { V.files.dupes = true; go('files'); } }]),
     ...Object.keys(OFFICE_TABS).map((key) => ({ kind: '도구', title: OFFICE_TABS[key].find, words: Quick.WORDS[key], run: () => openOffice(key) })),
+    ...(MOBILE ? [] : Object.entries(EXCEL_JOBS).map(([job, [title, words]]) => ({ kind: '엑셀', title, words, run: () => excelJob(job) }))),
+    ...(S.autostart_ok ? [{ kind: '설정', title: '윈도우 시작 시 자동 실행', words: '부팅 시작프로그램', run: () => go('settings') }] : []),
     { kind: '도구', title: '주간 정리 (주간 업무 보고 글 만들기)', words: Quick.WORDS.weekly, run: () => openWeekly() },
     ...(S.dock_ok ? [{ kind: '설정', title: '화면에 붙이기 · 투명도 (패널, 항상 위)', words: Quick.WORDS.dock, run: openDock }] : []),
     { kind: '설정', title: '밝은 화면 · 어두운 화면 바꾸기', run: toggleTheme },
@@ -2418,7 +2427,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   $('#theme').textContent = dark ? '밝은 화면으로' : '어두운 화면으로';
 }
-function toggleTheme() { setting('theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark').catch(() => {}); applyTheme(); }
+function toggleTheme() { setting('theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark').catch(() => {}); applyTheme(); if (route().page === 'settings') settingsPage(); }
 
 function openBackup() {                          // 지금 내려받기와, 자동 백업을 다른 곳에도 남기기
   const box = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': '자료 백업', tabindex: '-1' });
@@ -2589,14 +2598,10 @@ document.addEventListener('keydown', (e) => {
 });
 $('#palette-open').addEventListener('click', openPalette);
 $('#theme').addEventListener('click', toggleTheme);
-$('#backup')?.addEventListener('click', openBackup);
-$('#restore')?.addEventListener('click', restoreBackup);
 $('#about').addEventListener('click', () => (MOBILE ? openTransfer() : openUpdate()));
 window.addEventListener('beforeunload', (e) => { if (docRunning()) e.preventDefault(); });     // 문서를 처리하는 중일 때 닫으면 묻는다
 window.addEventListener('dragover', (e) => { if (!e.target.closest?.('.dropzone')) e.preventDefault(); });    // 창 아무 데나 놓아도 파일이 브라우저로 열리지 않게
-$('#transfer').addEventListener('click', openTransfer);
 for (const id of ['#dock', '#dock-mini']) $(id)?.addEventListener('click', openDock);
-$('#trash').addEventListener('click', () => openTrash().catch((e) => toast(e.message)));
 if (MOBILE) {
   window.addEventListener('pagehide', () => { flushAll(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); });     // 휴대폰은 앱을 내릴 때 저장한다
@@ -2612,7 +2617,6 @@ if (MOBILE) {
     fill(main, h('div', { class: 'empty' }, h('strong', null, '자료를 불러오지 못했습니다'), '서무비서를 다시 실행해 주세요.'));
     return;
   }
-  if (S.backup_dir && $('#backup')) $('#backup').title = `날마다 한 번 자동으로도 백업합니다 (최근 7일)\n${S.backup_dir}`;
   if (MOBILE) $('#about').textContent = `v${S.version} · 이 기기에만 저장`; else drawAbout();
   applyTheme();
   render();

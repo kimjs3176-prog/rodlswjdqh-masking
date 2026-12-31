@@ -15,7 +15,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from . import __version__, updates
+from . import __version__, autostart, updates
 from .server import make_server
 from .store import Store, data_dir
 
@@ -175,6 +175,8 @@ def run() -> int:
             lock = acquire_lock(folder)
             if lock is not None:
                 break
+    if lock is None and autostart.FLAG in sys.argv:         # 윈도우와 함께 켜졌는데 이미 켜 두었다
+        return 0
     if lock is None:                            # 이미 켜져 있다(또는 막 켜지는 중): 그쪽 창을 하나 더 연다
         for _ in range(40):
             existing = _running_instance()
@@ -205,6 +207,7 @@ def run() -> int:
     api.notice = notice
     threading.Thread(target=api.mirror, daemon=True).start()
     threading.Thread(target=api.reminder.refresh, args=(store.get_setting("remind"),), daemon=True).start()
+    threading.Thread(target=autostart.refresh, daemon=True).start()
     port = server.server_address[1]
     mark = folder / "running.json"
     mark.write_text(json.dumps({"port": port, "token": api.token, "pid": os.getpid()}), encoding="utf-8")

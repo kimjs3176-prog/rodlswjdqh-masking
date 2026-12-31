@@ -20,7 +20,7 @@ async function makeSheet(name, body, button) {
   button.disabled = true;
   try {
     const r = await api(name, body), file = r.path.split(/[\\/]/).pop();
-    toast(r.opened ? `‘${file}’ 을 만들어 엽니다` : `‘${file}’ 을 저장했지만 열지 못했습니다. 엑셀이 있는지 확인해 주세요`, '폴더 열기', () => api('reveal', { path: r.path }).catch((e) => toast(e.message)));
+    toast(r.opened ? `‘${file}’ 을 만들어 엽니다` : `‘${file}’ 을 저장했지만 열지 못했습니다. PC 에 엑셀이 없으면 엑셀 메뉴에서 열어 보세요`, r.opened ? '폴더 열기' : '엑셀 메뉴에서 열기', () => (r.opened ? api('reveal', { path: r.path }).catch((e) => toast(e.message)) : openInExcel([r.path])));
   } catch (e) { toast(e.message); } finally { button.disabled = false; }
 }
 function saveCost() { settingSoon('cost_draft', () => JSON.stringify(COST.model), 500); }

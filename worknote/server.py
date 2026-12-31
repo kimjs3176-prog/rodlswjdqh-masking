@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, company, dock, doctools, dragout, duplicates, excelfiles, filesearch, forms, hangul, hangulcom, merge, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
+from . import __version__, autostart, company, dock, doctools, dragout, duplicates, excelfiles, filesearch, forms, hangul, hangulcom, merge, minutes, mirror, moving, organize, preview, receipts, remind, sheets, updates
 from .store import INT_COLUMNS, SCHEMA, Store, data_dir, format_phone, now
 
 WEB = Path(__file__).parent / "web"
@@ -90,7 +90,7 @@ class Api:
         self.opener, self.revealer = open_path, reveal      # 시험할 때 바꿔 끼운다
         self.web_opener = webbrowser.open
         self.updates = updates                              # 시험할 때 바꿔 끼운다
-        self.reminder = remind.Reminder()
+        self.reminder, self.autostart = remind.Reminder(), autostart
         self.hangul, self.hangul_app = hangul, hangulcom     # 시험할 때 바꿔 끼운다
         self.dock = dock.Dock(self._docked)
         self.release: updates.Release | None = None         # 마지막으로 확인한 새 버전
@@ -109,6 +109,7 @@ class Api:
         data["today"] = date.today().isoformat()
         data["file_types"] = {k: list(v) for k, v in filesearch.TYPES.items()}
         data["remind_ok"] = self.reminder.ready()
+        data["autostart_ok"] = self.autostart.ready()
         data["dock_ok"] = self.dock.ready()
         data["hangul_ok"] = self.hangul.ready()
         data["native_drag"] = sys.platform == "win32"
@@ -257,6 +258,19 @@ class Api:
         with self.lock:
             self.store.set_setting("remind", at)
         return got
+
+    def do_autostart(self, body):
+        """윈도우를 시작할 때 켜기. on 이 없으면 지금 어떤지만 알려 준다."""
+        if not self.autostart.ready():
+            if "on" in body:
+                raise ApiError("자동 실행은 Windows 용 서무비서(exe)에서만 됩니다.")
+            return {"on": False}
+        if "on" not in body:
+            return {"on": self.autostart.is_on()}
+        want = body["on"] is True
+        if self.autostart.turn(want) != want:
+            raise ApiError(f"시작 프로그램이 막혀 있어 {'켜지' if want else '끄지'} 못했습니다. 회사의 보안 정책일 수 있습니다.")
+        return {"on": want}
 
     def do_remind_test(self, _):
         if self.store.path:
@@ -409,6 +423,12 @@ class Api:
                 self.store.set_setting("backup_to_error", error)
                 if made is not None:
                     self.store.set_setting("backup_to_at", now())
+
+    def do_data_folder(self, _):
+        """자료 파일이 있는 폴더를 탐색기로 연다."""
+        if self.store.path:
+            self.opener(str(Path(self.store.path).parent))
+        return {}
 
     def do_backup_to(self, body):
         """백업을 함께 남길 폴더를 정하고 바로 한 번 남겨 본다. path 가 비면 그만 남긴다. 이미 남긴 파일은 지우지 않는다."""
