@@ -1,0 +1,23 @@
+name: 엑셀 화면 시험
+
+# excel/ 의 소스를 시험하고, 올라온 excel.html 이 그 소스로 만든 것과 같은지 본다.
+on:
+  pull_request:
+    paths: ["excel/**", "worknote/web/excel.html", ".github/workflows/excel.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  excel:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: excel
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      - run: git diff --exit-code -- ../worknote/web/excel.html ../licenses/excel-local.txt

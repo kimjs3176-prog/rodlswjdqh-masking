@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """엑셀 메뉴의 파일 일: 열기, 원본에 저장(덮어쓰기 전 백업), 최근 파일, 갑자기 꺼질 때를 대비한 임시 보관.
 
-엑셀 로컬 EXE 의 본체(electron/main.cjs)가 하던 일을 같은 약속으로 한다. 사본은 모두 자료 폴더의 excel 폴더에 둔다.
+화면(excel/src/ui/app.js)이 window.native 로 부탁하는 일을 한다. 사본은 모두 자료 폴더의 excel 폴더에 둔다.
 """
 
 from __future__ import annotations
