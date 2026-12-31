@@ -45,3 +45,12 @@ def test_served_only_to_our_window(tmp_path):
 def test_not_in_the_mobile_app():
     """휴대폰판에는 엑셀이 없다: 큰 파일을 싣지 않는다."""
     assert '"excel.html"' not in (ROOT / "tools" / "build_mobile.py").read_text("utf-8")
+
+
+def test_hooks_for_the_other_menus():
+    """다른 메뉴로 보내기(excelpage.js)가 엑셀 화면의 안쪽에 기대는 것. 새 판을 가져온 뒤 사라졌으면 여기서 안다."""
+    page = update_excel.PAGE.read_text("utf-8")
+    for need in ('clipboardData.setData("text/plain"', "get sheet(){return this.grid.sheet}", "get sel(){return this.view.sel}", "window.app=new", ".used()", "mergeAt(", "guide(", "commit()"):
+        assert need in page, need
+    jobs = re.findall(r"(\w+): \['엑셀 ", (ROOT / "worknote" / "web" / "excelpage.js").read_text("utf-8"))
+    assert len(jobs) == 7 and all(re.search(rf'\["{job}","[^"]+","[^"]+"\]', page) for job in jobs)

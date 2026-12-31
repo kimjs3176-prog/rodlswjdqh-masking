@@ -997,9 +997,12 @@ body:has(.drop-tray) #toasts { visibility: hidden; }
 .write-file { overflow-wrap: anywhere; min-width: 0; }
 
 /* 엑셀: 따로 개발하는 화면을 통째로 띄운다 */
-.excel { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #fff; }
+.excel { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; }
+.excel-view { position: relative; min-width: 0; min-height: 0; background: #fff; }
+.excel-send { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; font-size: 13px; }
+.excel-send > * { flex: none; white-space: nowrap; }
 .excel iframe { display: block; width: 100%; height: 100%; border: 0; }
-.excel > .sub { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; color: #5b6470; }
+.excel-view > .sub { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; color: #5b6470; }
 .excel[hidden], main[hidden] { display: none; }
 .key-why { margin: 0; padding: 10px 12px; border-radius: 9px; background: var(--mark-soft); }
 .office-warn:empty { display: none; }
@@ -1009,3 +1012,15 @@ body.dropping::after { content: '여기에 놓으면 이 파일로 할 수 있�
 .drop-jobs button:hover, .drop-jobs button:focus-visible { border-color: var(--pen); background: var(--pen-soft); }
 .drop-jobs .sub { font-size: 13px; }
 .chip { max-width: 100%; } .chips .chip { overflow-wrap: anywhere; }
+
+/* 설정 */
+.settings { max-width: 860px; }
+.set-group { margin-top: 26px; }
+.set-group h2 { margin-bottom: 8px; }
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 10px 24px; padding: 12px 2px; border-top: 1px solid var(--line); }
+.set-row > div:first-child { min-width: 0; flex: 1 1 260px; }
+.set-row p { margin: 2px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+.set-do { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 420px; }
+.set-do .input { width: auto; }
+.set-do input[type="checkbox"] { width: 20px; height: 20px; }
+@media (max-width: 640px) { .set-row { flex-wrap: wrap; } .set-do { justify-content: flex-start; max-width: none; } }

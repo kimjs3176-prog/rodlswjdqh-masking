@@ -336,7 +336,8 @@ function tablePanel(panel) {
   const box = h('textarea', { class: 'input', rows: 6, value: WRITE.table, 'aria-label': '표로 만들 내용', spellcheck: 'false', placeholder: '엑셀에서 복사한 셀을 붙여 넣으세요.\n직접 쓸 때는 쉼표나 | 로 칸을 나눕니다.\n구분, 인원, 금액\n1분기, 12, 1200000',
     oninput: () => { WRITE.table = box.value; draw(); } });
   const take = h('button', { class: 'btn', type: 'button', title: '한글에서 끌어 고른 글을 표로 만듭니다', onclick: async () => { try { box.value = WRITE.table = (await api('hangul_take')).text; draw(); } catch (e) { toast(e.message, null, null, 7000); } } }, '한글에서 고른 글을 표로');
-  fill(panel, S.hangul_ok ? h('div', { class: 'office-line' }, take) : null, box, chips, view, notes, h('div', { class: 'office-line' }, S.hangul_ok ? put : null, copyIt),
+  const fromExcel = excelTake((text) => { box.value = WRITE.table = text; draw(); });
+  fill(panel, S.hangul_ok || fromExcel ? h('div', { class: 'office-line' }, S.hangul_ok ? take : null, fromExcel) : null, box, chips, view, notes, h('div', { class: 'office-line' }, S.hangul_ok ? put : null, copyIt),
     h('p', { class: 'sub write-note' }, '합계 줄이 이미 있으면 맞는지 셈해 봅니다. ‘표 복사’로 한글에 붙일 때 창이 뜨면 ‘원본 형식 유지’를 고르세요.'));
   draw();
 }
@@ -373,7 +374,7 @@ function mergePanel(panel) {
     h('div', { class: 'office-line' }, h('button', { class: m.file ? 'btn' : 'btn primary', type: 'button', onclick: choose }, m.file ? '다른 양식 고르기' : '양식 고르기'), m.file ? h('b', { class: 'write-file' }, m.file.name) : null),
     m.file ? m.file.fields.length ? [h('p', { class: 'write-target' }, `찾은 칸: ${m.file.fields.join(', ')}`), h('div', { class: 'office-line' }, h('button', { class: 'btn', type: 'button', title: '엑셀 첫 줄에 붙여 넣으세요', onclick: () => copy(names().join('\t'), '칸 이름') }, '칸 이름 복사 (엑셀 첫 줄용)'))]
       : h('p', { class: 'office-warn' }, '이 양식에는 {{이름}} 처럼 적은 칸이 없습니다. 한글에서 바뀔 자리에 적어 저장한 뒤 다시 골라 주세요.') : null,
-    h('div', { class: 'field' }, h('label', { for: 'merge-list' }, '명단 (엑셀에서 첫 줄의 칸 이름까지 복사해 붙여 넣기)'), list), h('div', { class: 'field' }, h('label', { for: 'merge-name' }, '파일 이름'), file), out, h('div', { class: 'office-line' }, go),
+    h('div', { class: 'field' }, h('label', { for: 'merge-list' }, '명단 (엑셀에서 첫 줄의 칸 이름까지 복사해 붙여 넣기)'), list, excelTake((text) => { list.value = m.list = text; draw(); })), h('div', { class: 'field' }, h('label', { for: 'merge-name' }, '파일 이름'), file), out, h('div', { class: 'office-line' }, go),
     h('p', { class: 'sub write-note' }, '명단에 없어도 되는 칸: {{연번}}, {{오늘}}. 표기를 바꾸려면 {{금액:쉼표}}, {{금액:한글}}, {{금액:공문}}, {{날짜:날짜}}, {{날짜:요일}}, {{날짜:한글날짜}} 처럼 적습니다. 양식은 그대로 두고 옆에 새 폴더를 만들어 저장합니다.'));
   draw();
 }

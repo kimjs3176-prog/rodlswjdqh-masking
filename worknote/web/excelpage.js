@@ -116,12 +116,98 @@ function openInExcel(paths) {                    // 파일 찾기에서, 또는 
   location.hash = '#/excel';
 }
 
+// ---------------------------------------------------------------- 엑셀과 다른 메뉴 잇기
+// 엑셀 화면의 ‘복사’가 만드는 글을 그대로 받는다. 보이는 모양(쉼표, 날짜)대로 나오고 숨기거나 거른 줄은 빠진다. 클립보드는 건드리지 않는다
+const EXCEL_JOBS = { lookup: ['엑셀 값 가져오기 (다른 표에서 찾아 채우기)', '브이룩업 vlookup xlookup 매칭'], compare: ['엑셀 교차 검증 (두 표 비교)', '대조 차이 맞는지'], merge: ['엑셀 시트 합치기', '취합 여러 파일 하나로 병합'],
+  batch: ['엑셀 일괄 계산', '모든 행 함수 비율'], same: ['엑셀 동일값 정리', '중복 표기 통일'], extract: ['엑셀 골라내기 (조건에 맞는 자료 뽑기)', '필터 추출'], form: ['엑셀 양식에 자료 채우기', '확인서 여러 장'] };
+
+// 커서가 있는 칸과 이어진 표의 범위. 위에 얹힌 제목 줄(한 칸만 찬 줄)은 뺀다
+function excelRegion(sheet, r, c) {
+  const { rows, cols } = sheet.used(), has = (y, x) => { const v = sheet.get(y, x)?.v; return v != null && v !== ''; };
+  if (!rows) return null;
+  const line = (y, a, b) => { for (let x = Math.max(0, a); x <= Math.min(cols - 1, b); x++) if (has(y, x)) return true; return false; };
+  const column = (x, a, b) => { for (let y = Math.max(0, a); y <= Math.min(rows - 1, b); y++) if (has(y, x)) return true; return false; };
+  let r1 = Math.min(r, rows - 1), r2 = r1, c1 = Math.min(c, cols - 1), c2 = c1;
+  for (let more = true; more;) {
+    more = false;
+    while (r1 > 0 && line(r1 - 1, c1 - 1, c2 + 1)) { r1--; more = true; }
+    while (r2 < rows - 1 && line(r2 + 1, c1 - 1, c2 + 1)) { r2++; more = true; }
+    while (c1 > 0 && column(c1 - 1, r1 - 1, r2 + 1)) { c1--; more = true; }
+    while (c2 < cols - 1 && column(c2 + 1, r1 - 1, r2 + 1)) { c2++; more = true; }
+  }
+  if (r1 === r2 && c1 === c2) { r1 = 0; c1 = 0; r2 = rows - 1; c2 = cols - 1; }      // 표 밖의 빈 칸이면 시트 전체
+  const count = (y) => { let n = 0; for (let x = c1; x <= c2 && n < 2; x++) n += has(y, x); return n; };
+  while (r1 < r2 && c2 > c1 && count(r1) < 2) r1++;
+  return { r1, r2, c1, c2 };
+}
+
+function excelText() {                           // 고른 칸, 한 칸만 골랐으면 그 표 전체. { text, rows } 또는 알리고 null
+  const view = excelFrame(), app = view?.app, sheet = app?.sheet;
+  if (!sheet) { toast('엑셀 메뉴에서 표를 먼저 여세요'); return null; }
+  const { grid } = app;
+  if (grid.editing && grid.commit() === false) return null;
+  const old = grid.view.sel, clip = grid.clip, said = app.msg.textContent, cell = sheet.mergeAt(old.r1, old.c1);
+  const one = (old.r1 === old.r2 && old.c1 === old.c2) || (cell && cell.r1 === old.r1 && cell.r2 === old.r2 && cell.c1 === old.c1 && cell.c2 === old.c2);
+  const area = one ? excelRegion(sheet, old.r1, old.c1) : null, got = new view.DataTransfer();
+  try {
+    if (area) grid.view.sel = { ar: area.r1, ac: area.c1, er: area.r2, ec: area.c2, ...area };
+    grid.ta.dispatchEvent(new view.ClipboardEvent('copy', { clipboardData: got, cancelable: true }));
+  } finally { grid.view.sel = old; grid.clip = clip; app.msg.textContent = said; }
+  const raw = got.getData('text/plain'), table = Writing.tableOf(raw && !raw.includes('\t') ? `${raw}\t` : raw);      // 한 줄짜리 열의 쉼표에서 칸이 나뉘지 않게
+  const wide = Math.max(0, ...table.map((row) => row.reduce((n, c, i) => (c ? i + 1 : n), 0))), rows = table.map((row) => row.slice(0, wide));
+  if (!rows.length) { toast('고른 칸이 비어 있습니다'); return null; }
+  return { rows, text: rows.map((row) => row.join('\t')).join('\n') };
+}
+
+const EXCEL_SEND = [
+  ['한글 표로', '한글 작성의 ‘표’에 넣습니다. 합계·쉼표를 다듬어 한글에 붙입니다', ({ text }) => excelToWrite('table', text)],
+  ['여러 부 명단으로', '한글 양식의 {{이름}} 자리를 채울 명단으로 넣습니다. 첫 줄은 칸 이름이어야 합니다', ({ text }) => excelToWrite('merge', text)],
+  ['연락처로', '이름·소속·전화번호로 나눠 보여 주고, 확인한 뒤 넣습니다', ({ text }) => { pasted = text; goThen('contacts', () => pasteContacts()); }],
+  ['기업조회로', '사업자등록번호를 모아 조회 칸에 넣습니다', ({ text }) => {
+    const all = [...new Set([...text.matchAll(/(?<![\d-])\d{3}-?\d{2}-?\d{5}(?![\d-])/g)].map((m) => m[0]))], list = all.slice(0, 100);
+    if (!list.length) { toast('사업자등록번호를 찾지 못했습니다. 번호가 있는 칸을 골라 주세요'); return; }
+    if (V.company.running) { toast('조회가 끝난 뒤 넣어 주세요'); return; }
+    Object.assign(V.company, { text: list.join('\n'), result: null, error: '' });
+    go('company');
+    toast(`사업자등록번호 ${list.length}개를 넣었습니다${all.length > 100 ? `. 한 번에 100개까지라 ${all.length - 100}개는 뺐습니다` : ''}. ‘조회’를 누르세요`, null, null, 7000);
+  }],
+];
+function excelToWrite(tab, text) {
+  const put = (value) => { if (tab === 'table') WRITE.table = value; else WRITE.merge.list = value; }, old = tab === 'table' ? WRITE.table : WRITE.merge.list;
+  put(text); WRITE.tab = tab; go('write');
+  if (old.trim() && old !== text) toast('전에 있던 내용을 바꿔 넣었습니다', '되돌리기', () => { put(old); if ($('.write')) writePage(); });
+}
+function excelToMask() {                         // 가리기는 저장된 파일로 한다
+  const book = excelFrame()?.app?.book;
+  if (!book) toast('엑셀 메뉴에서 파일을 먼저 여세요');
+  else if (!book.path || book.dirty) toast('저장한 뒤 눌러 주세요. 가리기는 저장된 파일로 합니다');
+  else if (!fits('mask', book.path)) toast(oldFormat([book.path]) || '이 형식은 가릴 수 없습니다. xlsx 로 저장한 뒤 눌러 주세요');
+  else sendToTool('mask', book.path);
+}
+// 다른 메뉴에서: 지금 엑셀 메뉴에 열어 둔 표를 가져온다. 열어 둔 것이 없으면 단추도 없다
+const excelTake = (put) => (excelBooks().length ? h('button', { class: 'btn', type: 'button', title: '엑셀 메뉴에서 고른 칸, 한 칸만 골랐으면 그 표 전체를 가져옵니다', onclick: () => { const got = excelText(); if (got) put(got.text); } }, '엑셀 메뉴의 표 가져오기') : null);
+
+async function contactsToExcel() {
+  const r = await fetch(`/download/contacts.csv?t=${TOKEN}`);
+  if (!r.ok) throw new Error('연락처를 읽지 못했습니다.');
+  const data = await r.arrayBuffer();
+  openInExcel([{ name: '연락처.csv', arrayBuffer: async () => data }]);
+}
+async function excelJob(job) {                   // 통합 검색에서 업무 도구를 바로 연다
+  location.hash = '#/excel';
+  for (let i = 0; i < 100 && !excelFrame()?.app?.settings; i++) await new Promise((ok) => setTimeout(ok, 100));
+  excelFrame()?.app?.tools.guide(job);
+}
+
 function excelPage() {
   let box = $('#excel');
   if (!box) {
     const wait = h('p', { class: 'sub', role: 'status' }, '엑셀을 여는 중…');
     const frame = h('iframe', { title: '엑셀', src: 'excel.html', onload: () => { wait.remove(); frame.contentWindow.addEventListener('drop', excelDrop, true); if (!box.hidden) frame.focus(); } });
-    box = h('section', { id: 'excel', class: 'excel', 'aria-label': '엑셀' }, wait, frame);
+    box = h('section', { id: 'excel', class: 'excel', 'aria-label': '엑셀' },
+      h('div', { class: 'excel-send', role: 'toolbar', 'aria-label': '다른 메뉴로 보내기' }, h('span', { class: 'sub', title: '한 칸만 골랐으면 그 칸이 있는 표 전체를 보냅니다' }, '고른 칸을'), EXCEL_SEND.map(([label, title, run]) => h('button', { class: 'chip', type: 'button', title, onclick: () => { const got = excelText(); if (got) run(got); } }, label)),
+        h('button', { class: 'chip', type: 'button', title: '지금 보는 파일을 개인정보 가리기에 넣습니다', onclick: excelToMask }, '이 파일을 개인정보 가리기로')),
+      h('div', { class: 'excel-view' }, wait, frame));
     main.after(box);
     // ‘저장하지 않고 닫기’를 고르고 닫으면 보관한 작업도 지운다. 갑자기 꺼지면 이 신호가 없어 다음에 되살릴 수 있다
     let asked = false;
